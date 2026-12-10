@@ -70,5 +70,10 @@ contextBridge.exposeInMainWorld("kite", api);
 
 /* 标题栏窗口按钮已由桌面端直接接 window.kite.window；这里只给 html 打材质/系统标记 */
 const q = new URLSearchParams(location.search);
-const mark = () => document.documentElement?.classList.add("kite-electron", `kite-mat-${q.get("material") ?? "none"}`, `kite-os-${q.get("platform") ?? ""}`);
+const mark = () => {
+  const el = document.documentElement;
+  if (!el) return;
+  el.classList.add("kite-electron", `kite-mat-${q.get("material") ?? "none"}`, `kite-os-${q.get("platform") ?? ""}`);
+  if (q.get("perf") === "1") el.classList.add("kite-perf");
+};
 mark(); document.addEventListener("DOMContentLoaded", mark);

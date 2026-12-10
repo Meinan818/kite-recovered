@@ -26,7 +26,7 @@ export function pickMaterial(platform: string, release: string, env: NodeJS.Proc
 }
 
 /** 给界面的查询参数（apps/desktop 现在从地址栏读 server/cwd/provider/model） */
-export function rendererUrl(o: { demo?: boolean; cwd?: string; model?: { provider: string; model: string }; setup?: boolean; material: Material; platform: string; shim?: boolean }): string {
+export function rendererUrl(o: { demo?: boolean; cwd?: string; model?: { provider: string; model: string }; setup?: boolean; material: Material; platform: string; shim?: boolean; perf?: boolean; fps?: boolean }): string {
   const q = new URLSearchParams();
   if (o.demo) q.set("demo", "");
   else {
@@ -38,6 +38,8 @@ export function rendererUrl(o: { demo?: boolean; cwd?: string; model?: { provide
   q.set("shell", "electron");
   q.set("platform", o.platform);
   q.set("material", o.material);
+  if (o.perf) q.set("perf", "1");
+  if (o.fps) q.set("fps", "1");
   if (o.shim === false) q.set("shim", "0");
   return `${APP_ORIGIN}/index.html?${q.toString().replace(/=(&|$)/g, "$1")}`;
 }

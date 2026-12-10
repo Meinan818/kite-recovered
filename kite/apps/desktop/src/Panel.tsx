@@ -2,7 +2,7 @@
  * 右栏：文件 / 浏览器 / 改动 / 终端 四个标签。
  * 标签下的滑动胶囊用弹簧追位置和宽度；切换时新视图带一点上浮 + 虚化淡入。
  */
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CheckpointInfo, FileChange } from "@kite/protocol";
 import type { Stamped } from "./store.ts";
 import { eo, prog, spr, Spring } from "./anim.ts";
@@ -14,8 +14,8 @@ import { CRAB } from "@kite/assets";
 import { CRAB_MAP, SPRING, THEME, rimAngle } from "./theme.ts";
 import type { IconName } from "./icons.ts";
 
-export type TabIx = 0 | 1 | 2 | 3;
-const TABS: [IconName, string][] = [["folder", "文件"], ["globe", "浏览器"], ["diff", "改动"], ["term", "终端"]];
+export type TabIx = 0 | 1 | 2 | 3 | 4;
+const TABS: [IconName, string][] = [["folder", "文件"], ["globe", "浏览器"], ["diff", "改动"], ["term", "终端"], ["plus", "首页"]];
 
 export interface PanelProps {
   t: number; tab: TabIx; tabAt: number; onTab: (i: TabIx) => void;
@@ -104,6 +104,33 @@ function FilesView({ tree, changes, changesAt, t, project, branch, focus, fileVi
           </div>
         );
       })}
+    </div>
+  );
+}
+
+/** 右栏首页：搜索文件 + 打开终端/文件/改动（对齐 Codex 的“新标签页”） */
+function HomeView({ tree, changes, onOpenFile, onTab }: Pick<PanelProps, "tree" | "changes" | "onOpenFile" | "onTab">) {
+  const [q, setQ] = useState("");
+  const files = Array.from(new Set([...changes.map((c) => c.path), ...tree.filter((p) => !p.endsWith("/"))]));
+  const hits = q.trim() ? files.filter((p) => p.toLowerCase().includes(q.trim().toLowerCase())).slice(0, 60) : [];
+  return (
+    <div className="phome">
+      <div className="phsearch"><Icon name="search" size={15} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索文件" spellCheck={false} /></div>
+      {q.trim() ? (
+        <div className="phtree">
+          {hits.map((p) => <button key={p} className="phfile" onClick={() => onOpenFile?.(p)} title={p}><Icon name="file" size={12} /><span>{basename(p)}</span><em>{p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : ""}</em></button>)}
+          {!hits.length && <div className="mute" style={{ padding: "10px 4px", fontSize: 12 }}>没有匹配的文件</div>}
+        </div>
+      ) : (
+        <>
+          <div className="phhead">打开</div>
+          <div className="phcards">
+            <button onClick={() => onTab(3)}><Icon name="term" size={16} /><span>终端</span><em>在这里跑命令</em></button>
+            <button onClick={() => onTab(0)}><Icon name="folder" size={16} /><span>文件</span><em>{files.length} 个文件</em></button>
+            <button onClick={() => onTab(2)}><Icon name="diff" size={16} /><span>改动</span><em>{changes.length ? `${changes.length} 个文件` : "暂无改动"}</em></button>
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -279,6 +306,8 @@ const tabHist = { cur: -1, prev: -1 };
 export function Panel(p: PanelProps) {
   const tabsRef = useRef<HTMLDivElement>(null);
   const [geo, setGeo] = useState<{ x: number; w: number }[]>([]);
+  const [openTabs, setOpenTabs] = useState<Set<TabIx>>(() => new Set([4]));
+  useEffect(() => { setOpenTabs((prev) => prev.has(p.tab) ? prev : new Set(prev).add(p.tab)); }, [p.tab]);
   useLayoutEffect(() => {
     const els = tabsRef.current ? Array.from(tabsRef.current.querySelectorAll<HTMLElement>(".tab")) : [];
     const g: { x: number; w: number }[] = [];
@@ -290,7 +319,7 @@ export function Panel(p: PanelProps) {
     if (!pill.init) { pill.x.set(cur.x); pill.w.set(cur.w); pill.init = true; }
     pill.x.to(p.tabAt, cur.x); pill.w.to(p.tabAt, cur.w);
   }
-  const badge = [0, p.browsing ? -1 : 0, p.changes.length, p.running ? -1 : 0];
+  const badge = [0, p.browsing ? -1 : 0, p.changes.length, p.running ? -1 : 0, 0];
   if (tabHist.cur !== p.tab) { tabHist.prev = tabHist.cur; tabHist.cur = p.tab; }
   const lbK = Math.max(0, Math.min(1.15, spr(p.t - p.tabAt, SPRING.ui[0], SPRING.ui[1])));
   const labelK = (i: number) => (i === p.tab ? lbK : i === tabHist.prev ? Math.max(0, 1 - lbK) : 0);
@@ -300,14 +329,15 @@ export function Panel(p: PanelProps) {
       <Rim a={rimAngle(p.t, 200)} />
       <div className="tabs" ref={tabsRef}>
         {cur && <div id="tpill" style={{ left: pill.x.at(p.t, 20, 0.6), width: pill.w.at(p.t, 20, 0.6) }} />}
-        {TABS.map(([ic, name], i) => (i === 1 && !p.showBrowser ? null : (
-          <button key={name} data-tab={i} className={"tab" + (i === p.tab ? " on" : "")} onClick={() => p.onTab(i as TabIx)}>
+        {TABS.map(([ic, name], i) => ({ i: i as TabIx, ic, name })).filter((t) => openTabs.has(t.i) && (t.i !== 1 || p.showBrowser)).sort((a, b) => (a.i === 4 ? -1 : b.i === 4 ? 1 : a.i - b.i)).map(({ i, ic, name }) => (
+          <button key={name} data-tab={i} className={"tab" + (i === p.tab ? " on" : "")} onClick={() => p.onTab(i)}>
             <Icon name={ic} size={14} color={i === p.tab ? THEME.t1 : THEME.icon} />
             <span className="lb" style={{ maxWidth: Math.max(0, labelK(i)) * 56, opacity: Math.min(1, labelK(i)), marginLeft: -7 * (1 - Math.min(1, labelK(i))) }}>{name}</span>
             {badge[i]! > 0 && <span className="cnt">{badge[i]}</span>}
             {badge[i]! < 0 && <span className="live" style={{ opacity: 0.55 + 0.45 * Math.sin(p.t * 6) }} />}
+            {i === p.tab && i !== 4 && <span className="tx" onClick={(e) => { e.stopPropagation(); setOpenTabs((prev) => { const next = new Set(prev); next.delete(i); if (!next.size) next.add(4); return next; }); if (i === p.tab) p.onTab(4); }}>×</span>}
           </button>
-        )))}
+        ))}
       </div>
       <div className="views">
         <div className="view" key={p.tab} style={{ opacity: vIn, transform: `translateY(${(1 - vIn) * 6}px)`, filter: vIn < 1 ? `blur(${(1 - vIn) * 3}px)` : undefined }}>
@@ -315,6 +345,7 @@ export function Panel(p: PanelProps) {
           {p.tab === 1 && p.showBrowser && <BrowserView {...p} />}
           {p.tab === 2 && <ChangesView {...p} />}
           {p.tab === 3 && <TermView {...p} />}
+          {p.tab === 4 && <HomeView {...p} />}
         </div>
       </div>
     </section>

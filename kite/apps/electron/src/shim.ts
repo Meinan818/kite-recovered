@@ -4,7 +4,7 @@
  * 并在 preload 里把那三个外观按钮接到真窗口上。桌面端改好后删掉本文件和 preload 里的 wireFakeButtons。
  * KITE_NO_SHIM=1 可关掉，方便桌面端自测。
  */
-export function shimCss(platform: string): string {
+export function shimCss(platform: string, perf = false): string {
   const mac = platform === "darwin";
   return `
 /* —— Kite Electron 壳临时注入（见 apps/electron/README.md）—— */
@@ -18,6 +18,18 @@ html.kite-electron .side .brand button { -webkit-app-region: no-drag; }
 html.kite-mat-acrylic, html.kite-mat-acrylic body, html.kite-mat-acrylic #root,
 html.kite-mat-mica, html.kite-mat-mica body, html.kite-mat-mica #root { background: transparent !important; }
 html.kite-mat-acrylic .aura, html.kite-mat-acrylic .grain, html.kite-mat-mica .aura, html.kite-mat-mica .grain { display: none !important; }
+${perf ? `
+/* —— 流畅模式：去掉最贵的透明/模糊合成，保留布局与配色 —— */
+html.kite-perf .aura, html.kite-perf .grain, html.kite-perf #bandw { display: none !important; }
+html.kite-perf *, html.kite-perf *::before, html.kite-perf *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+html.kite-perf .win, html.kite-perf .side, html.kite-perf .dock, html.kite-perf .pop,
+html.kite-perf .mpop, html.kite-perf .setup, html.kite-perf .palette, html.kite-perf .menu {
+  box-shadow: none !important;
+}
+` : ""}
 ${mac ? `
 /* mac：用系统红绿灯，藏掉外观按钮，左栏顶部给红绿灯让位 */
 html.kite-electron .title > span.ib { display: none !important; }

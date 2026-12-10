@@ -46,6 +46,14 @@ try {
   robocopy $Runtime $pkg /E /NFL /NDL /NJH /NJS /NC /NS | Out-Null
   Copy-Item $asar (Join-Path $pkg "resources\app.asar") -Force
 
+  @'
+@echo off
+rem Smooth mode: disable acrylic, backdrop blur and decorative effects.
+set KITE_PERF=1
+set KITE_MATERIAL=none
+start "" "%~dp0Kite.exe" --perf
+'@ | Set-Content -Encoding ascii (Join-Path $pkg "Kite-Perf.cmd")
+
   $zip = Join-Path $Out "Kite-0.0.1-recovered.zip"
   $sevenZip = "E:\7-zip\7z.exe"
   if (Test-Path $sevenZip) {

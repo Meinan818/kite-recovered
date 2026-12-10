@@ -94,6 +94,8 @@ export function usageLine(label: string, t: UsageTotals): string {
 export type Action =
   | { type: "event"; e: KiteEvent; t?: number }
   | { type: "user"; text: string; t?: number }
+  /** 原地新建会话：清空对话状态，但保留当前 cwd / 模型 / 权限偏好 */
+  | { type: "reset"; cwd?: string; model?: State["model"]; effort?: State["effort"]; permission?: State["permission"] }
   /** 用户在审批面板上做了选择（乐观更新：先收起面板，指令同时发给内核） */
   | { type: "approval.reply"; allow: boolean; always?: boolean; t?: number }
   /** 技能清单取回来了（Electron IPC，非内核事件） */
@@ -139,6 +141,15 @@ export function appendLines(lines: Stamped[], text: string, at: number, split: "
 const newTurn = (id: string, t: number, user?: string): Turn => ({ id, user, steps: [], answer: "", answerParts: [], finished: false, userAt: t });
 
 export function reduce(s: State, a: Action): State {
+  if (a.type === "reset") {
+    return {
+      ...initial,
+      cwd: a.cwd ?? "",
+      ...(a.model ? { model: a.model } : {}),
+      effort: a.effort ?? initial.effort,
+      permission: a.permission ?? initial.permission,
+    };
+  }
   const t = ("t" in a ? a.t : undefined) ?? 0;
   if (a.type === "user") return { ...s, turns: [...s.turns, { ...newTurn("u" + s.turns.length, t, a.text), pending: true }] };
   if (a.type === "skills") return { ...s, skills: a.skills };

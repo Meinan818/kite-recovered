@@ -995,8 +995,8 @@ function TurnViewInner({
       {turn.reason === "interrupted" && <div className="stopped"><Icon name="stop" size={12} />已停止</div>}
       {turn.reason === "error" && <div className="stopped err"><Icon name="warning" size={12} color={THEME.del} />出错了{turn.error ? `：${turn.error}` : ""}</div>}
       {done && onFork && turnIndex !== undefined && (
-        <button className="fold" onClick={() => onFork(turnIndex)} title="从此回合分叉一个新会话：历史截到这一回合，原会话保留不动，文件不回滚">
-          从此分叉
+        <button className="turnfork" onClick={() => onFork(turnIndex)} title="从此回合分叉一个新会话：历史截到这一回合，原会话保留不动，文件不回滚">
+          ⋯
         </button>
       )}
       {done && latest && changes.length > 0 && turn.finishedAt !== undefined && (

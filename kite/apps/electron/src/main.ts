@@ -21,10 +21,11 @@ import { APP_ORIGIN, APP_SCHEME, IPC, MIME, folderFromArgv, pickMaterial, proxyH
 import { shimCss } from "./shim.ts";
 
 const DEMO = process.argv.includes("--demo") || process.env.KITE_DEMO === "1";
+const PERF = process.argv.includes("--perf") || process.env.KITE_PERF === "1";
 const HOME = process.env.KITE_HOME ?? path.join(os.homedir(), ".kite");
 const CONFIG = process.env.KITE_CONFIG ?? path.join(os.homedir(), ".kite", "config.json");
 const RENDERER = path.join(__dirname, "renderer");
-const MATERIAL = process.platform === "darwin" ? "none" : pickMaterial(process.platform, os.release(), process.env);
+const MATERIAL = PERF ? "none" : process.platform === "darwin" ? "none" : pickMaterial(process.platform, os.release(), process.env);
 const SHIM = process.env.KITE_NO_SHIM !== "1";
 const DEVTOOLS = !app.isPackaged || process.env.KITE_DEVTOOLS === "1";
 /** 深色底色（与 apps/desktop 深色主题 bg 接近），毛玻璃不可用时用 */
@@ -67,6 +68,13 @@ function takeFolderArg(argv: string[]): boolean {
 }
 
 /* ---------- 单实例 ---------- */
+// Windows 上优先用独显并忽略驱动黑名单；虚拟显示器/远程串流环境容易把 Chromium 退回软件合成。
+if (process.platform === "win32") {
+  app.commandLine.appendSwitch("force_high_performance_gpu");
+  app.commandLine.appendSwitch("ignore-gpu-blocklist");
+  app.commandLine.appendSwitch("enable-gpu-rasterization");
+  app.commandLine.appendSwitch("enable-zero-copy");
+}
 if (!app.requestSingleInstanceLock()) { app.quit(); }
 else {
   app.on("second-instance", (_e, argv) => {
@@ -78,7 +86,14 @@ else {
   });
   protocol.registerSchemesAsPrivileged([{ scheme: APP_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true, codeCache: true } }]);
   if (process.platform === "win32") app.setAppUserModelId("dev.kite.desktop");
-  app.whenReady().then(boot).catch((e) => { log("启动失败", e); dialog.showErrorBox("Kite 启动失败", `${e instanceof Error ? e.message : e}\n\n详细日志：${LOG}`); app.exit(1); });
+  app.whenReady().then(() => {
+    if (process.env.KITE_FPS === "1" || process.env.KITE_DEBUG_GPU === "1") {
+      log("GPU 状态", JSON.stringify(app.getGPUFeatureStatus()));
+      void app.getGPUInfo("complete").then((info) => log("GPU 信息", JSON.stringify(info))).catch((e) => log("GPU 信息失败", e));
+    }
+    log("性能模式", PERF ? "on" : "off");
+    return boot();
+  }).catch((e) => { log("启动失败", e); dialog.showErrorBox("Kite 启动失败", `${e instanceof Error ? e.message : e}\n\n详细日志：${LOG}`); app.exit(1); });
 }
 
 async function startService(port?: number): Promise<ServiceHandle> {
@@ -193,13 +208,24 @@ function createWindow(): void {
   const pushState = () => { if (!w.isDestroyed()) w.webContents.send(IPC.windowState, { maximized: w.isMaximized(), focused: w.isFocused() }); };
   for (const ev of ["maximize", "unmaximize", "focus", "blur", "enter-full-screen", "leave-full-screen"] as const) w.on(ev as "maximize", pushState);
 
-  w.webContents.on("dom-ready", () => { if (SHIM) void w.webContents.insertCSS(shimCss(process.platform)); });
+  w.webContents.on("dom-ready", () => { if (SHIM) void w.webContents.insertCSS(shimCss(process.platform, PERF)); });
   w.webContents.on("before-input-event", (ev, input) => {
     if (DEVTOOLS && input.type === "keyDown" && (input.key === "F12" || (input.control && input.shift && input.key.toLowerCase() === "i"))) { w.webContents.toggleDevTools(); ev.preventDefault(); }
   });
   w.webContents.on("render-process-gone", (_e, d) => log("界面进程退出", d));
+  w.webContents.on("console-message" as never, ((_e: unknown, ...args: unknown[]) => {
+    const msg = (args[0] as { message?: string } | undefined)?.message ?? args[1];
+    if (typeof msg === "string" && msg.startsWith("KITE_FPS")) log("渲染帧率", msg);
+  }) as never);
   w.once("ready-to-show", () => w.show());
   if (process.env.KITE_SMOKE) smoke(w, process.env.KITE_SMOKE);
+  if (process.env.KITE_FPS === "1") w.webContents.once("did-finish-load", () => setTimeout(() => {
+    void w.webContents.executeJavaScript(`new Promise((resolve) => {
+      let n = 0; const t0 = performance.now();
+      const step = () => { n++; const dt = performance.now() - t0; if (dt < 3000) requestAnimationFrame(step); else resolve(Math.round(n * 1000 / dt)); };
+      requestAnimationFrame(step);
+    })`).then((fps) => log("FPS 测量", `${fps} fps`)).catch((e) => log("FPS 测量失败", e));
+  }, 8000));
   w.on("closed", () => { if (win === w) win = undefined; });
   void currentUrl().then((u) => w.loadURL(u));
 }
@@ -234,7 +260,7 @@ async function currentUrl(forceSetup = false): Promise<string> {
   const st = DEMO ? undefined : await setupStatus({ configFile: CONFIG, home: HOME, env: secretEnv, cipher });
   return rendererUrl({
     demo: DEMO, cwd: currentCwd(), ...(model ? { model } : {}), setup: forceSetup || !!st?.needsSetup,
-    material: MATERIAL, platform: process.platform, shim: SHIM,
+    material: MATERIAL, platform: process.platform, shim: SHIM, perf: PERF, fps: process.env.KITE_FPS === "1",
   });
 }
 

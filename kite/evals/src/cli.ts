@@ -11,6 +11,8 @@
  *   --out <目录>            报告输出目录（默认 evals/results）
  */
 import fs from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createProvider, PRESETS, type Provider } from "@kite/providers";
@@ -51,7 +53,20 @@ export function providerFactory(name: string, env: NodeJS.ProcessEnv = process.e
     const shared = createProvider({ id: name, ...PRESETS[name as keyof typeof PRESETS], apiKey });
     return () => shared;
   }
-  throw new Error(`不认识的模型服务：${name}（可选 mock / mock-noop / ${Object.keys(PRESETS).join(" / ")}）`);
+  // 自定义 / 中转站：从 ~/.kite/config.json 读 baseUrl / kind / apiKeyEnv
+  const cfgFile = env.KITE_CONFIG ?? path.join(os.homedir(), ".kite", "config.json");
+  let cfg: { providers?: Record<string, { preset?: string; kind?: string; baseUrl?: string; apiKey?: string; apiKeyEnv?: string }> };
+  try { cfg = JSON.parse(readFileSync(cfgFile, "utf8")); } catch { throw new Error(`不认识的模型服务：${name}，也读不到配置 ${cfgFile}`); }
+  const entry = cfg.providers?.[name];
+  if (!entry) throw new Error(`不认识的模型服务：${name}（配置里没有这个服务：${cfgFile}）`);
+  const preset = entry.preset ? PRESETS[entry.preset as keyof typeof PRESETS] : undefined;
+  const baseUrl = entry.baseUrl ?? preset?.baseUrl;
+  if (!baseUrl) throw new Error(`服务「${name}」缺 baseUrl`);
+  const kind = (entry.kind ?? preset?.kind ?? "openai-chat") as import("@kite/providers").ProviderKind;
+  const apiKey = entry.apiKey ?? (entry.apiKeyEnv ? env[entry.apiKeyEnv] : undefined) ?? env.DEEPSEEK_API_KEY;
+  if (!apiKey) throw new Error(`服务「${name}」缺 API key：先设置 ${entry.apiKeyEnv ?? "DEEPSEEK_API_KEY"}`);
+  const shared = createProvider({ id: name, kind, baseUrl, apiKey });
+  return () => shared;
 }
 
 export function selectTasks(only?: string[]): Task[] {

@@ -3753,6 +3753,49 @@ button.ib:hover {
 .fold.open {
   color: var(--t2);
 }
+.turnfork {
+  align-self: flex-start;
+  margin-top: 4px;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 7px;
+  color: var(--t3);
+  font-size: 15px;
+  line-height: 1;
+  opacity: 0;
+  transition: opacity 0.15s, background 0.15s, color 0.15s;
+}
+.turn:hover .turnfork,
+.turnfork:focus-visible {
+  opacity: 0.7;
+}
+.turnfork:hover {
+  opacity: 1;
+  color: var(--t2);
+  background: var(--s1);
+}
+.sessfork {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin-left: auto;
+  border-radius: 6px;
+  color: var(--t3);
+  font-size: 15px;
+  line-height: 1;
+  opacity: 0;
+  transition: opacity 0.15s, background 0.15s, color 0.15s;
+}
+.item:hover .sessfork,
+.sessfork:focus-visible {
+  opacity: 0.65;
+}
+.sessfork:hover {
+  opacity: 1;
+  color: var(--t2);
+  background: var(--s1);
+}
 .trail {
   display: inline-flex;
   align-items: center;
@@ -4058,3 +4101,35 @@ button.item.on:hover { background: var(--s2); color: var(--t1); }
 .termrun { display: flex; align-items: center; gap: 8px; margin-top: 8px; padding: 6px 10px; border-radius: 10px; background: var(--s1); font: 12px var(--mono); }
 .termrun input { flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: var(--t1); font: inherit; }
 .termrun input::placeholder { color: var(--t3); }
+.pgroup { display: flex; flex-direction: column; gap: 1px; margin-bottom: 4px; }
+.pgroup .item.proj { color: var(--t3); }
+.pgroup .item.proj.on { color: var(--t1); }
+/* 右栏首页：对齐 Codex 的新标签页（搜索 + 打开卡片） */
+.phome { display: flex; flex-direction: column; gap: 12px; padding: 14px 12px; height: 100%; overflow: auto; }
+.phsearch { display: flex; align-items: center; gap: 8px; height: 46px; padding: 0 14px; border-radius: 12px; background: var(--s1); box-shadow: inset 0 0 0 1px var(--line); color: var(--t3); }
+.phsearch input { flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: var(--t1); font-size: 13px; }
+.phhead { margin-top: 8px; font-size: 12px; color: var(--t3); }
+.phcards { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.phcards button { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-height: 94px; padding: 14px; border-radius: 12px; background: var(--s1); color: var(--t2); text-align: left; transition: background .15s; }
+.phcards button:hover { background: var(--s2); }
+.phcards button span { font-size: 13px; }
+.phcards button em { font-size: 11px; color: var(--t3); font-style: normal; }
+.phtree { display: flex; flex-direction: column; gap: 2px; overflow: auto; }
+.phfile { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 8px; border-radius: 8px; text-align: left; color: var(--t2); }
+.phfile span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phfile em { margin-left: auto; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--t3); font-style: normal; }
+.phfile:hover { background: var(--s1); }
+/* 左栏：会话区独立滚动，底部“设置”永远可见；项目可折叠 */
+.slist { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding-right: 2px; }
+.slist::-webkit-scrollbar { width: 6px; }
+.slist::-webkit-scrollbar-thumb { background: var(--line); border-radius: 99px; }
+.sfoot { flex: none; margin-top: 6px; }
+.projrow { display: flex; align-items: center; gap: 2px; }
+.projrow .item.proj { flex: 1; min-width: 0; }
+.projchev { flex: none; width: 22px; height: 28px; display: flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--t4); }
+.projchev:hover { background: var(--s1); color: var(--t2); }
+.item.proj { grid-template-columns: 13px 1fr auto auto; }
+.grpadd { width: 22px; height: 22px; border-radius: 6px; color: var(--t4); font-size: 13px; line-height: 1; }
+.grpadd:hover { color: var(--t2); background: var(--s1); }
+.tab .tx { width: 16px; height: 16px; margin-left: 4px; display: flex; align-items: center; justify-content: center; border-radius: 4px; font-size: 12px; color: var(--t3); }
+.tab .tx:hover { color: var(--t1); background: var(--s2); }

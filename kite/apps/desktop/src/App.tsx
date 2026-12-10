@@ -26,10 +26,10 @@ import { Panel, type TabIx } from "./Panel.tsx";
 import { AUTOVERIFY_KEY, parseAutoVerify, shouldAutoVerify, verifySignature, looksLikeTestRun, type VerifyState } from "./sidebar.ts";
 import { Palette, type PalItem, type PalState } from "./Palette.tsx";
 import { PetStage } from "./PetStage.tsx";
-import { PetSettingsPop, drawCrabIcon } from "./PetSettings.tsx";
+import { PetSettingsPop } from "./PetSettings.tsx";
 import { isComposingKey } from "./keys.ts";
-import { newChatUrl, openSessionUrl, switchProjectUrl, stripSetupParam, sessionCreateCommand, forkSessionBody } from "./nav.ts";
-import { decideSend, nextSandboxMode, normalizeSkills, withSkillsAppendix, SANDBOX_LABEL, SANDBOX_TITLE, GOAL_STATUS_LABEL } from "./extras.ts";
+import { openSessionUrl, switchProjectUrl, stripSetupParam, sessionCreateCommand, forkSessionBody } from "./nav.ts";
+import { decideSend, nextSandboxMode, normalizeSkills, withSkillsAppendix, SANDBOX_LABEL, GOAL_STATUS_LABEL } from "./extras.ts";
 import { BOTTOM_THRESHOLD, FrameBatcher, distanceToBottom, isBatchable, lerpSettled, lerpStep, mergeDeltaBatch, nextFollow, type TimedEvent } from "./scroll.ts";
 import { petAgentOf, petPulses, parsePrefs, effectiveMotion, PREFS_KEY, DEFAULT_PREFS, type PetPrefs } from "./pets.ts";
 import { visibleWindow, frameIntervalMs, petLowPower, diffTotals, MAX_VISIBLE_TURNS } from "./perf.ts";
@@ -39,6 +39,8 @@ type Side = "left" | "right";
 const LEVELS: [string, string][] = [["关", "不思考，最快最省钱"], ["低", "少想一点，快速回答"], ["高", "多想几步，更稳（默认）"], ["极高", "全力思考，啃硬骨头，慢且贵"]];
 const EMPTY_CHANGES: never[] = [];
 const SLEEP_IDLE = 45; // 无操作多少秒后小猫睡着
+/** 分叉会话的历史标题里带“（分叉·第N回合）”，列表里只显示原题，避免满屏分叉。 */
+const cleanTitle = (t: string) => t.replace(/（分叉(?:·第\d+回合)?）/g, "").trim();
 const sp = (dt: number, k: keyof typeof SPRING) => spr(dt, SPRING[k][0], SPRING[k][1]);
 const eio = (x: number) => (x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2); // 光带扫过用的缓入缓出（设计稿 eio）
 
@@ -70,7 +72,7 @@ interface UI {
 }
 
 const params = new URLSearchParams(location.search);
-const DEMO = params.has("demo"), REC = params.has("rec");
+const DEMO = params.has("demo"), REC = params.has("rec"), PERF = params.has("perf"), FPS = params.has("fps");
 
 export function App() {
   const [s, dispatch] = useReducer(reduce, initial);
@@ -89,6 +91,7 @@ export function App() {
   const [modelList, setModelList] = useState<{ provider: string; model: string }[] | null>(null);
   const [realSessions, setRealSessions] = useState<{ id: string; title: string; cwd: string; savedAt?: number; turns?: number }[]>([]);
   const [realTree, setRealTree] = useState<string[]>([]);
+  const [closedProjects, setClosedProjects] = useState<Set<string>>(new Set());
   // 右栏闭环状态：文件查看器 / 用户终端 / autoVerify（默认开）
   const [fileView, setFileView] = useState<{ path: string; content?: string; size?: number; binary?: boolean; truncated?: boolean; error?: string; loading?: boolean } | undefined>(undefined);
   const [userTerm, setUserTerm] = useState<{ command: string; output: string; running: boolean; exitCode?: number | null } | undefined>(undefined);
@@ -115,7 +118,7 @@ export function App() {
     const lv = EFFORT_ORDER.indexOf("high");
     ui.current = {
       layout, L: new Spring(layout.leftOpen ? layout.left : 0), R: new Spring(layout.rightOpen ? layout.right : 0), press: { left: -9, right: -9 },
-      tab: 0, tabAt: -9, manualTab: false, pop: { open: false, at: -9, closeAt: -8, last: -9, changed: false }, level: { from: lv, to: lv, at: -9 },
+      tab: 4, tabAt: -9, manualTab: false, pop: { open: false, at: -9, closeAt: -8, last: -9, changed: false }, level: { from: lv, to: lv, at: -9 },
       pal: { open: false, at: -9, closeAt: -8, q: "", sel: 0, selAt: -9, y: new Spring(0) },
       menu: { open: false, at: -9, closeAt: -8, sel: 0, selAt: -9, y: new Spring(0), hv: -1 },
       theme: { name: themeName(), at: -9 }, apK: 0, pset: { open: false, at: -9, closeAt: -8 },
@@ -301,7 +304,7 @@ export function App() {
       (window as unknown as { kiteSetT: (x: number) => void }).kiteSetT = (x: number) => { setVirtual(x); flushSync(() => { pump(); force(); }); };
       return;
     }
-    let raf = 0, last = 0, emaDt = 16;
+    let raf = 0, last = 0, emaDt = 16, fpsN = 0, fpsT = 0;
     const loop = (ms: number) => {
       raf = requestAnimationFrame(loop);
       const dt = last ? ms - last : 16;
@@ -309,9 +312,18 @@ export function App() {
       const st = sRef.current;
       const totalSteps = st.turns.reduce((a, x) => a + x.steps.length, 0);
       // 自适应帧率：闲时 12fps、长会话/帧耗时高降到 30/20fps，不再全树 60fps 重渲染
-      if (last && ms - last < frameIntervalMs({ busy: st.busy, totalSteps, emaDtMs: emaDt }) - 1) return;
+      const interval = PERF ? 1000 / 60 : frameIntervalMs({ busy: st.busy, totalSteps, emaDtMs: emaDt });
+      if (last && ms - last < interval - 1) return;
       last = ms;
       pump(); force();
+      if (PERF && FPS) {
+        fpsN++;
+        if (!fpsT) fpsT = ms;
+        else if (ms - fpsT >= 1000) {
+          console.log(`KITE_FPS ${Math.round((fpsN * 1000) / (ms - fpsT))}`);
+          fpsN = 0; fpsT = ms;
+        }
+      }
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
@@ -418,8 +430,65 @@ export function App() {
       toast(e instanceof Error ? e.message : String(e), true);
     }
   };
-  const newChat = () => { location.href = newChatUrl(location.href, nonce(), sRef.current.cwd || undefined); };
-  const openSession = (id: string) => { location.href = openSessionUrl(location.href, id); };
+  /** 新会话：原地建，不整页重载（重载会打断滚动、看起来像侧栏被折叠） */
+  const newChat = () => {
+    act();
+    if (u.scrollRaf) { cancelAnimationFrame(u.scrollRaf); u.scrollRaf = 0; }
+    const clear = () => {
+      dispatch({ type: "reset", cwd: sRef.current.cwd, model: sRef.current.model, effort: sRef.current.effort, permission: sRef.current.permission });
+      setText(""); setFileView(undefined); setCheckpoints([]); setVerify({ status: "idle" }); setSkillsOpen(false); setOpenError("");
+      u.queue = []; u.demo = undefined; u.folds.clear(); u.expanded.clear();
+      u.tab = 4; u.tabAt = -9; u.manualTab = false; u.stick = true;
+    };
+    if (DEMO) { clear(); force(); return; }
+    const base = params.get("server") ?? "http://127.0.0.1:4317";
+    const token = params.get("token") ?? undefined;
+    const q = token ? `?token=${encodeURIComponent(token)}` : "";
+    const model = sRef.current.model ?? { provider: "deepseek", model: "deepseek-flash" };
+    const cmd: Command = { type: "session.create", cwd: sRef.current.cwd || ".", model, effort: sRef.current.effort };
+    void fetch(`${base}/api/command${q}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(cmd) })
+      .then(async (r) => {
+        const j = await r.json().catch(() => ({})) as { sessionId?: string; error?: string };
+        if (!r.ok || !j.sessionId) throw new Error(j.error ?? `内核返回 ${r.status}`);
+        return j.sessionId;
+      })
+      .then((id) => {
+        sid.current = id;
+        api.current?.close();
+        api.current = connect(base, token, id, (e) => onEvent(e), () => toast("和内核的连接断了，正在自动重连…", true));
+        freshSession.current = true; skillsInjected.current = false;
+        clear();
+        history.replaceState(null, "", openSessionUrl(location.href, id));
+        force();
+      })
+      .catch((e) => toast(`新建会话失败：${e instanceof Error ? e.message : e}`, true));
+  };
+  /** 打开旧会话也原地切：不整页重载，左栏折叠状态不会因为刷新被重置 */
+  const openSession = (id: string) => {
+    act();
+    if (!id || id === sid.current) return;
+    if (DEMO) { toast("演示数据不能打开"); return; }
+    const base = params.get("server") ?? "http://127.0.0.1:4317";
+    const token = params.get("token") ?? undefined;
+    const q = token ? `?token=${encodeURIComponent(token)}` : "";
+    void fetch(`${base}/api/session/open${q}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: id }) })
+      .then(async (r) => {
+        const j = await r.json().catch(() => ({})) as { error?: string };
+        if (!r.ok) throw new Error(j.error ?? `内核返回 ${r.status}`);
+      })
+      .then(() => {
+        sid.current = id;
+        api.current?.close();
+        api.current = connect(base, token, id, (e) => onEvent(e), () => toast("和内核的连接断了，正在自动重连…", true));
+        freshSession.current = false; skillsInjected.current = false;
+        dispatch({ type: "reset", cwd: sRef.current.cwd, model: sRef.current.model, effort: sRef.current.effort, permission: sRef.current.permission });
+        setText(""); setFileView(undefined); setCheckpoints([]); setVerify({ status: "idle" }); setOpenError("");
+        u.queue = []; u.demo = undefined; u.folds.clear(); u.expanded.clear(); u.stick = true;
+        history.replaceState(null, "", openSessionUrl(location.href, id));
+        force();
+      })
+      .catch((e) => toast(`打开会话失败：${e instanceof Error ? e.message : e}`, true));
+  };
   /** 会话分叉：服务端分叉并存盘后打开新会话；原会话保留，文件不回滚（turnIndex 缺席整段复制） */
   const forkSession = (id: string, turnIndex?: number) => {
     act();
@@ -639,6 +708,7 @@ export function App() {
       act();
       const mod = e.ctrlKey || e.metaKey, key = e.key.toLowerCase();
       if (mod && key === "k") { e.preventDefault(); if (u.pal.open) closePal(); else openPal(); return; }
+      if (mod && key === "p") { e.preventDefault(); if (!u.pal.open) openPal(); return; }
       if (u.pal.open) return; // 面板自己的输入框处理按键
       if (mod && key === "b") { e.preventDefault(); toggleSide("left", true); return; }
       if (mod && key === "j") { e.preventDefault(); toggleSide("right", true); return; }
@@ -743,7 +813,7 @@ export function App() {
   const palV = u.pal.open ? eo(prog(t, u.pal.at, 0.28)) : u.pal.closeAt > 0 ? 1 - eo(prog(t, u.pal.closeAt, 0.18)) : 0;
   const project = DEMO ? DEMO_WORKSPACE.project : basename(s.cwd || "") || "Kite";
   const branch = DEMO ? DEMO_WORKSPACE.branch : undefined;
-  const title = !sent ? "新对话" : DEMO ? DEMO_WORKSPACE.title : s.title ?? (s.turns[0]?.user ?? "").slice(0, 14) + ((s.turns[0]?.user ?? "").length > 14 ? "…" : "");
+  const title = !sent ? "新对话" : DEMO ? DEMO_WORKSPACE.title : cleanTitle(s.title ?? (s.turns[0]?.user ?? "").slice(0, 14) + ((s.turns[0]?.user ?? "").length > 14 ? "…" : "")) || "新对话";
   const titleIn = sent ? eo(prog(t, firstAt + 0.1, 0.4)) : 1;
   const model = s.model ? modelName(s.model.model, prettyModel) : "未选模型";
   const modelIn = s.modelAt > 0 ? clamp(sp(t - s.modelAt, "ui")) : 1; // 选中后模型名上滑替换（ui 弹簧）
@@ -812,7 +882,23 @@ export function App() {
 
   const sessions = DEMO
     ? DEMO_WORKSPACE.sessions
-    : realSessions.map((x) => ({ id: x.id, name: x.title || "未命名会话", meta: x.savedAt ? new Date(x.savedAt).toLocaleDateString() : "", state: "idle" as const }));
+    : realSessions.map((x) => ({ id: x.id, name: cleanTitle(x.title || "未命名会话") || "未命名会话", meta: x.savedAt ? new Date(x.savedAt).toLocaleDateString() : "", state: "idle" as const }));
+  // Codex 习惯：左栏按项目分组；当前项目排最前，当前会话单独渲染在最上面。
+  const sessionGroups = (() => {
+    if (DEMO) return [{ name: DEMO_WORKSPACE.project, items: sessions.map((x) => ({ id: undefined, name: x.name, meta: x.meta, state: x.state })) }];
+    const map = new Map<string, { id?: string; name: string; meta: string; state: string }[]>();
+    for (const x of realSessions) {
+      if (x.id === sid.current) continue; // 当前会话单独渲染，避免重复
+      const name = basename(x.cwd || "") || project;
+      const arr = map.get(name) ?? [];
+      arr.push({ id: x.id, name: cleanTitle(x.title || "未命名会话") || "未命名会话", meta: x.savedAt ? new Date(x.savedAt).toLocaleDateString() : "", state: "idle" });
+      map.set(name, arr);
+    }
+    if (!map.has(project)) map.set(project, []);
+    return [...map.entries()]
+      .sort(([a], [b]) => (a === project ? -1 : b === project ? 1 : a.localeCompare(b)))
+      .map(([name, items]) => ({ name, items }));
+  })();
   const tree = DEMO ? DEMO_WORKSPACE.tree : realTree;
   const ph = s.approval ? "回车允许 · Esc 拒绝 · 也可以输入补充说明" : busy ? "正在干活…回车改向，Alt+回车排队" : done ? "提出后续要求…" : "描述你想做的事，@ 引用文件，/ 调用命令";
 
@@ -854,15 +940,11 @@ export function App() {
         {/* ---------- 标题栏（融合版：只在对话列上方；Logo 在左栏顶部，没有搜索框；右边主题 / 右栏 / 窗口按钮） ---------- */}
         <header className="title">
           {lk < 0.98 && <button className="ib" style={{ opacity: 1 - lk, transform: pressS("left"), marginLeft: -8 }} onClick={() => toggleSide("left", false)} title="展开左栏 Ctrl+B"><Icon name="sideL" color="currentColor" /></button>}
-          <button className="crumb crumb-btn" onClick={() => openSide("left")} title="打开项目 / 会话侧栏">{project}</button><span className="sep">/</span>
           <button className="crumb cur crumb-btn" onClick={() => openSide("left")} title="打开会话侧栏" style={{ opacity: titleIn, filter: titleIn < 1 ? `blur(${(1 - titleIn) * 4}px)` : undefined }}>{title}</button>
+          <button className="ib" onClick={openPal} title="更多命令（Ctrl+K）">⋯</button>
           {busy && <span className="status run"><i style={{ opacity: 0.55 + 0.45 * Math.sin(t * 6) }} />{s.approval ? "等你批准" : "运行中"} <b>{runFor.toFixed(1)}s</b></span>}
           {!busy && doneFade > 0 && last?.finishedAt !== undefined && <span className="status ok" style={{ opacity: doneFade }}><Icon name="checkCircle" size={12} color={THEME.t3} />完成 · {(last.finishedAt - (last.userAt ?? 0)).toFixed(1)}s</span>}
           <span className="grow" />
-          <button className={"ib theme" + (Math.abs(t - u.theme.at) < 0.6 ? " hot" : "")} onClick={flipTheme} title={u.theme.name === "dark" ? "切到浅色" : "切到深色"}>
-            <Icon name={u.theme.name === "light" ? "sun" : "moon"} size={14} color="currentColor"
-              style={{ transform: `rotate(${u.theme.name === "light" ? (1 - sp(t - u.theme.at, "bouncy")) * -120 : 0}deg) scale(${1 - 0.15 * Math.sin(clamp(prog(t, u.theme.at - 0.05, 0.25)) * Math.PI)})` }} />
-          </button>
           <button className={"ib" + (R > RW0 / 2 ? " on" : "")} style={{ transform: pressS("right") }} onClick={() => toggleSide("right", false)} title="右栏 Ctrl+J"><Icon name="sideR" color="currentColor" /></button>
           {window.kite?.window && <>
             <span style={{ width: 10, flex: "none" }} />
@@ -879,33 +961,46 @@ export function App() {
               <button className="ib" style={{ transform: pressS("left") }} onClick={() => toggleSide("left", false)} title="收起左栏 Ctrl+B"><Icon name="sideL" color="currentColor" /></button></div>
             <button className="newbtn" onClick={newChat}><Icon name="plus" size={14} color="currentColor" />新对话<span className="kbd">Ctrl N</span></button>
             <button className={"newbtn srch" + (palV > 0.01 ? " on" : "")} onClick={openPal}><Icon name="search" size={14} color="currentColor" />搜索<span className="kbd">Ctrl K</span></button>
-            <div className="grp"><span>项目</span></div>
-            <button className="item proj on" onClick={() => void pickProject()} title={`${s.cwd || project}\n点击切换项目文件夹（新会话归属新项目，当前会话保留）`}>
-              <Icon name="folder" size={14} color="currentColor" /><span className="nm">{project}</span><span className="meta">切换项目</span>
-            </button>
-            <div className="grp"><span>会话</span></div>
-            <div className="item on">
-              <span className={"dot" + (busy ? " live" : "")} style={{ opacity: busy ? Math.sin(t * 6) * 0.35 + 0.65 : 1 }} />
-              <span className="nm">{title}</span><span className="meta">{s.approval ? "待批准" : busy ? "运行中" : ""}</span>
-              {s.changes.length > 0 && <span className="sub"><span className="add">+{addSum}</span> <span className="del">−{delSum}</span></span>}
-              {sent && !busy && <button className="sub" onClick={() => forkSession(sid.current)} title="分叉当前会话：整段复制为新会话，原会话保留不动，文件不回滚">分叉此会话</button>}
+            <div className="slist">
+              <div className="grp"><span>项目</span><span className="grow" /><button className="grpadd" onClick={() => void pickProject()} title="切换项目文件夹：新会话归属新项目，当前会话保留">＋</button></div>
+              {sessionGroups.map((g) => {
+                const open = !closedProjects.has(g.name);
+                return (
+                  <div key={g.name} className="pgroup">
+                    <button className={"item proj" + (g.name === project ? " on" : "")} onClick={() => setClosedProjects((prev) => { const next = new Set(prev); if (next.has(g.name)) next.delete(g.name); else next.add(g.name); return next; })} title={`${g.name}\n点击展开 / 收起会话`}>
+                      <Icon name="folder" size={14} color="currentColor" /><span className="nm">{g.name}</span>
+                      {g.name === project && <span className="meta">当前</span>}
+                      <Icon name="caretR" size={10} color={THEME.t4} style={{ transform: `rotate(${open ? 90 : 0}deg)` }} />
+                    </button>
+                    {open && <>
+                      {g.name === project && (
+                        <div className="item on">
+                          <span className={"dot" + (busy ? " live" : "")} style={{ opacity: busy ? Math.sin(t * 6) * 0.35 + 0.65 : 1 }} />
+                          <span className="nm">{title}</span><span className="meta">{s.approval ? "待批准" : busy ? "运行中" : ""}</span>
+                          {s.changes.length > 0 && <span className="sub"><span className="add">+{addSum}</span> <span className="del">−{delSum}</span></span>}
+                        </div>
+                      )}
+                      {g.items.map((x) => x.id ? (
+                        <div key={x.id} className="item" title={`${x.name}${x.meta ? ` · ${x.meta}` : ""}`}>
+                          <span className={"dot" + (x.state === "review" ? " rev" : "")} />
+                          <button className="nm" style={{ textAlign: "left" }} onClick={() => openSession(x.id!)} title="打开这个会话">{x.name}</button>
+                          <button className="sessfork" onClick={() => forkSession(x.id!)} title="复制为新会话打开，原会话保留不动，文件不回滚">⋯</button>
+                        </div>
+                      ) : (
+                        <div key={x.name} className="item" title="演示数据">
+                          <span className={"dot" + (x.state === "review" ? " rev" : "")} /><span className="nm">{x.name}</span><span className="meta">{x.meta}</span>
+                        </div>
+                      ))}
+                    </>}
+                  </div>
+                );
+              })}
+              {DEMO && <>
+                <div className="grp"><span>其他项目</span></div>
+                {DEMO_WORKSPACE.projects.map((p) => <div key={p.name} className="item proj"><Icon name="folder" size={14} color="currentColor" /><span className="nm">{p.name}</span></div>)}
+              </>}
+              <div className="grow" />
             </div>
-            {sessions.map((x: { id?: string; name: string; meta: string; state: string }) => x.id ? (
-              <div key={x.id} className="item" title={`${x.name}${x.meta ? ` · ${x.meta}` : ""}`}>
-                <span className={"dot" + (x.state === "review" ? " rev" : "")} />
-                <button className="nm" style={{ textAlign: "left" }} onClick={() => openSession(x.id!)} title="打开这个会话">{x.name}</button>
-                <button className="meta" onClick={() => forkSession(x.id!)} title="分叉这个会话：复制为新会话打开，原会话保留不动，文件不回滚">分叉</button>
-              </div>
-            ) : (
-              <div key={x.name} className="item" title="演示数据">
-                <span className={"dot" + (x.state === "review" ? " rev" : "")} /><span className="nm">{x.name}</span><span className="meta">{x.meta}</span>
-              </div>
-            ))}
-            {DEMO && <>
-              <div className="grp"><span>其他项目</span></div>
-              {DEMO_WORKSPACE.projects.map((p) => <div key={p.name} className="item proj"><Icon name="folder" size={14} color="currentColor" /><span className="nm">{p.name}</span></div>)}
-            </>}
-            <div className="grow" />
             <button className="sfoot" title={!DEMO && window.kite ? "模型与项目设置" : "桌宠设置"} onClick={(e) => { e.stopPropagation(); if (!DEMO && window.kite) setSetupOpen(true); else if (u.pset.open) closePset(); else openPset(); }}><Icon name="gear" size={14} color="currentColor" />设置</button>
           </div>
         </aside>
@@ -1094,17 +1189,13 @@ export function App() {
                 <button className="fx petpill" title="不批准，留在 Plan 模式继续改（输入框里的文字会作为修改意见发过去）" onClick={() => { const fb = text.trim(); if (DEMO) toast("演示模式：会打回计划继续改"); else { send({ type: "plan.reject", sessionId: sid.current, ...(fb ? { feedback: fb } : {}) }); if (fb) setText(""); else toast("未批准，仍在 Plan 模式：在输入框写修改意见再点「继续修改」，或直接发消息"); } }}>继续修改</button>
               </>}
               <button className={"fx petpill" + (s.mode === "plan" ? " on" : "")} title={s.mode === "plan" ? "Plan 只读计划模式中（写/执行被拦截）；点击退出（不执行计划）" : "进入 Plan 只读计划模式：先探索出计划，批准后再执行"} onClick={() => { if (DEMO) toast(s.mode === "plan" ? "演示模式：会退出 Plan 模式" : "演示模式：会进入 Plan 只读计划模式"); else send({ type: s.mode === "plan" ? "plan.exit" : "plan.enter", sessionId: sid.current }); }}>{s.mode === "plan" ? "PLAN 只读" : "Plan"}</button>
-              {s.goal
-                ? <>
-                    {s.goal.status === "paused" || s.goal.status === "stuck"
-                      ? <button className="fx petpill on" title="恢复目标，继续自动推进" onClick={() => goalCmd("resume")}>继续目标</button>
-                      : s.goal.status !== "done" && <button className="fx petpill" title="暂停目标（当前回合不打断，结束后不再自动续跑）" onClick={() => goalCmd("pause")}>暂停目标</button>}
-                    <button className="fx petpill" title="清除目标，不再自动续跑" onClick={() => goalCmd("clear")}>清除目标</button>
-                  </>
-                : <button className="fx petpill" title="把输入框里的文字设为目标，内核自动一轮轮推进到完成" onClick={setGoalFromInput}>设目标</button>}
-              <button className={"fx petpill" + (s.sandbox !== "workspace-write" ? " on" : "")} title={SANDBOX_TITLE[s.sandbox]} onClick={cycleSandbox}><Icon name="shield" size={11} />沙箱·{SANDBOX_LABEL[s.sandbox]}</button>
-              <button className={"fx petpill" + (skillsOpen ? " on" : "")} title="列出已发现的技能（.kite/skills）" onClick={() => void toggleSkills()}>技能{s.skills.length ? ` ${s.skills.length}` : ""}</button>
-              <button className={"fx petpill" + (psetV > 0.01 ? " on" : "")} onClick={(e) => { e.stopPropagation(); if (u.pset.open) closePset(); else openPset(); }}><Canvas w={13} h={8} draw={drawCrabIcon} />桌宠</button><button className="fx petpill" title="点击切换权限：询问 / 自动改文件 / 全部自动" onClick={() => { const modes = ["ask", "auto-edit", "full-auto"] as const; const next = modes[(modes.indexOf(s.permission) + 1) % 3]!; if (DEMO) toast(`演示模式：权限会切到「${PERMISSION_LABEL[next]}」`); else { send({ type: "session.setPermission", sessionId: sid.current, mode: next }); toast(`权限：${PERMISSION_LABEL[next]}`); } }}><Icon name="lock" size={11} />{PERMISSION_LABEL[s.permission]}</button>{branch && <span className="fx"><Icon name="branch" size={11} />{branch}</span>}
+              {s.goal && <>
+                {s.goal.status === "paused" || s.goal.status === "stuck"
+                  ? <button className="fx petpill on" title="恢复目标，继续自动推进" onClick={() => goalCmd("resume")}>继续目标</button>
+                  : s.goal.status !== "done" && <button className="fx petpill" title="暂停目标（当前回合不打断，结束后不再自动续跑）" onClick={() => goalCmd("pause")}>暂停目标</button>}
+                <button className="fx petpill" title="清除目标，不再自动续跑" onClick={() => goalCmd("clear")}>清除目标</button>
+              </>}
+              <button className="fx petpill" title="点击切换权限：询问 / 自动改文件 / 全部自动" onClick={() => { const modes = ["ask", "auto-edit", "full-auto"] as const; const next = modes[(modes.indexOf(s.permission) + 1) % 3]!; if (DEMO) toast(`演示模式：权限会切到「${PERMISSION_LABEL[next]}」`); else { send({ type: "session.setPermission", sessionId: sid.current, mode: next }); toast(`权限：${PERMISSION_LABEL[next]}`); } }}><Icon name="lock" size={11} />{PERMISSION_LABEL[s.permission]}</button>{branch && <span className="fx"><Icon name="branch" size={11} />{branch}</span>}
             </div>
           </div>
         </main>
