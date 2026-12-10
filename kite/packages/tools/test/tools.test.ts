@@ -67,12 +67,13 @@ test("run_command：成功、失败、流式输出、超时、中断", async () 
   const bad = await reg.execute("run_command", { command: "exit 3" }, { cwd });
   assert.equal(bad.isError, true);
   assert.match(bad.content, /退出码 3/);
-  const slow = await reg.execute("run_command", { command: "sleep 5", timeout_sec: 1 }, { cwd });
+  const slowCommand = process.platform === "win32" ? "ping -n 6 127.0.0.1 > nul" : "sleep 5";
+  const slow = await reg.execute("run_command", { command: slowCommand, timeout_sec: 1 }, { cwd });
   assert.match(slow.content, /超时/);
   const ac = new AbortController();
   setTimeout(() => ac.abort(), 200);
   const t0 = Date.now();
-  const ab = await reg.execute("run_command", { command: "sleep 5" }, { cwd, signal: ac.signal });
+  const ab = await reg.execute("run_command", { command: slowCommand }, { cwd, signal: ac.signal });
   assert.match(ab.content, /中断/);
   assert.ok(Date.now() - t0 < 3000);
 });
@@ -149,12 +150,17 @@ test("整改1：edit_file 拒绝二进制/非法 UTF-8，不改坏原文件", as
   assert.deepEqual(await fs.readFile(path.join(cwd, "bad.txt")), bytes2);
 });
 
-test("整改1：符号链接不能绕过路径锁（读/写/新建）", async () => {
+test("整改1：符号链接不能绕过路径锁（读/写/新建）", async (t) => {
   const { cwd, reg } = await sandbox();
   const outside = await fs.mkdtemp(path.join(os.tmpdir(), "kite-outside-"));
   await fs.writeFile(path.join(outside, "secret.txt"), "secret");
-  await fs.symlink(outside, path.join(cwd, "link"), "junction");
-  await fs.symlink(path.join(outside, "secret.txt"), path.join(cwd, "link.txt"), "file");
+  try {
+    await fs.symlink(outside, path.join(cwd, "link"), "junction");
+    await fs.symlink(path.join(outside, "secret.txt"), path.join(cwd, "link.txt"), "file");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "EPERM") { t.skip("Windows 当前账户没有创建符号链接的权限"); return; }
+    throw e;
+  }
   assert.equal((await reg.execute("read_file", { path: "link/secret.txt" }, { cwd })).isError, true);
   assert.equal((await reg.execute("read_file", { path: "link.txt" }, { cwd })).isError, true);
   assert.equal((await reg.execute("write_file", { path: "link/new.txt", content: "x" }, { cwd })).isError, true);

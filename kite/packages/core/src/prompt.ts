@@ -31,9 +31,8 @@ const OS_LABEL: Record<string, string> = { win32: "Windows", darwin: "macOS", li
  * Windows 是 cmd.exe（cmd 语法，不是 PowerShell），其他系统是 /bin/sh。
  */
 export function describeShell(platform: string = process.platform): string {
-  const { cmd } = shellFor("", platform);
-  if (platform === "win32") return `${cmd}（cmd 语法，不是 PowerShell；命令写法按 cmd 来）`;
-  return `${cmd}（POSIX sh 语法）`;
+  if (platform === "win32") return "cmd.exe（cmd 语法，不是 PowerShell；命令写法按 cmd 来）";
+  return `${shellFor("", platform).cmd}（POSIX sh 语法）`;
 }
 
 export interface SystemPromptOptions {
