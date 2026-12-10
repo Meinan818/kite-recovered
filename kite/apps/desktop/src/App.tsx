@@ -750,7 +750,7 @@ export function App() {
       <div id="keys" style={keysStyle}>
         {(["Ctrl", K?.k ?? "B"] as const).map((c, i) => <span key={i} className={"cap" + (capDown ? " dn" : "")}>{c}</span>)}<span>{K?.label}</span>
       </div>
-      <div id="wtag" style={{ opacity: wtagV, transform: `translate(${(REC ? u.cur.x : WIN_INSET.side + splitX) + 26}px,${(REC ? u.cur.y : 470) - 6}px)` }}>{wtagText}</div>
+      <div id="wtag" style={{ opacity: wtagV, transform: REC ? `translate(${u.cur.x}px,${u.cur.y - 6}px)` : `translate(${WIN_INSET.side + splitX}px,${WIN_INSET.top + 52}px) ${glowSide === "right" ? "translateX(-100%) translateX(-8px)" : "translateX(8px)"}` }}>{wtagText}</div>
       {u.toast && tv > 0.001 && <div className="toast" style={{ opacity: tv, transform: `translateX(-50%) translateY(${(1 - Math.min(1, tv)) * -10}px)`, filter: tv < 1 ? `blur(${(1 - tv) * 4}px)` : undefined }}><Icon name={u.toast.err ? "warning" : "checkCircle"} size={13} color={u.toast.err ? THEME.del : THEME.t2} /><Rich text={u.toast.text} /></div>}
       {REC && <>
         <div id="ripple" style={{ opacity: rip ? (1 - rip) * 0.8 : 0, transform: `translate(${u.cur.x}px,${u.cur.y}px) scale(${0.4 + (rip ?? 0)})` }} />

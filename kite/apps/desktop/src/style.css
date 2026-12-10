@@ -3939,3 +3939,11 @@ button.item.on:hover { background: var(--s2); color: var(--t1); }
 .title .crumb-btn:active {
   background: var(--s2);
 }
+
+/* Electron 壳里标题栏是 drag 区域；所有可点控件都要显式 no-drag，否则点了只会拖窗口 */
+.title button,
+.title .ib,
+.title .crumb-btn,
+.title .crumb {
+  -webkit-app-region: no-drag;
+}
