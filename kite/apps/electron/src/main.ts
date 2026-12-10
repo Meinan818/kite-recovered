@@ -194,8 +194,8 @@ function createWindow(): void {
   });
   w.webContents.on("render-process-gone", (_e, d) => log("界面进程退出", d));
   w.once("ready-to-show", () => w.show());
-  w.on("closed", () => { if (win === w) win = undefined; });
   if (process.env.KITE_SMOKE) smoke(w, process.env.KITE_SMOKE);
+  w.on("closed", () => { if (win === w) win = undefined; });
   void currentUrl().then((u) => w.loadURL(u));
 }
 
