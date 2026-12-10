@@ -48,16 +48,7 @@ const api = {
 
 contextBridge.exposeInMainWorld("kite", api);
 
-/* —— 临时：把桌面端标题栏上三个外观按钮接到真窗口（桌面端改用 window.kite.window 后删掉）—— */
+/* 标题栏窗口按钮已由桌面端直接接 window.kite.window；这里只给 html 打材质/系统标记 */
 const q = new URLSearchParams(location.search);
 const mark = () => document.documentElement?.classList.add("kite-electron", `kite-mat-${q.get("material") ?? "none"}`, `kite-os-${q.get("platform") ?? ""}`);
 mark(); document.addEventListener("DOMContentLoaded", mark);
-if (q.get("shim") !== "0") {
-  document.addEventListener("click", (ev) => {
-    const el = (ev.target as Element | null)?.closest?.(".title > span.ib");
-    if (!el || el.closest("[data-kite-window]")) return; // 桌面端自己接了就不管
-    const all = Array.from(document.querySelectorAll(".title > span.ib"));
-    const i = all.indexOf(el) - (all.length - 3);
-    if (i === 0) api.window.minimize(); else if (i === 1) api.window.toggleMaximize(); else if (i === 2) api.window.close();
-  }, true);
-}

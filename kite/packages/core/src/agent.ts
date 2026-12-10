@@ -61,6 +61,12 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
         ...(result.reasoning ? { reasoning: result.reasoning } : {}),
         ...(result.toolCalls.length ? { toolCalls: result.toolCalls } : {}),
       });
+      if (result.truncated) {
+        // 输出被截断/流没正常结束：工具参数可能是半截被"修复"出来的，绝不执行，报错让模型重发
+        for (const call of result.toolCalls)
+          s.messages.push({ role: "tool", callId: call.id, content: "上次输出被截断（或连接提前结束），这次工具调用参数可能不完整，没有执行。请重新完整地发出这次调用。", isError: true });
+        continue;
+      }
       if (result.toolCalls.length === 0) {
         emit({ type: "turn.finished", turnId, reason: "done" });
         return;
@@ -94,6 +100,7 @@ async function modelRound(deps: TurnDeps, turnId: string, signal: AbortSignal) {
   let text = "", reasoning = "";
   const toolCalls: ToolCall[] = [];
   let usage: Usage | undefined;
+  let stopReason: string | undefined;
   let thinkId: string | undefined, thinkStart = 0, lastTitle = "";
 
   const closeThink = () => {
@@ -129,6 +136,8 @@ async function modelRound(deps: TurnDeps, turnId: string, signal: AbortSignal) {
       toolCalls.push(ev.call);
     } else if (ev.type === "usage") {
       usage = ev.usage;
+    } else if (ev.type === "done") {
+      stopReason = ev.stopReason;
     }
   }
   closeThink();
@@ -145,7 +154,9 @@ async function modelRound(deps: TurnDeps, turnId: string, signal: AbortSignal) {
       outputTokens: usage.outputTokens,
     });
   }
-  return { text, reasoning, toolCalls };
+  // 有工具调用但流以截断/异常方式结束（max_tokens、没等到 done、未知原因）：参数不可信
+  const truncated = toolCalls.length > 0 && stopReason !== "tool_use" && stopReason !== "end";
+  return { text, reasoning, toolCalls, truncated };
 }
 
 /** 执行一次工具调用：开步骤 → （审批）→ 执行 → 收步骤 → 更新改动 */

@@ -49,3 +49,36 @@ test("diff 解析：行号与类型", () => {
   assert.deepEqual(l.map((x) => x.kind), ["hunk", "ctx", "del", "add", "add"]);
   assert.equal(l[2]!.oldNo, 11); assert.equal(l[4]!.newNo, 12);
 });
+
+test("忙时乐观新回合不串旧回合事件，内核拒绝时标记该回合出错", () => {
+  seq = 0;
+  let s = reduce(initial, { type: "user", text: "第一件", t: 0 });
+  s = reduce(s, { ...ev({ type: "turn.started", turnId: "t1" }), t: 0.1 });
+  s = reduce(s, { ...ev({ type: "step.started", stepId: "a", kind: "run" }), t: 0.2 });
+  // 用户忙时又发一句（乐观回合），随后旧回合的回答/结束事件到达
+  s = reduce(s, { type: "user", text: "第二件", t: 0.3 });
+  s = reduce(s, { ...ev({ type: "answer.delta", turnId: "t1", text: "第一件好了" }), t: 0.4 });
+  s = reduce(s, { ...ev({ type: "notice", level: "error", text: "上一个任务还在进行" }), t: 0.45 });
+  s = reduce(s, { ...ev({ type: "turn.finished", turnId: "t1", reason: "done" }), t: 0.5 });
+  assert.equal(s.turns[0]!.answer, "第一件好了");
+  assert.equal(s.turns[0]!.finished, true);
+  assert.equal(s.turns[1]!.answer, "");
+  assert.equal(s.turns[1]!.finished, true);
+  assert.equal(s.turns[1]!.reason, "error");
+  assert.match(s.turns[1]!.error ?? "", /上一个任务/);
+  assert.equal(s.busy, false);
+});
+
+test("turn.finished 关闭未完成步骤并保留 error 原文", () => {
+  seq = 0;
+  let s = reduce(initial, { type: "user", text: "跑一下", t: 0 });
+  s = reduce(s, { ...ev({ type: "turn.started", turnId: "t9" }), t: 0.1 });
+  s = reduce(s, { ...ev({ type: "step.started", stepId: "r", kind: "run" }), t: 0.2 });
+  s = reduce(s, { ...ev({ type: "turn.finished", turnId: "t9", reason: "error", error: "模型服务 502：upstream" }), t: 1.2 });
+  const step = s.turns[0]!.steps[0]!;
+  assert.equal(step.done, true);
+  assert.equal(step.ok, false);
+  assert.equal(step.finishedAt, 1.2);
+  assert.equal(s.turns[0]!.error, "模型服务 502：upstream");
+  assert.equal(s.busy, false);
+});

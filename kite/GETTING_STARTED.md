@@ -6,21 +6,24 @@
 ## 2. 装依赖
 把 kite 文件夹解压到任意位置，在文件夹里右键“在终端中打开”，输入：
     npm install
+想确认装好了：`npm test`（全量测试）和 `npm run build`（类型检查 + 桌面/Electron 构建）都应通过。
 
 ## 3. 填 DeepSeek key
-新建文件 `C:\Users\你的用户名\.kite\config.json`，内容：
+新建文件 `C:\Users\你的用户名\.kite\config.json`，内容（`models` 不能省，省了启动会报“配置里没有任何模型”）：
     {
+      "default": "deepseek/deepseek-chat",
       "providers": {
-        "deepseek": { "preset": "deepseek", "apiKeyEnv": "DEEPSEEK_API_KEY" }
+        "deepseek": { "preset": "deepseek", "apiKeyEnv": "DEEPSEEK_API_KEY",
+                      "models": ["deepseek-chat", "deepseek-reasoner"] }
       }
     }
 然后在 PowerShell 里设置 key（只对当前窗口有效）：
-    $env:DEEPSEEK_API_KEY = "你的key"
-（具体字段以 packages/providers 的 README 和 ~/.kite/config.json 说明为准；key 不要发给任何人。）
+$env:DEEPSEEK_API_KEY=<redacted>
+（key 不要发给任何人，也不要写进项目文件夹。）
 
 ## 4. 启动
 - 终端版：`npx tsx apps/cli/src/main.tsx`（想先看演示：后面加 `--demo`）
-- 桌面版（当前是网页形态）：先 `npx tsx apps/cli/src/main.tsx serve --demo`，再在 apps/desktop 里 `npm run dev`，浏览器打开提示的地址。
+- 桌面版（网页形态）：先 `npx tsx apps/cli/src/main.tsx serve --demo`，它会打印地址（默认 http://127.0.0.1:4317）和一行令牌；再在 apps/desktop 里 `npm run dev`，浏览器打开提示的地址，并带上令牌参数，例如 `http://localhost:5173/?token=它打印的令牌`。连不上时界面会弹提示，先核对 serve 是否在跑、令牌是否抄对。
 - 恢复上次会话：`-c`。
 
 ## 共享后台服务（多个窗口看同一个会话）

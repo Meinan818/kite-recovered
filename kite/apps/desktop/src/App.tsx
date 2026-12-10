@@ -26,6 +26,7 @@ import { Panel, type TabIx } from "./Panel.tsx";
 import { Palette, type PalItem, type PalState } from "./Palette.tsx";
 import { PetStage } from "./PetStage.tsx";
 import { PetSettingsPop, drawCrabIcon } from "./PetSettings.tsx";
+import { isComposingKey } from "./keys.ts";
 import { petAgentOf, petPulses, parsePrefs, effectiveMotion, PREFS_KEY, DEFAULT_PREFS, type PetPrefs } from "./pets.ts";
 import { THEME, WIN_INSET, SPRING, rimAngle, applyTheme, savedTheme, themeName, THEME_KEY, type ThemeName } from "./theme.ts";
 
@@ -126,7 +127,7 @@ export function App() {
     if (e.type !== "usage") { u.lastAct = at; u.sleepAt = undefined; }
     const auto = (i: TabIx) => { if (!u.manualTab) setTab(i, at); };
     if (e.type === "turn.started") u.manualTab = false;
-    if (e.type === "step.started") { if (e.kind === "browse") auto(1); if (e.kind === "edit") auto(2); if (e.kind === "run") auto(3); }
+    if (e.type === "step.started") { if (e.kind === "browse" && DEMO) auto(1); if (e.kind === "edit") auto(2); if (e.kind === "run") auto(3); }
     if (e.type === "changes.updated" && e.files.length && u.tab !== 2) auto(2);
     if (e.type === "turn.finished" && sRef.current.changes.length) auto(2);
     if (e.type === "session.updated") { const i = EFFORT_ORDER.indexOf(e.effort); if (!u.pop.open && i >= 0) u.level = { from: i, to: i, at: -9 }; }
@@ -158,17 +159,27 @@ export function App() {
       if (!REC && !params.has("idle")) { const id = setTimeout(() => sendText(DEMO_PROMPT), 1400); return () => clearTimeout(id); }
       return;
     }
-    const base = params.get("server") ?? "http://127.0.0.1:7777"; const token = params.get("token") ?? undefined;
+    const base = params.get("server") ?? "http://127.0.0.1:4317"; const token = params.get("token") ?? undefined;
     sid.current = params.get("session") ?? "";
     let closed = false;
-    const open = (id: string) => { sid.current = id; api.current = connect(base, token, id, (e) => onEvent(e)); };
+    let lastErrToast = 0;
+    const open = (id: string) => {
+      sid.current = id;
+      api.current = connect(base, token, id, (e) => onEvent(e), () => {
+        if (Date.now() - lastErrToast > 10000) { lastErrToast = Date.now(); toast(`和内核的连接断了（${base}），正在自动重连…`, true); }
+      });
+    };
     if (sid.current) open(sid.current);
     else {
       // 没指定会话：向内核新建一个（模型/目录可用 ?cwd= ?provider= ?model= 指定）
       const q = token ? `?token=${encodeURIComponent(token)}` : "";
       void fetch(`${base}/api/command${q}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ type: "session.create", cwd: params.get("cwd") ?? ".", model: { provider: params.get("provider") ?? "deepseek", model: params.get("model") ?? "deepseek-v4-pro" }, effort: "medium" }) })
-        .then((r) => r.json()).then((r: { sessionId?: string }) => { if (!closed && r.sessionId) open(r.sessionId); })
-        .catch(() => toast("连不上内核，请先运行 kite serve", true));
+        .then(async (r) => {
+          const j = await r.json().catch(() => ({})) as { sessionId?: string; error?: string };
+          if (!r.ok || !j.sessionId) throw new Error(j.error ?? `内核返回 ${r.status}`);
+          if (!closed) open(j.sessionId);
+        })
+        .catch((e) => toast(`连不上内核（${base}）：${e instanceof Error ? e.message : e}。请先运行 kite serve，并确认地址栏带了它打印的 ?token=`, true));
     }
     return () => { closed = true; api.current?.close(); };
   }, []);
@@ -176,7 +187,7 @@ export function App() {
   // 真实模式：模型清单 / 会话列表 / 目录
   useEffect(() => {
     if (DEMO) return;
-    const base = params.get("server") ?? "http://127.0.0.1:7777";
+    const base = params.get("server") ?? "http://127.0.0.1:4317";
     const token = params.get("token");
     const q = token ? `?token=${encodeURIComponent(token)}` : "";
     fetch(`${base}/api/models${q}`)
@@ -190,7 +201,7 @@ export function App() {
   }, []);
   useEffect(() => {
     if (DEMO || !s.cwd) return;
-    const base = params.get("server") ?? "http://127.0.0.1:7777";
+    const base = params.get("server") ?? "http://127.0.0.1:4317";
     const token = params.get("token");
     const q = token ? `&token=${encodeURIComponent(token)}` : "";
     fetch(`${base}/api/dir?path=${encodeURIComponent(s.cwd)}${q}`)
@@ -201,7 +212,8 @@ export function App() {
 
   const send = (c: Command) => { if (api.current) void api.current.send(c); };
   const pickProject = async () => {
-    if (DEMO || !window.kite) return;
+    if (DEMO) { toast("演示模式不能选项目文件夹"); return; }
+    if (!window.kite) { toast("网页版不能选文件夹：请用桌面版，或在地址栏加 ?cwd=项目路径", true); return; }
     try {
       const dir = await window.kite.pickFolder();
       if (dir) location.reload();
@@ -221,6 +233,7 @@ export function App() {
   };
   const sendText = (raw: string) => {
     const msg = raw.trim(); if (!msg) return;
+    if (sRef.current.busy) { toast("上一个任务还在进行，先等它结束或点停止（输入已保留）", true); return; }
     const at = now(); act();
     setText(""); dispatch({ type: "user", text: msg, t: at });
     if (DEMO) { if (!sRef.current.busy) { u.demo = demoScript(); enqueue(u.demo.before, at); } }
@@ -335,13 +348,14 @@ export function App() {
   /* ---------- 快捷键 ---------- */
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
+      if (isComposingKey(e)) return; // 输入法组词中：回车是选词，不发送/不批准/不确认
       act();
       const mod = e.ctrlKey || e.metaKey, key = e.key.toLowerCase();
       if (mod && key === "k") { e.preventDefault(); if (u.pal.open) closePal(); else openPal(); return; }
       if (u.pal.open) return; // 面板自己的输入框处理按键
       if (mod && key === "b") { e.preventDefault(); toggleSide("left", true); return; }
       if (mod && key === "j") { e.preventDefault(); toggleSide("right", true); return; }
-      if (mod && key === "n") { e.preventDefault(); ta.current?.focus(); return; }
+      if (mod && key === "n") { e.preventDefault(); newChat(); return; }
       if (u.menu.open) {
         const n = models.length;
         if (!n) return;
@@ -510,11 +524,11 @@ export function App() {
     ? DEMO_WORKSPACE.sessions
     : realSessions.map((x) => ({ id: x.id, name: x.title || "未命名会话", meta: x.savedAt ? new Date(x.savedAt).toLocaleDateString() : "", state: "idle" as const }));
   const tree = DEMO ? DEMO_WORKSPACE.tree : realTree;
-  const ph = s.approval ? "回车允许 · Esc 拒绝 · 也可以输入补充说明" : busy ? "Kite 正在干活… 可以随时补充要求" : done ? "提出后续要求…" : "描述你想做的事，@ 引用文件，/ 调用命令";
+  const ph = s.approval ? "回车允许 · Esc 拒绝 · 也可以输入补充说明" : busy ? "Kite 正在干活… 先等它结束，或点停止" : done ? "提出后续要求…" : "描述你想做的事，@ 引用文件，/ 调用命令";
 
   // 命令面板的条目
   const palItems: PalItem[] = [
-    { id: "c-new", group: "命令", title: "新对话", icon: "plus", kbd: ["Ctrl", "N"], run: () => ta.current?.focus() },
+    { id: "c-new", group: "命令", title: "新对话", icon: "plus", kbd: ["Ctrl", "N"], run: () => newChat() },
     { id: "c-left", group: "命令", title: "切换左栏", icon: "sideL", kbd: ["Ctrl", "B"], run: () => toggleSide("left", true) },
     { id: "c-right", group: "命令", title: "切换右栏", icon: "sideR", kbd: ["Ctrl", "J"], run: () => toggleSide("right", true) },
     { id: "c-model", group: "命令", title: "切换模型", sub: model, icon: "model", run: () => openMenu() },
@@ -523,11 +537,11 @@ export function App() {
     { id: "c-theme", group: "命令", title: u.theme.name === "dark" ? "切到浅色主题" : "切到深色主题", icon: u.theme.name === "dark" ? "sun" : "moon", run: () => setTimeout(flipTheme, 200) },
     { id: "c-diff", group: "命令", title: "查看改动", sub: s.changes.length ? `${s.changes.length} 个文件` : undefined, icon: "diff", run: () => { openSide("right"); setTab(2, now(), true); } },
     { id: "c-term", group: "命令", title: "打开终端", icon: "term", run: () => { openSide("right"); setTab(3, now(), true); } },
-    { id: "c-web", group: "命令", title: "打开浏览器", icon: "globe", run: () => { openSide("right"); setTab(1, now(), true); } },
+    ...(DEMO ? [{ id: "c-web", group: "命令" as const, title: "打开浏览器（演示）", icon: "globe" as const, run: () => { openSide("right"); setTab(1, now(), true); } }] : []),
     { id: "c-commit", group: "命令", title: "提交改动", icon: "commit", run: commit },
     { id: "c-undo", group: "命令", title: "撤销全部改动", icon: "undo", run: () => revert() },
     { id: "s-cur", group: "会话", title, sub: busy ? "运行中" : "当前", icon: "clock", run: () => ta.current?.focus() },
-    ...sessions.map((x) => ({ id: "s-" + x.name, group: "会话" as const, title: x.name, sub: x.meta, icon: "clock" as const, run: () => toast(`打开会话「${x.name}」（演示）`) })),
+    ...sessions.map((x: { id?: string; name: string; meta: string }) => ({ id: "s-" + (x.id ?? x.name), group: "会话" as const, title: x.name, sub: x.meta, icon: "clock" as const, run: () => { if (x.id) openSession(x.id); else toast(`「${x.name}」是演示数据，不能打开`); } })),
     ...Array.from(new Set([...s.changes.map((c) => c.path), ...tree.filter((p) => !p.endsWith("/"))])).map((p) => ({
       id: "f-" + p, group: "文件" as const, title: basename(p), sub: p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : undefined, icon: "file" as const,
       run: () => { openSide("right"); const changed = s.changes.some((c) => c.path === p); u.focusFile = p; setTab(changed ? 2 : 0, now(), true); },
@@ -555,14 +569,18 @@ export function App() {
               style={{ transform: `rotate(${u.theme.name === "light" ? (1 - sp(t - u.theme.at, "bouncy")) * -120 : 0}deg) scale(${1 - 0.15 * Math.sin(clamp(prog(t, u.theme.at - 0.05, 0.25)) * Math.PI)})` }} />
           </button>
           <button className={"ib" + (R > RW0 / 2 ? " on" : "")} style={{ transform: pressS("right") }} onClick={() => toggleSide("right", false)} title="右栏 Ctrl+J"><Icon name="sideR" color="currentColor" /></button>
-          <span style={{ width: 10, flex: "none" }} />
-          <span className="ib"><Icon name="minusLine" size={12} color="currentColor" /></span><span className="ib"><Icon name="squareLine" size={12} color="currentColor" /></span><span className="ib"><Icon name="xLine" size={12} color="currentColor" /></span>
+          {window.kite?.window && <>
+            <span style={{ width: 10, flex: "none" }} />
+            <button className="ib" data-kite-window onClick={() => window.kite!.window!.minimize()} title="最小化"><Icon name="minusLine" size={12} color="currentColor" /></button>
+            <button className="ib" data-kite-window onClick={() => window.kite!.window!.toggleMaximize()} title="最大化 / 还原"><Icon name="squareLine" size={12} color="currentColor" /></button>
+            <button className="ib" data-kite-window onClick={() => window.kite!.window!.close()} title="关闭"><Icon name="xLine" size={12} color="currentColor" /></button>
+          </>}
         </header>
 
         {/* ---------- 左栏：退后一层，调暗；底部只留一行 ---------- */}
         <aside className="side" style={{ opacity: lk }}>
           <div className="sidein" style={{ width: Math.max(LW0, L), transform: `translateX(${(lk - 1) * 24}px)` }}>
-            <div className="brand"><Canvas w={26} h={12} draw={drawLogo} />Kite<span className="grow" />
+            <div className="brand"><Canvas w={26} h={12} draw={drawLogo} />Kite{DEMO && <span className="demo-badge" title="演示模式：数据和模型都是模拟的">演示</span>}<span className="grow" />
               <button className="ib" style={{ transform: pressS("left") }} onClick={() => toggleSide("left", false)} title="收起左栏 Ctrl+B"><Icon name="sideL" color="currentColor" /></button></div>
             <button className="newbtn" onClick={newChat}><Icon name="plus" size={14} color="currentColor" />新对话<span className="kbd">Ctrl N</span></button>
             <button className={"newbtn srch" + (palV > 0.01 ? " on" : "")} onClick={openPal}><Icon name="search" size={14} color="currentColor" />搜索<span className="kbd">Ctrl K</span></button>
@@ -574,17 +592,21 @@ export function App() {
               <span className="nm">{title}</span><span className="meta">{s.approval ? "待批准" : busy ? "运行中" : ""}</span>
               {s.changes.length > 0 && <span className="sub"><span className="add">+{addSum}</span> <span className="del">−{delSum}</span></span>}
             </div>
-            {sessions.map((x: { id?: string; name: string; meta: string; state: string }) => (
-              <button key={x.id ?? x.name} className="item" onClick={() => x.id && openSession(x.id)} title={x.id ? "打开这个会话" : undefined}>
+            {sessions.map((x: { id?: string; name: string; meta: string; state: string }) => x.id ? (
+              <button key={x.id} className="item" onClick={() => openSession(x.id!)} title="打开这个会话">
                 <span className={"dot" + (x.state === "review" ? " rev" : "")} /><span className="nm">{x.name}</span><span className="meta">{x.meta}</span>
               </button>
+            ) : (
+              <div key={x.name} className="item" title="演示数据">
+                <span className={"dot" + (x.state === "review" ? " rev" : "")} /><span className="nm">{x.name}</span><span className="meta">{x.meta}</span>
+              </div>
             ))}
             {DEMO && <>
               <div className="grp"><span>其他项目</span></div>
               {DEMO_WORKSPACE.projects.map((p) => <div key={p.name} className="item proj"><Icon name="folder" size={14} color="currentColor" /><span className="nm">{p.name}</span></div>)}
             </>}
             <div className="grow" />
-            <button className="sfoot" onClick={(e) => { e.stopPropagation(); if (u.pset.open) closePset(); else openPset(); }}><Icon name="gear" size={14} color="currentColor" />设置</button>
+            <button className="sfoot" title={!DEMO && window.kite ? "模型与项目设置" : "桌宠设置"} onClick={(e) => { e.stopPropagation(); if (!DEMO && window.kite) setSetupOpen(true); else if (u.pset.open) closePset(); else openPset(); }}><Icon name="gear" size={14} color="currentColor" />设置</button>
           </div>
         </aside>
 
@@ -678,12 +700,12 @@ export function App() {
                 <textarea ref={ta} className="ph" value={text} placeholder={ph} rows={1}
                   onChange={(e) => { setText(e.target.value); act(); }}
                   onKeyDown={(e) => {
+                    if (isComposingKey(e.nativeEvent)) return;
                     if (u.menu.open || u.pal.open) return;
                     if (e.key === "Enter" && !e.shiftKey && !u.pop.open && !sRef.current.approval && !e.ctrlKey) { e.preventDefault(); sendText(text); }
                     if (e.key === "Tab" && !text && !u.pop.open) { e.preventDefault(); e.stopPropagation(); openPop(); }
                   }} />
                 <div className="row">
-                  <button className="pill sq" title="附件"><Icon name="plus" /></button>
                   <button className={"pill" + (ms > 0.01 ? " hot" : "")} onClick={() => (u.menu.open ? closeMenu() : openMenu())}>
                     <Icon name="model" size={13} />
                     <span style={{ opacity: modelIn, filter: modelIn < 1 ? `blur(${(1 - modelIn) * 4}px)` : undefined, display: "inline-block", transform: `translateY(${(1 - modelIn) * 4}px)` }}>{model}</span>
@@ -712,7 +734,7 @@ export function App() {
             </div>
             <div className="foot" style={{ opacity: footV }}>
               <span><b>{s.usage ? s.usage.tps.toFixed(1) : "—"}</b> tok/s</span><span>缓存 <b>{s.usage ? Math.round(s.usage.cache * 100) : 0}%</b></span>
-              <span className="grow" /><button className={"fx petpill" + (psetV > 0.01 ? " on" : "")} onClick={(e) => { e.stopPropagation(); if (u.pset.open) closePset(); else openPset(); }}><Canvas w={13} h={8} draw={drawCrabIcon} />桌宠</button><span className="fx"><Icon name="lock" size={11} />{PERMISSION_LABEL[s.permission]}</span>{branch && <span className="fx"><Icon name="branch" size={11} />{branch}</span>}
+              <span className="grow" /><button className={"fx petpill" + (psetV > 0.01 ? " on" : "")} onClick={(e) => { e.stopPropagation(); if (u.pset.open) closePset(); else openPset(); }}><Canvas w={13} h={8} draw={drawCrabIcon} />桌宠</button><button className="fx petpill" title="点击切换权限：询问 / 自动改文件 / 全部自动" onClick={() => { const modes = ["ask", "auto-edit", "full-auto"] as const; const next = modes[(modes.indexOf(s.permission) + 1) % 3]!; if (DEMO) toast(`演示模式：权限会切到「${PERMISSION_LABEL[next]}」`); else { send({ type: "session.setPermission", sessionId: sid.current, mode: next }); toast(`权限：${PERMISSION_LABEL[next]}`); } }}><Icon name="lock" size={11} />{PERMISSION_LABEL[s.permission]}</button>{branch && <span className="fx"><Icon name="branch" size={11} />{branch}</span>}
             </div>
           </div>
         </main>
@@ -724,7 +746,7 @@ export function App() {
               tree={tree} changes={s.changes} changesAt={s.changesAt} browser={s.browser} browsing={browsing}
               term={s.termLines} running={runStep && !s.approval ? { title: runStep.title, at: runStep.startedAt } : undefined}
               termDone={lastRun ? { ok: lastRun.ok, secs: (lastRun.durationMs ?? 0) / 1000 } : undefined}
-              project={project} branch={branch} width={R} focus={u.focusFile} onRevert={revert} onCommit={commit} />
+              project={project} branch={branch} width={R} focus={u.focusFile} onRevert={revert} onCommit={commit} showBrowser={DEMO} />
           </div>
         </div>
 

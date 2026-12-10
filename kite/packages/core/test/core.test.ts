@@ -212,3 +212,32 @@ test("存盘文件坏了不会炸：读不出就当没有", async () => {
   assert.equal(await store.load("x"), undefined);
   assert.deepEqual(await store.list(), []);
 });
+
+test("整改1：模型输出截断时半截工具调用不执行，报错让模型重试", async () => {
+  for (const tail of [[{ type: "done", stopReason: "max_tokens" }], []] as StreamEvent[][]) {
+    const t = await setup([
+      [call("c1", "write_file", { path: "half.txt", content: "半截" }), ...tail],
+      [{ type: "text", text: "重试后完成" }, done("end")],
+    ]);
+    await t.kernel.handle({ type: "session.setPermission", sessionId: t.sessionId, mode: "full-auto" });
+    await t.kernel.handle({ type: "message.send", sessionId: t.sessionId, text: "go" });
+    await t.kernel.idle(t.sessionId);
+    await assert.rejects(fs.stat(path.join(t.cwd, "half.txt")), "截断的工具调用不应被执行");
+    const toolMsg = t.provider.requests[1]!.messages.at(-1)! as any;
+    assert.equal(toolMsg.role, "tool");
+    assert.equal(toolMsg.isError, true);
+    assert.match(toolMsg.content, /截断|未.*完成|重试/);
+    assert.equal((t.events.at(-1) as any).reason, "done");
+  }
+});
+
+test("整改1：改动追踪不跟随指向工作区外的符号链接", async () => {
+  const { ChangeTracker } = await import("../src/changes.ts");
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "kite-ch-"));
+  const outside = await fs.mkdtemp(path.join(os.tmpdir(), "kite-ch-out-"));
+  await fs.writeFile(path.join(outside, "s.txt"), "secret");
+  await fs.symlink(path.join(outside, "s.txt"), path.join(cwd, "link.txt"), "file");
+  const tracker = new ChangeTracker(cwd);
+  await assert.rejects(tracker.snapshot("link.txt"), /工作目录之外/);
+  assert.equal(await fs.readFile(path.join(outside, "s.txt"), "utf8"), "secret");
+});

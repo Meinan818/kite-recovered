@@ -22,6 +22,8 @@ export interface PanelProps {
   browser?: { url: string; image: string; at: number }; browsing: boolean;
   term: Stamped[]; running?: { title: string; at: number }; termDone?: { ok: boolean; secs: number };
   project: string; branch?: string; width: number;
+  /** 浏览器标签只在演示模式出现（内核还没有浏览器工具，真模式不许有点了看假图的入口） */
+  showBrowser?: boolean;
   /** 命令面板里选中的文件：文件树高亮它 */
   focus?: string;
   onRevert: (path?: string) => void; onCommit: () => void;
@@ -64,13 +66,14 @@ function Empty({ icon, title, sub }: { icon: IconName; title: string; sub: strin
 }
 
 function BrowserView({ browser, browsing, t }: Pick<PanelProps, "browser" | "browsing" | "t">) {
+  // 只在演示模式挂载：画面是演示截图帧，不是真浏览器（标题里写明）
   const src = browser ? (/^(data:|https?:|\/|demo\/)/.test(browser.image) ? browser.image : `data:image/png;base64,${browser.image}`) : "";
   return (
     <>
       <div className="url">
         <span className="nav"><Icon name="caretR" size={11} color={THEME.icon} style={{ transform: "scaleX(-1)" }} /><Icon name="caretR" size={11} color={THEME.icon} /></span>
         <Icon name={browser ? "shield" : "globe"} size={12} color={browser ? THEME.t3 : THEME.icon} />
-        <span className="u">{browser?.url ?? "about:blank"}</span>
+        <span className="u">{browser?.url ?? "about:blank"}（演示截图）</span>
         {browsing && <span className="ld" style={{ transform: `rotate(${t * 360}deg)` }}><Icon name="notch" size={12} color={THEME.t2} /></span>}
       </div>
       <div className="page">
@@ -156,8 +159,9 @@ export function Panel(p: PanelProps) {
   const [geo, setGeo] = useState<{ x: number; w: number }[]>([]);
   useLayoutEffect(() => {
     const els = tabsRef.current ? Array.from(tabsRef.current.querySelectorAll<HTMLElement>(".tab")) : [];
-    const g = els.map((e) => ({ x: e.offsetLeft, w: e.offsetWidth }));
-    if (g.length && (g.length !== geo.length || g.some((v, i) => v.x !== geo[i]?.x || v.w !== geo[i]?.w))) setGeo(g);
+    const g: { x: number; w: number }[] = [];
+    for (const e of els) g[Number(e.dataset.tab)] = { x: e.offsetLeft, w: e.offsetWidth };
+    if (g.length && (g.length !== geo.length || g.some((v, i) => v && (v.x !== geo[i]?.x || v.w !== geo[i]?.w)))) setGeo(g);
   });
   const cur = geo[p.tab];
   if (cur) {
@@ -174,19 +178,19 @@ export function Panel(p: PanelProps) {
       <Rim a={rimAngle(p.t, 200)} />
       <div className="tabs" ref={tabsRef}>
         {cur && <div id="tpill" style={{ left: pill.x.at(p.t, 20, 0.6), width: pill.w.at(p.t, 20, 0.6) }} />}
-        {TABS.map(([ic, name], i) => (
-          <button key={name} className={"tab" + (i === p.tab ? " on" : "")} onClick={() => p.onTab(i as TabIx)}>
+        {TABS.map(([ic, name], i) => (i === 1 && !p.showBrowser ? null : (
+          <button key={name} data-tab={i} className={"tab" + (i === p.tab ? " on" : "")} onClick={() => p.onTab(i as TabIx)}>
             <Icon name={ic} size={14} color={i === p.tab ? THEME.t1 : THEME.icon} />
             <span className="lb" style={{ maxWidth: Math.max(0, labelK(i)) * 56, opacity: Math.min(1, labelK(i)), marginLeft: -7 * (1 - Math.min(1, labelK(i))) }}>{name}</span>
             {badge[i]! > 0 && <span className="cnt">{badge[i]}</span>}
             {badge[i]! < 0 && <span className="live" style={{ opacity: 0.55 + 0.45 * Math.sin(p.t * 6) }} />}
           </button>
-        ))}
+        )))}
       </div>
       <div className="views">
         <div className="view" key={p.tab} style={{ opacity: vIn, transform: `translateY(${(1 - vIn) * 6}px)`, filter: vIn < 1 ? `blur(${(1 - vIn) * 3}px)` : undefined }}>
           {p.tab === 0 && <FilesView {...p} />}
-          {p.tab === 1 && <BrowserView {...p} />}
+          {p.tab === 1 && p.showBrowser && <BrowserView {...p} />}
           {p.tab === 2 && <ChangesView {...p} />}
           {p.tab === 3 && <TermView {...p} />}
         </div>

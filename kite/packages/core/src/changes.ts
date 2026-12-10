@@ -21,8 +21,9 @@ export class ChangeTracker {
   async snapshot(relPath: string): Promise<void> {
     const key = norm(relPath);
     if (this.originals.has(key)) return;
+    const abs = resolveInside(this.cwd, relPath); // 越界/链接绕过直接抛，不能当成"原本不存在"
     try {
-      this.originals.set(key, await fs.readFile(resolveInside(this.cwd, relPath), "utf8"));
+      this.originals.set(key, await fs.readFile(abs, "utf8"));
     } catch {
       this.originals.set(key, null);
     }

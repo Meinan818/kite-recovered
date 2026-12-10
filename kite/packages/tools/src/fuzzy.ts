@@ -55,21 +55,31 @@ export interface Located { actual: string; count: number; how: string }
 
 /** 找到 find 在 content 里的真实原文。多处命中时返回 count>1，由调用方决定报错或 replace_all。 */
 export function locate(content: string, find: string): Located | null {
-  const crlf = content.includes("\r\n");
-  const c = crlf ? content.replace(/\r\n/g, "\n") : content;
+  if (!find.trim()) return null; // 纯空白匹配会命中空片段，替换时会毁文件
+  // 把 CRLF 归一成 LF 再匹配，同时记下每个归一字符在原文中的起止位置，
+  // 这样返回的 actual 是原文里真实存在的片段（混合换行文件也不会假成功）。
+  let c = "";
+  const startAt: number[] = [], endAt: number[] = [];
+  for (let i = 0; i < content.length; i++) {
+    if (content[i] === "\r" && content[i + 1] === "\n") { c += "\n"; startAt.push(i); endAt.push(i + 2); i++; }
+    else { c += content[i]; startAt.push(i); endAt.push(i + 1); }
+  }
   const f = find.replace(/\r\n/g, "\n");
   for (const [how, fn] of FINDERS) {
-    const hits = fn(c, f);
+    const hits = fn(c, f).filter((h) => h.length > 0);
     if (!hits.length) continue;
-    const actual = hits[0]!;
-    const count = c.split(actual).length - 1;
-    if (count < 1) continue;
-    return { actual: crlf ? actual.replace(/\n/g, "\r\n") : actual, count, how };
+    const hit = hits[0]!;
+    const at = c.indexOf(hit);
+    if (at < 0) continue;
+    const actual = content.slice(startAt[at], endAt[at + hit.length - 1]);
+    const count = c.split(hit).length - 1;
+    if (count < 1 || !actual) continue;
+    return { actual, count, how };
   }
   return null;
 }
 
-/** 新内容跟随文件原有换行风格 */
+/** 新内容跟随被替换片段的换行风格（混合换行文件按片段本身判断） */
 export function matchEol(content: string, text: string): string {
-  return content.includes("\r\n") ? text.replace(/\r?\n/g, "\r\n") : text;
+  return content.includes("\r\n") ? text.replace(/\r?\n/g, "\r\n") : text.replace(/\r\n/g, "\n");
 }

@@ -3947,3 +3947,10 @@ button.item.on:hover { background: var(--s2); color: var(--t1); }
 .title .crumb {
   -webkit-app-region: no-drag;
 }
+
+/* 演示模式标识：和真模式明确区分（小徽标，不改整体视觉） */
+.demo-badge {
+  font-size: 10px; font-weight: 600; letter-spacing: 1px; line-height: 1;
+  color: var(--accent); border: 1px solid var(--accent-a, var(--accent));
+  border-radius: 999px; padding: 3px 7px 3px 8px;
+}

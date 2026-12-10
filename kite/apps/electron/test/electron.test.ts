@@ -153,7 +153,7 @@ test("窗口状态：存取、坏文件用默认、跑出屏幕回主屏居中�
   assert.deepEqual(loadWindowState(f), { x: 100, y: 80, width: 1200, height: 800, maximized: true });
   fs.writeFileSync(f, "坏"); assert.deepEqual(loadWindowState(f), DEFAULT_STATE);
   fs.writeFileSync(f, JSON.stringify({ width: 10, height: 10 }));
-  assert.deepEqual(loadWindowState(f), { width: 960, height: 620, maximized: false }); // 不小于最小尺寸
+  assert.deepEqual(loadWindowState(f), { width: 1080, height: 700, maximized: false }); // 不小于最小尺寸（与 main.ts 的 minWidth/minHeight 一致）
   const primary = { x: 0, y: 0, width: 1920, height: 1040 }, second = { x: 1920, y: 0, width: 1280, height: 1000 };
   assert.deepEqual(fitToDisplays({ x: 2000, y: 50, width: 1000, height: 700, maximized: false }, [primary, second]), { x: 2000, y: 50, width: 1000, height: 700, maximized: false });
   // 拔掉了第二块屏

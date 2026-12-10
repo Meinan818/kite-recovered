@@ -20,6 +20,7 @@ interface SaveKeyInput {
 interface KiteBridge {
   info(): Promise<{ cwd: string }>;
   pickFolder(): Promise<string | null>;
+  window?: { minimize(): void; toggleMaximize(): void; close(): void };
   setup: {
     status(): Promise<SetupStatus>;
     saveApiKey(input: SaveKeyInput): Promise<{ ok: true; provider: string; model: string; reloaded: boolean } | { ok: false; error: string }>;
@@ -164,7 +165,7 @@ export function Setup({ onClose }: { onClose: () => void }) {
             )}
 
             <label>API key
-              <input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder="sk-..." autoFocus onKeyDown={(e) => { if (e.key === "Enter") void save(); }} />
+              <input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder="sk-..." autoFocus onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) void save(); }} />
             </label>
 
             {status && !status.canStoreSecrets && (

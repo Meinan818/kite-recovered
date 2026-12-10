@@ -118,3 +118,59 @@ test("diffLines 输出标准 @@ 块头（带行号），新建文件从 0,0 开�
   assert.match(d.diff, /^@@ -9,5 \+9,5 @@$/m);
   assert.match(diffLines("", "x\ny\n", "n").diff, /^@@ -0,0 \+1,2 @@$/m);
 });
+
+test("整改1：edit_file 纯空白 old_string 不毁文件", async () => {
+  const { cwd, reg } = await sandbox();
+  await fs.writeFile(path.join(cwd, "f.txt"), "a\n\nb\n");
+  const r = await reg.execute("edit_file", { path: "f.txt", old_string: "  ", new_string: "X", replace_all: true }, { cwd });
+  assert.equal(r.isError, true);
+  assert.equal(await fs.readFile(path.join(cwd, "f.txt"), "utf8"), "a\n\nb\n");
+});
+
+test("整改1：edit_file 混合换行不静默假成功", async () => {
+  const { cwd, reg } = await sandbox();
+  await fs.writeFile(path.join(cwd, "f.txt"), "a\r\nb\nc\n");
+  const r = await reg.execute("edit_file", { path: "f.txt", old_string: "b\nc", new_string: "B\nC" }, { cwd });
+  assert.equal(r.isError, undefined, r.content);
+  assert.equal(await fs.readFile(path.join(cwd, "f.txt"), "utf8"), "a\r\nB\nC\n");
+});
+
+test("整改1：edit_file 拒绝二进制/非法 UTF-8，不改坏原文件", async () => {
+  const { cwd, reg } = await sandbox();
+  const bytes = Buffer.from([0x61, 0x00, 0xff, 0x62, 0x0a]);
+  await fs.writeFile(path.join(cwd, "bin.dat"), bytes);
+  const r = await reg.execute("edit_file", { path: "bin.dat", old_string: "a", new_string: "A" }, { cwd });
+  assert.equal(r.isError, true);
+  assert.deepEqual(await fs.readFile(path.join(cwd, "bin.dat")), bytes);
+  const bytes2 = Buffer.from([0x61, 0xc3, 0x28, 0x62, 0x0a]); // 非法 UTF-8，无 NUL
+  await fs.writeFile(path.join(cwd, "bad.txt"), bytes2);
+  const r2 = await reg.execute("edit_file", { path: "bad.txt", old_string: "a", new_string: "A" }, { cwd });
+  assert.equal(r2.isError, true);
+  assert.deepEqual(await fs.readFile(path.join(cwd, "bad.txt")), bytes2);
+});
+
+test("整改1：符号链接不能绕过路径锁（读/写/新建）", async () => {
+  const { cwd, reg } = await sandbox();
+  const outside = await fs.mkdtemp(path.join(os.tmpdir(), "kite-outside-"));
+  await fs.writeFile(path.join(outside, "secret.txt"), "secret");
+  await fs.symlink(outside, path.join(cwd, "link"), "junction");
+  await fs.symlink(path.join(outside, "secret.txt"), path.join(cwd, "link.txt"), "file");
+  assert.equal((await reg.execute("read_file", { path: "link/secret.txt" }, { cwd })).isError, true);
+  assert.equal((await reg.execute("read_file", { path: "link.txt" }, { cwd })).isError, true);
+  assert.equal((await reg.execute("write_file", { path: "link/new.txt", content: "x" }, { cwd })).isError, true);
+  assert.equal((await reg.execute("edit_file", { path: "link.txt", old_string: "secret", new_string: "pwned" }, { cwd })).isError, true);
+  assert.equal(await fs.readFile(path.join(outside, "secret.txt"), "utf8"), "secret");
+  await assert.rejects(fs.stat(path.join(outside, "new.txt")));
+});
+
+test("整改1：Windows 命令参数构造保留引号（跨平台可测）", async () => {
+  const { shellFor } = await import("../src/builtin/shell.ts");
+  const cmd = 'node -e "require(\'fs\').renameSync(\'a\',\'b\')"';
+  const win = shellFor(cmd, "win32", "C:\\Windows\\System32\\cmd.exe");
+  assert.equal(win.cmd, "C:\\Windows\\System32\\cmd.exe");
+  assert.deepEqual(win.args, ["/d", "/s", "/c", cmd]);
+  assert.equal(win.windowsVerbatimArguments, true);
+  const lin = shellFor(cmd, "linux");
+  assert.deepEqual(lin.args, ["-c", cmd]);
+  assert.notEqual(lin.windowsVerbatimArguments, true);
+});

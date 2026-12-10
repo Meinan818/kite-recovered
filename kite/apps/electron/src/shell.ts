@@ -44,6 +44,7 @@ export function rendererUrl(o: { demo?: boolean; cwd?: string; model?: { provide
 
 /** app://kite/<路径> → 界面目录里的文件；跑出目录（../）返回 null；无扩展名的路径回到 index.html */
 export function staticFile(rootDir: string, url: string): string | null {
+  if (/(%2e%2e|%2e\.|\.%2e)/i.test(url)) return null; // 编码的 .. 段：直接拒绝，不靠 URL 归一化兜底
   let p: string;
   try { p = decodeURIComponent(new URL(url).pathname); } catch { return null; }
   if (p === "/" || p === "") p = "/index.html";

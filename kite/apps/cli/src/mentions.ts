@@ -2,8 +2,8 @@
  * @ 引用文件：输入里写 `@src/app.ts`，发给模型时把文件内容一并附上；敲 @ 时还能联想路径。
  * 纯函数 + 同步读盘，不碰界面。所有路径都锁在工作目录内（不能用 ../ 跑出去）。
  */
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import { isAbsolute, relative, resolve } from "node:path";
+import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 /** 单个文件最多附多少字节，超出截断并提示（避免一个大文件撑爆上下文） */
 export const MAX_ATTACH_BYTES = 60_000;
@@ -30,11 +30,32 @@ export function findMentions(text: string): string[] {
   return out;
 }
 
-/** 解析并确认在工作目录内；越界返回 undefined */
+function outside(rel: string): boolean {
+  return rel === ".." || rel.startsWith("../") || rel.startsWith("..\\") || isAbsolute(rel);
+}
+
+/** 最近的已存在祖先的真实路径 + 剩余部分 */
+function realOf(abs: string): string {
+  let cur = abs;
+  const rest: string[] = [];
+  for (;;) {
+    try { return join(realpathSync(cur), ...rest.reverse()); }
+    catch {
+      const parent = dirname(cur);
+      if (parent === cur) return abs;
+      rest.push(basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+/** 解析并确认在工作目录内（含符号链接的真实路径）；越界返回 undefined */
 function inside(cwd: string, p: string): string | undefined {
-  const abs = resolve(cwd, p);
-  const rel = relative(cwd, abs);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel)) ? abs : undefined;
+  const root = resolve(cwd);
+  const abs = resolve(root, p);
+  if (outside(relative(root, abs))) return undefined;
+  if (outside(relative(realOf(root), realOf(abs)))) return undefined;
+  return abs;
 }
 
 export function expandMentions(text: string, cwd: string): Expanded {

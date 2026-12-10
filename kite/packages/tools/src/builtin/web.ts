@@ -1,3 +1,5 @@
+import { lookup } from "node:dns/promises";
+import net from "node:net";
 import type { Tool } from "../types.ts";
 
 /** 把 HTML 粗略转成可读文本（不引依赖：去脚本样式、标签，解常见实体） */
@@ -27,11 +29,72 @@ export function parseDuckResults(html: string): { title: string; url: string; sn
   return out;
 }
 
-async function get(url: string, signal?: AbortSignal): Promise<string> {
-  const res = await fetch(url, { signal: signal ?? AbortSignal.timeout(20000), headers: { "user-agent": "Mozilla/5.0 Kite/1.0" }, redirect: "follow" });
-  if (!res.ok) throw new Error(`请求失败 ${res.status}`);
-  return await res.text();
+/** 这个 IP 是不是内网/本机/链路本地（SSRF 防护：web_fetch 不许碰这些） */
+export function isPrivateIp(ip: string): boolean {
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split(".").map(Number) as [number, number, number, number];
+    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ||
+      (a === 192 && b === 0) || (a === 198 && (b === 18 || b === 19)) || a >= 224;
+  }
+  if (net.isIPv6(ip)) {
+    const s = ip.toLowerCase();
+    if (s === "::1" || s === "::") return true;
+    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(s);
+    if (mapped) return isPrivateIp(mapped[1]!);
+    const head = parseInt(s.split(":")[0] || "0", 16);
+    return (head & 0xffc0) === 0xfe80 || (head & 0xfe00) === 0xfc00 || (head & 0xff00) === 0xff00;
+  }
+  return true; // 解析不了就当危险
 }
+
+/** 校验一个待抓取的地址：只许 http(s) 公网；域名解析到内网也拒绝（防 DNS 指向内网） */
+export async function assertPublicUrl(raw: string): Promise<URL> {
+  let u: URL;
+  try { u = new URL(raw); } catch { throw new Error("链接格式不对"); }
+  if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error("只支持 http(s) 链接");
+  if (u.username || u.password) throw new Error("链接里不能带账号密码，已拒绝");
+  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal"))
+    throw new Error("拒绝访问本机/内网地址");
+  if (net.isIP(host)) {
+    if (isPrivateIp(host)) throw new Error("拒绝访问本机/内网地址");
+    return u;
+  }
+  const addrs = await lookup(host, { all: true }).catch(() => { throw new Error(`域名解析失败：${host}`); });
+  if (!addrs.length || addrs.some((a) => isPrivateIp(a.address))) throw new Error("拒绝访问本机/内网地址");
+  return u;
+}
+
+/**
+ * 抓网页文本：每一跳（含重定向）都校验公网地址；超时与调用方 signal 同时生效
+ * （以前是 signal ?? timeout，内核永远传 signal，超时形同虚设）。
+ * fetchImpl/timeoutMs 可注入，方便测试。
+ */
+export async function fetchText(url: string, signal?: AbortSignal, fetchImpl: typeof fetch = fetch, timeoutMs = 20000): Promise<string> {
+  let current = url;
+  for (let hop = 0; hop <= 5; hop++) {
+    const u = await assertPublicUrl(current);
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const res = await fetchImpl(u, {
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      headers: { "user-agent": "Mozilla/5.0 Kite/1.0" },
+      redirect: "manual",
+    });
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get("location");
+      if (!loc) throw new Error(`请求失败 ${res.status}（重定向没有目标）`);
+      if (hop === 5) throw new Error("重定向次数太多");
+      current = new URL(loc, u).toString();
+      continue;
+    }
+    if (!res.ok) throw new Error(`请求失败 ${res.status}`);
+    return await res.text();
+  }
+  throw new Error("重定向次数太多");
+}
+
+const get = fetchText;
 
 export const webFetch: Tool<{ url: string; max_chars?: number }> = {
   name: "web_fetch",

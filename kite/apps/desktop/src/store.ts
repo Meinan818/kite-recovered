@@ -30,11 +30,17 @@ export interface Turn {
   answerParts: Stamped[];
   plan?: Plan;
   userAt?: number; answerAt?: number; answerLastAt?: number; finishedAt?: number; reason?: "done" | "interrupted" | "error";
+  /** turn.finished 的 error 原文（界面要显示，不许丢） */
+  error?: string;
+  /** 用户刚发出、内核还没确认开回合的乐观回合；被内核拒绝时据此标记出错，不残留假回合 */
+  pending?: boolean;
 }
 export interface Approval { id: string; description: string; command?: string; at: number }
 export interface State {
   lastSeq: number; cwd: string; model?: ModelRef; modelAt: number; effort: Effort; permission: PermissionMode;
   turns: Turn[]; busy: boolean;
+  /** 内核正在跑的回合 id：步骤事件不带 turnId，靠它归属，避免忙时新发的乐观回合把旧事件串走 */
+  activeTurnId?: string;
   /** 等用户拍板的审批 */
   approval?: Approval;
   /** 刚处理完的审批（用来做面板收回、螃蟹放下钳子的动画） */
@@ -59,8 +65,23 @@ function patchTurn(s: State, f: (t: Turn) => Turn): State {
   const t = lastTurn(s); if (!t) return s;
   return { ...s, turns: [...s.turns.slice(0, -1), f(t)] };
 }
-const patchStep = (s: State, id: string, f: (x: Step) => Step) =>
-  patchTurn(s, (t) => ({ ...t, steps: t.steps.map((x) => (x.id === id ? f(x) : x)) }));
+/** 按 turnId 改指定回合（不是无条件改最后一个） */
+function patchTurnById(s: State, id: string, f: (t: Turn) => Turn): State {
+  const i = s.turns.findIndex((t) => t.id === id);
+  if (i < 0) return s;
+  const turns = s.turns.slice(); turns[i] = f(turns[i]!);
+  return { ...s, turns };
+}
+/** 步骤事件不带 turnId：先在所有回合里按 stepId 找它属于谁 */
+const patchStep = (s: State, id: string, f: (x: Step) => Step): State => {
+  const owner = s.turns.find((t) => t.steps.some((x) => x.id === id));
+  if (!owner) return s;
+  return patchTurnById(s, owner.id, (t) => ({ ...t, steps: t.steps.map((x) => (x.id === id ? f(x) : x)) }));
+};
+/** 新步骤归属：内核正在跑的回合；没有则最后一个未结束且非乐观待确认的回合 */
+function activeTurn(s: State): Turn | undefined {
+  return s.turns.find((t) => t.id === s.activeTurnId) ?? [...s.turns].reverse().find((t) => !t.finished && !t.pending) ?? lastTurn(s);
+}
 
 /** 句末：遇到这些字符，下一段思考另起一行 */
 const SENT_END = /[。！？!?\n]$/;
@@ -80,7 +101,7 @@ const newTurn = (id: string, t: number, user?: string): Turn => ({ id, user, ste
 
 export function reduce(s: State, a: Action): State {
   const t = a.t ?? 0;
-  if (a.type === "user") return { ...s, turns: [...s.turns, newTurn("u" + s.turns.length, t, a.text)] };
+  if (a.type === "user") return { ...s, turns: [...s.turns, { ...newTurn("u" + s.turns.length, t, a.text), pending: true }] };
   if (a.type === "approval.reply") {
     if (!s.approval) return s;
     const ap = s.approval, always = !!a.always && a.allow;
@@ -94,22 +115,32 @@ export function reduce(s: State, a: Action): State {
       const changed = !s.model || s.model.model !== e.model.model || s.model.provider !== e.model.provider;
       return { ...s, cwd: e.cwd, model: e.model, modelAt: changed && s.model ? t : s.modelAt, effort: e.effort, permission: e.permission };
     }
-    case "notice": return { ...s, notice: { level: e.level, text: e.text, at: t } };
-    case "turn.started": {
-      const last = lastTurn(s);
-      // 紧跟着用户消息的那个回合沿用同一块；否则（别的前端发起的）新开一块
-      if (last && !last.finished && last.steps.length === 0 && !last.answer) return { ...s, busy: true, turns: [...s.turns.slice(0, -1), { ...last, id: e.turnId }] };
-      return { ...s, busy: true, turns: [...s.turns, newTurn(e.turnId, t)] };
+    case "notice": {
+      const s2 = { ...s, notice: { level: e.level, text: e.text, at: t } };
+      // 内核拒绝发送（忙/没配模型）只发 notice 不开回合：把乐观回合明确标记出错，不残留假回合
+      const pend = [...s.turns].reverse().find((x) => x.pending && !x.finished);
+      if (e.level === "error" && pend) return patchTurnById(s2, pend.id, (x) => ({ ...x, pending: false, finished: true, finishedAt: t, reason: "error" as const, error: e.text }));
+      return s2;
     }
-    case "step.started": return patchTurn(s, (x) => ({ ...x, steps: [...x.steps, { id: e.stepId, kind: e.kind, title: "", thought: "", done: false, ok: true, startedAt: t, titles: [], thoughtLines: [], thoughtParts: [], term: [] }] }));
+    case "turn.started": {
+      const pend = [...s.turns].reverse().find((x) => x.pending && !x.finished);
+      // 紧跟着用户消息的乐观回合沿用同一块（换成内核的 turnId）；否则（别的前端发起的）新开一块
+      if (pend) return { ...patchTurnById(s, pend.id, (x) => ({ ...x, id: e.turnId, pending: false })), busy: true, activeTurnId: e.turnId };
+      const last = lastTurn(s);
+      if (last && !last.finished && last.steps.length === 0 && !last.answer) return { ...s, busy: true, activeTurnId: e.turnId, turns: [...s.turns.slice(0, -1), { ...last, id: e.turnId }] };
+      return { ...s, busy: true, activeTurnId: e.turnId, turns: [...s.turns, newTurn(e.turnId, t)] };
+    }
+    case "step.started": { const owner = activeTurn(s); if (!owner) return s; return patchTurnById(s, owner.id, (x) => ({ ...x, steps: [...x.steps, { id: e.stepId, kind: e.kind, title: "", thought: "", done: false, ok: true, startedAt: t, titles: [], thoughtLines: [], thoughtParts: [], term: [] }] })); }
     case "step.title": return patchStep(s, e.stepId, (x) => (x.title === e.title ? x : { ...x, title: e.title, titles: [...x.titles, { text: e.title, at: t }].slice(-12) }));
     case "step.thought.delta": return patchStep(s, e.stepId, (x) => ({ ...x, thought: (x.thought + e.text).slice(-1200), thoughtLines: appendLines(x.thoughtLines, e.text, t, "sentence"), thoughtParts: [...x.thoughtParts, { text: e.text, at: t }].slice(-400) }));
     case "step.finished": return patchStep(s, e.stepId, (x) => ({ ...x, done: true, ok: e.ok, summary: e.summary, durationMs: e.durationMs, stats: e.stats, finishedAt: t }));
-    case "answer.delta": return patchTurn(s, (x) => ({ ...x, answer: x.answer + e.text, answerParts: [...x.answerParts, { text: e.text, at: t }], answerAt: x.answerAt ?? t, answerLastAt: t }));
+    case "answer.delta": return patchTurnById(s, e.turnId, (x) => ({ ...x, answer: x.answer + e.text, answerParts: [...x.answerParts, { text: e.text, at: t }], answerAt: x.answerAt ?? t, answerLastAt: t }));
     case "plan.updated": {
       // 计划：同一回合只保留最新一版，但记住第一次出现的时刻（计划块的位置和入场动画）
       const s2 = patchStep(s, e.stepId, (x) => ({ ...x, plan: true }));
-      return patchTurn(s2, (x) => {
+      const owner = s2.turns.find((x) => x.steps.some((y) => y.id === e.stepId)) ?? activeTurn(s2);
+      if (!owner) return s2;
+      return patchTurnById(s2, owner.id, (x) => {
         const old = x.plan;
         const since = e.items.map((it, i) => (old && old.items[i]?.text === it.text && old.items[i]?.status === it.status ? old.since[i]! : t));
         return { ...x, plan: { stepId: old?.stepId ?? e.stepId, items: e.items, at: t, firstAt: old?.firstAt ?? t, since } };
@@ -125,7 +156,13 @@ export function reduce(s: State, a: Action): State {
     case "usage": return { ...s, usage: { tps: e.tokensPerSecond, cache: e.cacheHitRate, used: e.contextUsed, limit: e.contextLimit } };
     case "turn.finished": {
       const ap = s.approval;
-      return { ...patchTurn(s, (x) => ({ ...x, finished: true, finishedAt: t, reason: e.reason })), busy: false, approval: undefined, approvalDone: ap ? { ...ap, allow: false, always: false, doneAt: t } : s.approvalDone };
+      const isActive = !s.activeTurnId || s.activeTurnId === e.turnId;
+      // 按 turnId 收尾指定回合；未完成步骤一并关闭（转环/秒表停），error 原文保留
+      const s2 = patchTurnById(s, e.turnId, (x) => ({
+        ...x, pending: false, finished: true, finishedAt: t, reason: e.reason, ...(e.error ? { error: e.error } : {}),
+        steps: x.steps.map((st) => (st.done ? st : { ...st, done: true, ok: false, finishedAt: t, durationMs: st.durationMs ?? Math.max(0, Math.round((t - st.startedAt) * 1000)), summary: st.summary ?? (e.reason === "interrupted" ? "已停止" : "未完成") })),
+      }));
+      return { ...s2, busy: isActive ? false : s.busy, activeTurnId: isActive ? undefined : s.activeTurnId, approval: isActive ? undefined : s.approval, approvalDone: isActive && ap ? { ...ap, allow: false, always: false, doneAt: t } : s.approvalDone };
     }
     default: return s;
   }

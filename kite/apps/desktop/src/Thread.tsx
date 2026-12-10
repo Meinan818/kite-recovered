@@ -945,7 +945,7 @@ export function TurnView({
         </div>
       )}
       {turn.reason === "interrupted" && <div className="stopped"><Icon name="stop" size={12} />已停止</div>}
-      {turn.reason === "error" && <div className="stopped err"><Icon name="warning" size={12} color={THEME.del} />出错了</div>}
+      {turn.reason === "error" && <div className="stopped err"><Icon name="warning" size={12} color={THEME.del} />出错了{turn.error ? `：${turn.error}` : ""}</div>}
       {done && latest && changes.length > 0 && turn.finishedAt !== undefined && (
         <ResultBar files={changes} t={t} at={turn.finishedAt + 0.1} onRevert={onRevert} onView={onView} onCommit={onCommit} />
       )}

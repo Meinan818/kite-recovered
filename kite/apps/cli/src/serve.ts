@@ -1,7 +1,7 @@
 /**
  * `kite serve`：不开终端界面，只起内核 HTTP/SSE 服务，给桌面端/手机端连。
  * 用法：kite serve [--port 4317] [--host 127.0.0.1] [--token xxx] [--demo] [--origin http://localhost:5173]
- * 不给 --token 时自动生成一个随机令牌并打印（对外监听时必须有令牌）。
+ * 不给 --token 时自动生成一个随机令牌并打印（demo 模式也一样，桌面网页版把令牌带在 ?token= 里）。
  * 非演示模式（或加 --register）会登记为“本机共享后台服务”（~/.kite/daemon.json），
  * 终端 `kite` / `kite exec` 和桌面端启动时自动发现并连上它；已有活着的服务时直接退出，不起第二个。
  * 共享服务负责会话存盘（每回合结束存一次），各终端不再各自存。
@@ -42,7 +42,8 @@ export async function runServe(argv: string[]): Promise<void> {
   const resolved = a.demo ? undefined : resolveFromDisk();
   const providers = resolved ? resolved.providers : { demo: demoProvider() };
   const loopback = a.host === "127.0.0.1" || a.host === "localhost" || a.host === "::1";
-  const token = a.token ?? (loopback && a.demo && !a.register ? undefined : randomBytes(16).toString("hex"));
+  // demo 用的也是真工具，必须有令牌（以前 loopback demo 无令牌，任意网页可借它写文件）
+  const token = a.token ?? randomBytes(16).toString("hex");
   const kernel = new Kernel({ providers, ...(a.demo ? { registry: demoRegistry() } : {}) });
   const store = new SessionStore(join(kiteHome(), "sessions"));
   if (!a.demo) { // 共享服务统一存盘：回合结束、历史写完后存一次

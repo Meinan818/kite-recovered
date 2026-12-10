@@ -4,10 +4,15 @@ import { resolveInside } from "../paths.ts";
 
 const MAX_OUT = 64 * 1024;
 
-/** 取适合当前系统的 shell：Windows 用 cmd（兼容性最好），其他用 sh */
-function shellFor(command: string): { cmd: string; args: string[] } {
-  return process.platform === "win32"
-    ? { cmd: process.env.ComSpec ?? "cmd.exe", args: ["/d", "/s", "/c", command] }
+/**
+ * 取适合当前系统的 shell：Windows 用 cmd（兼容性最好），其他用 sh。
+ * Windows 必须 windowsVerbatimArguments：否则 Node 会把命令里的双引号转义成 \"，
+ * cmd.exe 不认，带引号的命令会被静默吃掉（退出码 0、什么都没执行）。
+ * platform/comSpec 可注入，方便在非 Windows 上测参数构造。
+ */
+export function shellFor(command: string, platform: string = process.platform, comSpec: string | undefined = process.env.ComSpec): { cmd: string; args: string[]; windowsVerbatimArguments?: boolean } {
+  return platform === "win32"
+    ? { cmd: comSpec ?? "cmd.exe", args: ["/d", "/s", "/c", command], windowsVerbatimArguments: true }
     : { cmd: "/bin/sh", args: ["-c", command] };
 }
 
@@ -31,15 +36,16 @@ export const runCommand: Tool<{ command: string; cwd?: string; timeout_sec?: num
     if (typeof a.command !== "string" || !a.command.trim()) throw new Error("缺少 command 参数");
     const cwd = resolveInside(ctx.cwd, a.cwd ?? ".");
     const timeoutMs = Math.min(Math.max(a.timeout_sec ?? 120, 1), 1200) * 1000;
-    const { cmd, args } = shellFor(a.command);
+    const { cmd, args, windowsVerbatimArguments } = shellFor(a.command);
     return new Promise((resolve) => {
       // detached：Unix 下让它自成进程组，超时能连子进程一起杀
-      const child = spawn(cmd, args, { cwd, env: process.env, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn(cmd, args, { cwd, env: process.env, detached: process.platform !== "win32", windowsVerbatimArguments: !!windowsVerbatimArguments, stdio: ["ignore", "pipe", "pipe"] });
       let out = "";
       let truncated = false;
       let reason: "" | "timeout" | "abort" = "";
-      const push = (b: Buffer) => {
-        const s = b.toString("utf8");
+      child.stdout.setEncoding("utf8");
+      child.stderr.setEncoding("utf8");
+      const push = (s: string) => {
         ctx.onOutput?.(s);
         if (out.length < MAX_OUT) out += s; else truncated = true;
       };

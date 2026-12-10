@@ -87,16 +87,21 @@ export const editFile: Tool<{ path: string; old_string: string; new_string: stri
   title: (a) => `正在修改 ${a.path}`,
   async run(a, ctx) {
     const abs = resolveInside(ctx.cwd, a.path);
-    if (!a.old_string) throw new Error("old_string 不能为空（要新建文件请用 write_file）");
+    if (!a.old_string || !a.old_string.trim()) throw new Error("old_string 不能为空或纯空白（要新建文件请用 write_file）");
     if (a.old_string === a.new_string) throw new Error("old_string 和 new_string 相同，没有改动");
-    const old = await fs.readFile(abs, "utf8");
+    const buf = await fs.readFile(abs);
+    if (buf.includes(0)) throw new Error("看起来是二进制文件，edit_file 不能改（会改坏它）");
+    let old: string;
+    try { old = new TextDecoder("utf-8", { fatal: true }).decode(buf); }
+    catch { throw new Error("文件不是合法的 UTF-8 文本，edit_file 不能改（会改坏它）"); }
     // 容错匹配：精确 → 忽略行首尾空白 → 忽略整体缩进 → 忽略空白差异（参考 OpenCode）
     const hit = locate(old, a.old_string);
     if (!hit) throw new Error("在文件中找不到 old_string，请先 read_file 确认原文（注意缩进和换行）");
     const count = hit.count;
     if (count > 1 && !a.replace_all) throw new Error(`old_string 匹配了 ${count} 处，请加更多上下文使其唯一，或设 replace_all=true`);
-    const repl = matchEol(old, a.new_string);
+    const repl = matchEol(hit.actual, a.new_string);
     const next = a.replace_all ? old.split(hit.actual).join(repl) : old.replace(hit.actual, () => repl);
+    if (next === old) throw new Error("替换后内容没有变化，已取消写入（请先 read_file 确认原文）");
     await fs.writeFile(abs, next, "utf8");
     const rel = display(ctx.cwd, abs);
     const d = diffLines(old, next, rel);

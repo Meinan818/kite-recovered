@@ -143,3 +143,8 @@
 - 产物：design/pets-real-{idle,working,approval,tower,night}.png（2x），对比 design/compare-pets-{idle,working,approval,tower,night}.png（左稿右真 + 上沿放大），演示 design/desktop-pets-demo.mp4（27 秒 1440×900 30fps：待机下雪、眼睛跟光标→点猫/点蟹→拖拽叠满 5 层→风筝彩蛋→左栏“设置”开桌宠设置切动效→发需求：思考、搬文件、审批举牌探头、敲键盘、完成跳+爱心+烟花）。脚本 work/fusion-step3/{drv.py,shot.py,compare.py,rec.py,perf.py}；改前备份 work/fusion-step3/backup/{desktop-src,assets}。
 - 与稿子的差距：欢迎页上叠满 5 层时塔顶会碰到“今天做点什么？”标题（舞台 240px 高，标题在输入框上方 154px）；审批卡在融合版是输入框原地变形，所以宠物站位以输入框为准，没有稿子里浮在上沿的审批卡；午夜无人风筝、节日摆件、真实下雨天气源没做（spec 标为第二期）；设置存 localStorage 而不是 ~/.kite/config.json 的 ui.pets（桌面还没接共享服务）；CLI 没接新精灵。
 - 14:09 子任务 electron-shell 进行中（新建 kite/apps/electron + Windows 便携包到 work/release/）。定时任务勿碰 apps/electron、apps/desktop、packages/assets、packages/server。用户 14:09：着急要成品，全权安排。
+
+## 2026-12-10 整改第一、二阶段（更正说明）
+- 上面各条“全量测试通过”是当时那一刻的记录；到 18:23 源码包（594d2c0）实测已不是全绿：137 项过 134 挂 3、根 `npm run build` 坏、且有 5 项核心测试与 evals 不在 `npm test` 覆盖内。以上历史条目不回改，以本条为准。
+- 第一阶段止血 + 第二阶段工程收口已完成（见仓库外 Kite整改清单.md）：畸形请求打崩服务、Windows 命令引号、edit_file 破坏性行为、截断工具调用照常执行、符号链接绕路径锁、web_fetch SSRF/超时、本地服务跨站防护与 demo 无令牌、/api/dir 任意枚举，均已修并补回归测试；3 项红测试已处理、根构建修好、测试覆盖补齐、文档与桌面默认端口对齐。
+- 整改后实测（Linux）：`npm test` 166 项全过（packages 82 + apps 73 + evals 11）；`npm run typecheck` 通过（含 evals）；根 `npm run build`、桌面构建、Electron 构建均通过；evals mock 20/20。真模型与 Windows 真机仍未验（第四阶段）。

@@ -4,6 +4,7 @@
  * 打开/关闭/选中的时刻都记在外面（App 的 UI 记录里），这里只按时刻 t 算样子。
  */
 import { useEffect, useRef } from "react";
+import { isComposingKey } from "./keys.ts";
 import { fuzzy, highlight } from "./fuzzy.ts";
 import { eo, prog, lerp, Spring } from "./anim.ts";
 import { Icon, Rim, Sheen } from "./ui.tsx";
@@ -63,6 +64,7 @@ export function Palette({ st, t, items, onQuery, onMove, onRun, onClose }: {
           <input ref={input} value={st.q} placeholder="搜索命令、会话、文件…" spellCheck={false}
             onChange={(e) => onQuery(e.target.value)}
             onKeyDown={(e) => {
+              if (isComposingKey(e.nativeEvent)) { e.stopPropagation(); return; }
               if (e.key === "ArrowDown") { e.preventDefault(); onMove((sel + 1) % Math.max(1, list.length)); }
               else if (e.key === "ArrowUp") { e.preventDefault(); onMove((sel - 1 + list.length) % Math.max(1, list.length)); }
               else if (e.key === "Enter") { e.preventDefault(); const it = list[sel]?.item; if (it) onRun(it); }

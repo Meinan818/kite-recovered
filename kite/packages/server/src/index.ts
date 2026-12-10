@@ -7,6 +7,7 @@
 import http from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { Kernel, SessionStore } from "@kite/core";
 import { ItemMapper, type Command, type KiteEvent } from "@kite/protocol";
@@ -49,25 +50,64 @@ function readBody(req: http.IncomingMessage): Promise<string> {
   });
 }
 
+const LOOPBACK = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+
+function hostOf(value: string | undefined): string {
+  if (!value) return "";
+  try { return new URL(`http://${value}`).hostname.toLowerCase(); } catch { return ""; }
+}
+
+/** /api/dir 只许列这些根下面的目录：会话工作目录、用户主目录、服务启动目录 */
+function dirAllowed(kernel: Kernel, target: string): boolean {
+  const roots = [os.homedir(), process.cwd(), ...kernel.liveSessions().map((s) => s.cwd)];
+  const real = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+  const t = real(target);
+  return roots.some((r) => {
+    const rel = path.relative(real(r), t);
+    return rel === "" || (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel));
+  });
+}
+
 export function createServer(opts: ServerOptions): http.Server {
   const { kernel } = opts;
   const origin = opts.allowOrigin ?? "http://localhost:5173";
-  return http.createServer(async (req, res) => {
-    const url = new URL(req.url ?? "/", "http://x");
-    res.setHeader("Access-Control-Allow-Origin", origin);
-    res.setHeader("Access-Control-Allow-Headers", "authorization, content-type, last-event-id");
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    if (req.method === "OPTIONS") { res.writeHead(204).end(); return; }
-    const json = (code: number, body: unknown) => { res.writeHead(code, { "content-type": "application/json" }).end(JSON.stringify(body)); };
-
-    if (url.pathname === "/api/health") return json(200, { ok: true });
-    if (opts.token) {
-      // EventSource 无法带请求头，所以也接受 ?token=
-      const got = (req.headers.authorization ?? "").replace(/^Bearer /, "") || url.searchParams.get("token") || "";
-      if (!safeEq(got, opts.token)) return json(401, { error: "unauthorized" });
-    }
-
+  const server = http.createServer(async (req, res) => {
+    const json = (code: number, body: unknown) => {
+      if (!res.headersSent) res.writeHead(code, { "content-type": "application/json" });
+      if (!res.writableEnded) res.end(JSON.stringify(body));
+    };
     try {
+      // URL 解析必须在 try 里：畸形请求行不能打崩整个服务
+      const url = new URL(req.url ?? "/", "http://x");
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Access-Control-Allow-Headers", "authorization, content-type, last-event-id");
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+
+      // 跨站防护：带 Origin 的请求只放行配置的来源或本机来源（桌面网页版/Electron 代理）
+      const reqOrigin = req.headers.origin;
+      if (reqOrigin && reqOrigin !== origin) {
+        let okOrigin = false;
+        try { okOrigin = LOOPBACK.has(new URL(reqOrigin).hostname.toLowerCase()); } catch { /* 坏 Origin 直接拒 */ }
+        if (!okOrigin) return json(403, { error: "forbidden origin" });
+      }
+      if (req.method === "OPTIONS") { res.writeHead(204).end(); return; }
+
+      // 令牌（EventSource 无法带请求头，所以也接受 ?token=）
+      const got = (req.headers.authorization ?? "").replace(/^Bearer\s+/i, "") || url.searchParams.get("token") || "";
+      const tokenOk = !opts.token || safeEq(got, opts.token);
+
+      // Host 校验防 DNS rebinding：非本机 Host 必须带对令牌才放行（局域网访问场景）
+      const host = hostOf(req.headers.host);
+      if (!LOOPBACK.has(host) && host !== hostOf(origin.replace(/^https?:\/\//, "")) && !(opts.token && tokenOk))
+        return json(403, { error: "forbidden host" });
+
+      if (url.pathname === "/api/health") return json(200, { ok: true });
+      if (!tokenOk) return json(401, { error: "unauthorized" });
+
+      // POST 只收 JSON：挡住跨站简单请求（text/plain 表单式 POST）
+      if (req.method === "POST" && !/^application\/json\b/i.test(req.headers["content-type"] ?? ""))
+        return json(415, { error: "content-type must be application/json" });
+
       if (req.method === "POST" && url.pathname === "/api/command") {
         const cmd = JSON.parse(await readBody(req)) as Command;
         if (!cmd || typeof cmd.type !== "string") return json(400, { error: "bad command" });
@@ -90,6 +130,7 @@ export function createServer(opts: ServerOptions): http.Server {
       }
       if (req.method === "GET" && url.pathname === "/api/dir") {
         const p = path.resolve(url.searchParams.get("path") ?? process.cwd());
+        if (!dirAllowed(kernel, p)) return json(403, { error: "目录不在允许范围内" });
         return json(200, { path: p, entries: listDir(p) });
       }
       if (req.method === "GET" && url.pathname === "/api/events") {
@@ -115,6 +156,9 @@ export function createServer(opts: ServerOptions): http.Server {
       json(400, { error: e instanceof Error ? e.message : String(e) });
     }
   });
+  // 畸形请求行等解析层错误：只断开这一条连接，不打崩进程
+  server.on("clientError", (_err, socket) => { socket.destroy(); });
+  return server;
 }
 
 export * from "./daemon.ts";
