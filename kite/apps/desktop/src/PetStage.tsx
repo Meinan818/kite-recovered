@@ -18,6 +18,8 @@ const DEMO = params.has("demo");
 /** 调试/截图用：?season=snow|petal|rain|firefly|leaf|none、?hour=23 */
 const SEASON_Q = params.get("season") as Season | null;
 const HOUR_Q = params.get("hour") !== null ? Number(params.get("hour")) : null;
+/** 调试/截图用：?ambient=stardust|winter|spring|summer|autumn|off 强制氛围模式 */
+const AMBIENT_Q = params.get("ambient") as AmbientMode | null;
 export const STAGE_PAD = 60, STAGE_H = 240;
 const MASK = "linear-gradient(to bottom, rgba(0,0,0,.4) 0%, rgba(0,0,0,.72) 30%, #000 52%)";
 
@@ -31,7 +33,7 @@ export const PetStage = memo(function PetStage({ width, fade, agent, errors, don
   const SWref = useRef(SW); SWref.current = SW;
   const amb = useRef<{ f: AmbientField; sp: SpriteCache; mode: AmbientMode; dirty: boolean; lastDraw: number } | null>(null);
   if (!amb.current) {
-    const mode = ambientFor(settings.ambient);
+    const mode = AMBIENT_Q ?? ambientFor(settings.ambient);
     const f = new AmbientField(DEMO ? 7 : (Date.now() & 0xffff));
     f.motion = settings.motion;
     f.light = light;
@@ -147,7 +149,7 @@ export const PetStage = memo(function PetStage({ width, fade, agent, errors, don
   useEffect(() => {
     w.setSettings(settings);
     AC.f.setMotion(settings.motion);
-    const mode = ambientFor(settings.ambient);
+    const mode = AMBIENT_Q ?? ambientFor(settings.ambient);
     if (mode !== AC.mode) { AC.mode = mode; AC.f.setMode(mode); }
     AC.dirty = true;
     draw();
