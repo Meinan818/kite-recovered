@@ -36,6 +36,25 @@ export function normalizeSessionMode(v: unknown): SessionMode {
   return v === "plan" ? "plan" : "normal";
 }
 
+/**
+ * 沙箱档位（与审批档 PermissionMode 独立的第二个 dial）：
+ * read-only 只读（写/执行类工具后端全拦）；workspace-write 工作区内可写、
+ * shell 命令过命令沙箱检查（越界/危险要审批、灾难命令直接拒）；
+ * full-access 不拦（灾难命令仍拒）。默认 workspace-write。
+ */
+export type SandboxMode = "read-only" | "workspace-write" | "full-access";
+
+/** 旧存档/未知值兼容：缺失或不认识一律 workspace-write（默认档），不许崩 */
+export function normalizeSandboxMode(v: unknown): SandboxMode {
+  return v === "read-only" || v === "full-access" ? v : "workspace-write";
+}
+
+/** 目标（Goal）状态：running 自动续跑中；paused 用户暂停；done 清单全勾完成；stuck 停滞/谎报被清单门拦下停跑 */
+export type GoalStatus = "running" | "paused" | "done" | "stuck";
+
+/** 会话级目标（goal.updated 事件带它；rounds 是已为目标跑的回合数） */
+export interface SessionGoal { text: string; status: GoalStatus; rounds: number }
+
 /** 一个“活动步骤”的种类，决定前端用哪个图标 */
 export type StepKind = "think" | "read" | "search" | "browse" | "edit" | "run" | "other";
 
@@ -69,7 +88,30 @@ export type Command =
   /** 不批准：留在 Plan；feedback 是修改意见（空闲时内核据此开修订回合，忙时记下下一轮告知模型） */
   | { type: "plan.reject"; sessionId: string; feedback?: string }
   /** 手动退出 Plan（不执行计划）；与批准的区别是不会自动开始干活 */
-  | { type: "plan.exit"; sessionId: string };
+  | { type: "plan.exit"; sessionId: string }
+  /**
+   * 设目标（Goal）：内核自动一轮接一轮续跑直到清单全勾（done）/停滞（stuck）/用户暂停，
+   * 突破单回合轮次上限、不用手动点继续。空闲时立即开跑；忙时记下，当前回合结束自动接上。
+   */
+  | { type: "goal.set"; sessionId: string; text: string }
+  /** 暂停目标：当前回合不打断，回合结束后不再自动续跑（排队消息照常发送） */
+  | { type: "goal.pause"; sessionId: string }
+  /** 恢复目标（paused/stuck 都可）；空闲时立即开续跑回合 */
+  | { type: "goal.resume"; sessionId: string }
+  /** 清除目标：不再续跑，goal.updated 不带 goal */
+  | { type: "goal.clear"; sessionId: string }
+  /**
+   * 运行中改向（Steer）：忙时在下一轮模型调用前注入历史（标明用户改向），不串回合；
+   * 空闲时等价普通发送。被中断的回合里没注入的 steer 会作废（内核发 notice 说明）。
+   */
+  | { type: "session.steer"; sessionId: string; text: string }
+  /**
+   * 排队（Queue）：忙时排队，本回合及 Goal 续跑全部结束后按序自动逐条发送；
+   * 空闲时等价普通发送（立即开跑）。队列变化走 queue.updated 事件。
+   */
+  | { type: "session.queue"; sessionId: string; text: string }
+  /** 切沙箱档位（与审批档独立）；变化走 sandbox.updated 事件，告知模型走 appendix 增量 */
+  | { type: "sandbox.set"; sessionId: string; mode: SandboxMode };
 
 /** 子 agent 模式：explore 只读探索（读/搜/网页），general 通用（可改文件、跑命令，沿用主会话权限） */
 export type AgentMode = "explore" | "general";
@@ -86,7 +128,13 @@ export type KiteEvent = Base & (
    * 会话创建 / 设置变更（模型、思考强度、权限模式、会话模式），前端据此刷新输入框和底栏。
    * mode 可选是为兼容旧内核（不发这个字段，前端按 normal 处理）；新内核必发。
    */
-  | { type: "session.updated"; cwd: string; model: ModelRef; effort: Effort; permission: PermissionMode; mode?: SessionMode }
+  | { type: "session.updated"; cwd: string; model: ModelRef; effort: Effort; permission: PermissionMode; mode?: SessionMode; /** 沙箱档位（可选兼容旧内核；新内核必发） */ sandboxMode?: SandboxMode }
+  /** 目标状态变化（设/暂停/恢复/完成/停滞/清除）；清除时 goal 缺席。每开一个续跑回合也会发（rounds 递增） */
+  | { type: "goal.updated"; goal?: SessionGoal }
+  /** 排队消息全量（入队/出队都发）；空数组 = 队列已空 */
+  | { type: "queue.updated"; queued: string[] }
+  /** 沙箱档位变化 */
+  | { type: "sandbox.updated"; mode: SandboxMode }
   /** 一般提示（提交成功、撤销完成、出错等），前端轻提示即可 */
   | { type: "notice"; level: "info" | "error"; text: string }
   | { type: "turn.started"; turnId: string }
@@ -97,12 +145,12 @@ export type KiteEvent = Base & (
   /** 思考原文片段（流式），前端在标题下方淡淡流过 */
   | { type: "step.thought.delta"; stepId: string; text: string }
   /** 步骤完成：前端收成一行总结，可带 diff 统计 */
-  | { type: "step.finished"; stepId: string; summary: string; ok: boolean; stats?: { added: number; removed: number }; durationMs: number }
+  | { type: "step.finished"; stepId: string; summary: string; ok: boolean; stats?: { added: number; removed: number }; durationMs: number; /** 命令步骤的退出码（展开块右下角 ✓/✗ 用） */ exitCode?: number; /** 内部检查步（如压缩未发生）：前端不展示，不许当警告刷屏 */ hidden?: boolean }
   /** 最终回答（流式） */
   | { type: "answer.delta"; turnId: string; text: string }
   | { type: "approval.request"; approvalId: string; description: string; command?: string }
   /** 文件改动：驱动右侧“改动”标签和末尾改动条 */
-  | { type: "changes.updated"; files: FileChange[] }
+  | { type: "changes.updated"; files: FileChange[]; /** 本步改动（files 是累计全表；stepChange 只含这一步改的文件，步骤行只显它不重复刷累计表） */ stepId?: string; stepChange?: FileChange }
   /** 右侧“浏览器”标签：截图 + 当前 URL */
   | { type: "browser.frame"; url: string; imageBase64: string }
   /** 右侧“终端”标签：命令输出 */
@@ -201,18 +249,9 @@ export type KiteEventType = KiteEvent["type"];
 
 /* ---------------- 预留：手机端 + 常驻小管家（类 dots） ----------------
  * 手机 App 是第三个前端，用同一套 Command / KiteEvent。
- * 小管家 = 长期“目标”，内核在后台按目标开会话推进，需要用户拍板时发推送。
- * 目前只定类型，实现排在 CLI / 桌面之后。
+ * 会话级 Goal 已落地（上面的 goal.set / goal.updated，单会话内自动续跑）；
+ * 小管家是跨会话的长期目标，内核在后台开会话推进、需要拍板时发推送，仍未实现。
+ * 旧预留的 GoalCommand/GoalEvent 与会话级 goal.* 同名冲突，已移除（从未被使用）。
  */
 export interface Goal { goalId: string; title: string; status: "active" | "paused" | "done"; sessionIds: string[] }
-
-export type GoalCommand =
-  | { type: "goal.create"; title: string; detail: string; cwd?: string }
-  | { type: "goal.pause"; goalId: string }
-  | { type: "goal.resume"; goalId: string };
-
-export type GoalEvent =
-  | { type: "goal.updated"; goal: Goal; note?: string }
-  /** 需要用户决定的事：手机收到推送，点一下就回 approval.reply */
-  | { type: "notify.push"; title: string; body: string; approvalId?: string; sessionId?: string };
 export * from "./items.ts";

@@ -15,7 +15,7 @@ export function drawComposer(g: Grid, m: ScreenModel, x0: number, w: number, y: 
   // 第一行内容提亮一点当高光
   for (let i = 0; i < w; i++) { const c = g.cell(x0 + i, y); if (c) c.fg = mix(c.fg ?? C.slab3, C.white, 0.035); }
   g.put(x0 + 2, y + 1, "›", { fg: C.ac, b: true });
-  const hint = busy ? "esc 打断 · enter 追加" : "enter 发送 · tab 思考";
+  const hint = busy ? "enter 改向 · alt+enter 排队 · esc 打断" : "enter 发送 · tab 思考";
   const hintW = textWidth(hint);
   const room = w - 8 - (w > 70 ? hintW + 2 : 0);
   const blink = Math.floor(m.t * 2.2) % 2 === 0;
@@ -44,13 +44,16 @@ export function drawFooter(g: Grid, m: ScreenModel, y: number, phase: Phase): vo
     [S("⚡", C.t3), S(` ${sp ? sp.toFixed(0) : "—"}`, C.t1), S(" tok/s", C.t3)],
     [S("缓存 ", C.t3), S(`${Math.round(cache * 100)}%`, C.t1)],
     [S(ring, C.ac), S(` ${Math.round(used * 100)}%`, C.t1), S(" 上下文", C.t3)],
-    [S(` ⏵⏵ ${PERM_LABEL[s.permission]}${s.mode === "plan" ? " · PLAN 只读" : ""} `, C.t1, { bg: C.slab3 })],
+    [S(` ⏵⏵ ${PERM_LABEL[s.permission]}${s.mode === "plan" ? " · PLAN 只读" : ""} `, C.t1, { bg: C.slab3 }),
+     S(` 沙箱 ${{ "read-only": "只读", "workspace-write": "工作区", "full-access": "完全" }[s.sandbox]} `, s.sandbox === "full-access" ? C.ac : C.t2, { bg: C.slab3 })],
     branchSegs(m.project),
   ];
-  const hints = phase === "wait" ? [["y", "允许"], ["a", "总是允许"], ["n", "拒绝"]] : phase === "busy" ? [["esc", "打断"], ["ctrl+o", "展开"], ["ctrl+t", "计划"]]
+  const goalHint = s.goal ? [["目标", `${truncate(s.goal.text, 18)}${s.goal.status === "paused" ? "（已暂停）" : s.goal.status === "done" ? "（已完成）" : s.goal.status === "stuck" ? "（停滞）" : ""}`]] : [];
+  const queueHint = s.queued.length ? [["排队", `${s.queued.length} 条`]] : [];
+  const hints = phase === "wait" ? [["y", "允许"], ["a", "总是允许"], ["n", "拒绝"]] : phase === "busy" ? [...goalHint, ...queueHint, ["enter", "改向"], ["alt+enter", "排队"], ["esc", "打断"]]
     : s.mode === "plan" && s.planProposed ? [["/plan approve", "批准执行"], ["/plan reject 意见", "打回修改"], ["/plan off", "退出"]]
     : s.mode === "plan" ? [["PLAN", "只读计划中"], ["/plan off", "退出"], ["/", "命令"]]
-    : [["/", "命令"], ["@", "文件"], ["tab", "思考"], ["shift+tab", "权限"]];
+    : [...goalHint, ...queueHint, ["/", "命令"], ["@", "文件"], ["tab", "思考"], ["shift+tab", "权限"]];
   const lw = segsWidth(left) + 3;
   // 先保证右边放得下：放不下就依次丢掉分支、tok/s、上下文
   const order = [4, 0, 2, 3];

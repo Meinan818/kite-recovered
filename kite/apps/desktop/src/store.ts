@@ -3,13 +3,18 @@
  * 做法同 Codex / OpenCode 的前端：事件只追加，界面状态由 reducer 推出，重连补发也安全（按 seq 去重）。
  * 每个动作可带 t（界面时钟，秒）：动画全部“由时间算样子”，所以要记下每件事发生的时刻。
  */
-import { normalizeEffort, normalizeSessionMode, type KiteEvent, StepKind, Effort, PermissionMode, ModelRef, FileChange, PlanItem, SessionMode, UsageTotals } from "@kite/protocol";
+import { normalizeEffort, normalizeSessionMode, normalizeSandboxMode, type KiteEvent, StepKind, Effort, PermissionMode, ModelRef, FileChange, PlanItem, SessionMode, UsageTotals, SandboxMode } from "@kite/protocol";
+import { normalizeGoal, normalizeQueued, type GoalInfo, type SkillInfo } from "./extras.ts";
 
 /** 带时刻的一段（标题、思考原文、终端输出、回答片段都按段出现） */
 export interface Stamped { text: string; at: number }
 export interface Step {
   id: string; kind: StepKind; title: string; thought: string; done: boolean; ok: boolean;
   summary?: string; durationMs?: number; stats?: { added: number; removed: number };
+  /** 命令退出码（展开 Shell 块右下角 ✓/✗ 用） */
+  exitCode?: number;
+  /** 这一步自己改的文件（累计改动表只在回合收尾显示，不在每步重复刷） */
+  ownChange?: FileChange;
   startedAt: number; finishedAt?: number;
   /** 进行中标题的历史：用来做“旧标题虚化离开、新标题浮现”的变形，也用来抽出读过的文件名 */
   titles: Stamped[];
@@ -17,10 +22,12 @@ export interface Step {
   thoughtLines: Stamped[];
   /** 思考原文的原始流式片段与到达时刻（逐词由虚到实用） */
   thoughtParts: Stamped[];
-  /** 这一步自己的终端输出（命令步骤的预览只看最后两行） */
+  /** 这一步自己的终端输出（展开 Shell 块看原文；上限 400 行） */
   term: Stamped[];
   /** 这一步是 update_plan：不单独画一行，收进计划块 */
   plan?: boolean;
+  /** 内部检查步（如压缩未发生）：不展示 */
+  hidden?: boolean;
 }
 /** 计划：since[i] = 第 i 项状态最近一次变化的时刻（打勾动画用） */
 export interface Plan { stepId: string; items: PlanItem[]; at: number; firstAt: number; since: number[] }
@@ -40,6 +47,14 @@ export interface State {
   lastSeq: number; cwd: string; model?: ModelRef; modelAt: number; effort: Effort; permission: PermissionMode;
   /** 会话模式（旧内核不发 mode 时按 normal）；planProposed=已有待批准计划，亮批准按钮 */
   mode: SessionMode; planProposed: boolean;
+  /** 沙箱档位（与审批档独立；默认 workspace-write） */
+  sandbox: SandboxMode;
+  /** 当前目标（goal.updated 更新） */
+  goal?: GoalInfo;
+  /** 忙时排队的话（queue.updated 更新） */
+  queued: string[];
+  /** 已发现的技能（桌面端经 Electron IPC 取；网页版为空） */
+  skills: SkillInfo[];
   turns: Turn[]; busy: boolean;
   /** 内核正在跑的回合 id：步骤事件不带 turnId，靠它归属，避免忙时新发的乐观回合把旧事件串走 */
   activeTurnId?: string;
@@ -56,7 +71,7 @@ export interface State {
     /** 内核逐轮累计（底栏用量面板用）；旧内核不发就没有 */
     totals?: UsageTotals; turnTotals?: UsageTotals };
 }
-export const initial: State = { lastSeq: 0, cwd: "", modelAt: -9, effort: "high", permission: "ask", mode: "normal", planProposed: false, turns: [], busy: false, alwaysAllow: [], changes: [], changesAt: 0, terminal: "", termLines: [] };
+export const initial: State = { lastSeq: 0, cwd: "", modelAt: -9, effort: "high", permission: "ask", mode: "normal", planProposed: false, sandbox: "workspace-write", queued: [], skills: [], turns: [], busy: false, alwaysAllow: [], changes: [], changesAt: 0, terminal: "", termLines: [] };
 
 const fmtTok = (n: number) => n.toLocaleString("en-US");
 const fmtUsd = (n: number) => `$${n < 0.01 ? n.toFixed(4) : n.toFixed(2)}`;
@@ -78,7 +93,9 @@ export type Action =
   | { type: "event"; e: KiteEvent; t?: number }
   | { type: "user"; text: string; t?: number }
   /** 用户在审批面板上做了选择（乐观更新：先收起面板，指令同时发给内核） */
-  | { type: "approval.reply"; allow: boolean; always?: boolean; t?: number };
+  | { type: "approval.reply"; allow: boolean; always?: boolean; t?: number }
+  /** 技能清单取回来了（Electron IPC，非内核事件） */
+  | { type: "skills"; skills: SkillInfo[] };
 
 const lastTurn = (s: State) => s.turns[s.turns.length - 1];
 function patchTurn(s: State, f: (t: Turn) => Turn): State {
@@ -120,8 +137,9 @@ export function appendLines(lines: Stamped[], text: string, at: number, split: "
 const newTurn = (id: string, t: number, user?: string): Turn => ({ id, user, steps: [], answer: "", answerParts: [], finished: false, userAt: t });
 
 export function reduce(s: State, a: Action): State {
-  const t = a.t ?? 0;
+  const t = ("t" in a ? a.t : undefined) ?? 0;
   if (a.type === "user") return { ...s, turns: [...s.turns, { ...newTurn("u" + s.turns.length, t, a.text), pending: true }] };
+  if (a.type === "skills") return { ...s, skills: a.skills };
   if (a.type === "approval.reply") {
     if (!s.approval) return s;
     const ap = s.approval, always = !!a.always && a.allow;
@@ -130,11 +148,19 @@ export function reduce(s: State, a: Action): State {
   const e = a.e;
   if (e.seq <= s.lastSeq) return s; // 重连补发的重复事件
   s = { ...s, lastSeq: e.seq };
+  // 第三批事件（goal/queue/sandbox）：字段防御式读取
+  const raw = e as unknown as Record<string, unknown>;
+  if (e.type === "goal.updated") return { ...s, goal: normalizeGoal(raw.goal) };
+  if (e.type === "queue.updated") return { ...s, queued: normalizeQueued(raw.queued) };
+  if (e.type === "sandbox.updated") return { ...s, sandbox: normalizeSandboxMode(raw.mode) };
   switch (e.type) {
     case "session.updated": {
       const changed = !s.model || s.model.model !== e.model.model || s.model.provider !== e.model.provider;
       const mode = normalizeSessionMode(e.mode);
-      return { ...s, cwd: e.cwd, model: e.model, modelAt: changed && s.model ? t : s.modelAt, effort: normalizeEffort(e.effort), permission: e.permission, mode, planProposed: mode === "plan" ? s.planProposed : false };
+      return { ...s, cwd: e.cwd, model: e.model, modelAt: changed && s.model ? t : s.modelAt, effort: normalizeEffort(e.effort), permission: e.permission, mode, planProposed: mode === "plan" ? s.planProposed : false,
+        ...(raw.sandboxMode !== undefined || raw.sandbox !== undefined ? { sandbox: normalizeSandboxMode(raw.sandboxMode ?? raw.sandbox) } : {}),
+        ...(raw.goal !== undefined ? { goal: normalizeGoal(raw.goal) } : {}),
+        ...(raw.queued !== undefined ? { queued: normalizeQueued(raw.queued) } : {}) };
     }
     case "plan.proposed": return { ...s, planProposed: true };
     case "plan.rejected": return { ...s, planProposed: false };
@@ -156,7 +182,7 @@ export function reduce(s: State, a: Action): State {
     case "step.started": { const owner = activeTurn(s); if (!owner) return s; return patchTurnById(s, owner.id, (x) => ({ ...x, steps: [...x.steps, { id: e.stepId, kind: e.kind, title: "", thought: "", done: false, ok: true, startedAt: t, titles: [], thoughtLines: [], thoughtParts: [], term: [] }] })); }
     case "step.title": return patchStep(s, e.stepId, (x) => (x.title === e.title ? x : { ...x, title: e.title, titles: [...x.titles, { text: e.title, at: t }].slice(-12) }));
     case "step.thought.delta": return patchStep(s, e.stepId, (x) => ({ ...x, thought: (x.thought + e.text).slice(-1200), thoughtLines: appendLines(x.thoughtLines, e.text, t, "sentence"), thoughtParts: [...x.thoughtParts, { text: e.text, at: t }].slice(-400) }));
-    case "step.finished": return patchStep(s, e.stepId, (x) => ({ ...x, done: true, ok: e.ok, summary: e.summary, durationMs: e.durationMs, stats: e.stats, finishedAt: t }));
+    case "step.finished": return patchStep(s, e.stepId, (x) => ({ ...x, done: true, ok: e.ok, summary: e.summary, durationMs: e.durationMs, stats: e.stats, exitCode: e.exitCode, hidden: e.hidden, finishedAt: t }));
     case "answer.delta": return patchTurnById(s, e.turnId, (x) => ({ ...x, answer: x.answer + e.text, answerParts: [...x.answerParts, { text: e.text, at: t }], answerAt: x.answerAt ?? t, answerLastAt: t }));
     case "plan.updated": {
       // 计划：同一回合只保留最新一版，但记住第一次出现的时刻（计划块的位置和入场动画）
@@ -170,11 +196,15 @@ export function reduce(s: State, a: Action): State {
       });
     }
     case "approval.request": return { ...s, approval: { id: e.approvalId, description: e.description, command: e.command, at: t } };
-    case "changes.updated": return { ...s, changes: e.files, changesAt: t };
+    case "changes.updated": {
+      const s2 = { ...s, changes: e.files, changesAt: t };
+      // 本步改动挂到对应步骤上；累计表只驱动改动面板/回合收尾条
+      return e.stepId && e.stepChange ? patchStep(s2, e.stepId, (x) => ({ ...x, ownChange: e.stepChange })) : s2;
+    }
     case "browser.frame": return { ...s, browser: { url: e.url, image: e.imageBase64, at: s.browser?.at ?? t } };
     case "terminal.output": {
       const s2 = { ...s, terminal: (s.terminal + e.chunk).slice(-20000), termLines: appendLines(s.termLines, e.chunk, t, "newline", 400) };
-      return patchStep(s2, e.stepId, (x) => ({ ...x, term: appendLines(x.term, e.chunk, t, "newline", 40) }));
+      return patchStep(s2, e.stepId, (x) => ({ ...x, term: appendLines(x.term, e.chunk, t, "newline", 400) }));
     }
     case "usage": return { ...s, usage: { tps: e.tokensPerSecond, cache: e.cacheHitRate, used: e.contextUsed, limit: e.contextLimit,
       ...(e.totals ? { totals: e.totals } : s.usage?.totals ? { totals: s.usage.totals } : {}),
@@ -191,6 +221,13 @@ export function reduce(s: State, a: Action): State {
     }
     default: return s;
   }
+}
+
+/** 展示用解码：file:///D:/%E6%88%AA... 这类百分号编码路径还原成中文路径，解不了原样返回 */
+export function decodeDisplayText(text: string): string {
+  return text.replace(/file:\/\/[^\s"'<>]+/g, (m) => {
+    try { return decodeURIComponent(m); } catch { return m; }
+  });
 }
 
 /** 从步骤标题里抽出被引用的文件名（`login.tsx` 这种），读文件预览用；保持出现顺序、去重 */

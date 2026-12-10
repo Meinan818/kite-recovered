@@ -217,7 +217,7 @@ function editRows(row: (s?: Seg[], o?: Omit<Row, "segs">) => void, e: StepEntry,
 
 function runRows(row: (s?: Seg[], o?: Omit<Row, "segs">) => void, e: StepEntry, m: ScreenModel, width: number) {
   const { now, t, state: s } = m;
-  const cmd = strip(e.title).replace(/^运行\s*/, "");
+  const cmd = strip(e.title).replace(/^(运行|后台启动)\s*/, "");
   const waiting = !e.done && !!s.approval && !e.out;
   const out = e.out ?? { lines: [], partial: "" };
   const all = [...out.lines, ...(out.partial ? [out.partial] : [])];
@@ -246,11 +246,15 @@ function runRows(row: (s?: Seg[], o?: Omit<Row, "segs">) => void, e: StepEntry, 
   const text = all.join("\n");
   const tests = testsPassed(text);
   const dur = secsOf(e.done.durationMs);
-  if (e.done.ok) row([S("●", C.add), S(" 运行 ", C.t1), S(cmd, C.t1), ...(tests !== undefined ? [S(`  ${tests} 通过`, C.add)] : [S("  " + e.done.summary, C.t3)]), S(` · ${dur}`, C.t3)]);
-  else row([S("●", C.del), S(" 运行 ", C.t1), S(cmd, C.t1), S("  " + e.done.summary, C.del), S(` · ${dur}`, C.t3)]);
+  // 标题=命令原文（单行截断）；成败+退出码跟在后面，不再重复摘要里的命令
+  const exit = e.done.exitCode !== undefined ? `退出码 ${e.done.exitCode}` : e.done.ok ? "成功" : "失败";
+  row([S("●", e.done.ok ? C.add : C.del), S(" 运行 ", C.t1), S(truncate(cmd, Math.max(16, width - 30)), C.t1),
+    ...(tests !== undefined && e.done.ok ? [S(`  ${tests} 通过`, C.add)] : []),
+    S(`  ${e.done.ok ? "✓" : "✗"} ${exit}`, e.done.ok ? C.t3 : C.del), S(` · ${dur}`, C.t3)]);
   const meaningful = all.filter((l) => l.trim());
   // 收起时只留一行结论：优先“N passed / failed”那几行（如 “Test Files 4 passed   Tests 42 passed”），否则最后一行
   const verdict = meaningful.filter((l) => /\d+\s+(passed|failed|passing|failing)|\bpass\s+\d+|\bfail\s+\d+/i.test(l)).slice(-2).map((l) => l.trim().replace(/\s*\(\d+\)$/, "").replace(/\s{2,}/g, " "));
+  if (!meaningful.length) { row([S("⎿ ", C.t4), S("无输出", C.t4)], { indent: 2 }); return; }
   const shown = m.detail ? meaningful.slice(-12) : verdict.length ? [verdict.join("   ")] : meaningful.slice(-1);
   shown.forEach((l, k) => row([S(k ? "  " : "⎿ ", C.t4), ...colorOut(truncate(l.trim(), width - 12)), ...(k === shown.length - 1 && !m.detail ? [S("   " + dur, C.t4)] : [])], { indent: 2 }));
 }

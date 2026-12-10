@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { reduce, initial } from "../src/store.ts";
+import { reduce, initial, decodeDisplayText } from "../src/store.ts";
 import { resize, reset, toggle, parse, DEFAULT_LAYOUT } from "../src/layout.ts";
 import type { KiteEvent } from "@kite/protocol";
 
@@ -81,4 +81,23 @@ test("turn.finished 关闭未完成步骤并保留 error 原文", () => {
   assert.equal(step.finishedAt, 1.2);
   assert.equal(s.turns[0]!.error, "模型服务 502：upstream");
   assert.equal(s.busy, false);
+});
+
+test("步骤透明度：退出码与本步改动挂到步骤上，file:// 百分号展示解码", () => {
+  seq = 0;
+  let s = reduce(initial, { type: "user", text: "跑一下" });
+  s = reduce(s, ev({ type: "turn.started", turnId: "t1" }));
+  s = reduce(s, ev({ type: "step.started", stepId: "r", kind: "run" }));
+  s = reduce(s, ev({ type: "step.title", stepId: "r", title: "正在运行 python _preview.py" }));
+  s = reduce(s, ev({ type: "step.finished", stepId: "r", summary: "运行 python _preview.py · 退出码 1", ok: false, durationMs: 5, exitCode: 1 }));
+  s = reduce(s, ev({ type: "step.started", stepId: "e", kind: "edit" }));
+  s = reduce(s, ev({ type: "step.finished", stepId: "e", summary: "修改了 a.py", ok: true, durationMs: 5, stats: { added: 2, removed: 1 } }));
+  const change = { path: "a.py", added: 2, removed: 1, diff: "" };
+  s = reduce(s, ev({ type: "changes.updated", files: [change, { path: "b.py", added: 9, removed: 0, diff: "" }], stepId: "e", stepChange: change }));
+  const steps = s.turns[0]!.steps;
+  assert.equal(steps[0]!.exitCode, 1);
+  assert.deepEqual(steps[1]!.ownChange, change);
+  assert.equal(s.changes.length, 2); // 累计表仍全量，供收尾条/改动面板
+  assert.equal(decodeDisplayText("file:///D:/%E6%88%AA%E5%9B%BE/pelican-bike.html"), "file:///D:/截图/pelican-bike.html");
+  assert.equal(decodeDisplayText("file:///D:/%zz"), "file:///D:/%zz");
 });

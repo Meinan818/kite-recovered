@@ -958,6 +958,39 @@ code,
 .tprev .err {
   color: var(--del);
 }
+/* 命令展开块（Codex 形态：Shell 标 + $ 全文 + 输出原文 + 右下角成败/退出码） */
+.shellblock {
+  margin-top: 8px;
+  max-width: 640px;
+  border-radius: 9px;
+  background: #00000047;
+  box-shadow: inset 0 1px 3px #0006, inset 0 0 0 1px var(--line);
+  overflow: hidden;
+  font: 11.5px/1.55 var(--mono);
+  color: var(--t3);
+}
+.shellblock .sb-hd { padding: 4px 10px; font-size: 10.5px; color: var(--t4); box-shadow: inset 0 -1px var(--line); }
+.shellblock .sb-body { padding: 7px 10px; max-height: 300px; overflow: auto; }
+.shellblock .sb-cmd { color: var(--t1); white-space: pre-wrap; word-break: break-all; }
+.shellblock .sb-out { margin: 4px 0 0; white-space: pre-wrap; word-break: break-all; font: inherit; }
+.shellblock .sb-none { margin-top: 4px; color: var(--t4); }
+.shellblock .sb-ft { padding: 4px 10px; text-align: right; font-size: 11px; box-shadow: inset 0 1px var(--line); }
+.shellblock .sb-ft.ok { color: #9fd3b2; }
+.shellblock .sb-ft.err { color: var(--del); }
+.runerr {
+  margin-top: 6px;
+  max-width: 640px;
+  padding: 5px 10px;
+  border-radius: 9px;
+  background: #00000047;
+  box-shadow: inset 0 0 0 1px var(--line);
+  font: 11.5px/1.5 var(--mono);
+  color: var(--del);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .plan {
   margin: 8px 0 0 34px;
   display: flex;

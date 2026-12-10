@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import type { Tool } from "../types.ts";
 import { resolveInside } from "../paths.ts";
+import { OutputDecoder, shortCommand } from "../decode.ts";
 
 /**
  * 回给模型的输出上限约 16KB（以前 64KB 且只留头部：测试失败的汇总在尾部，反而被截掉）。
@@ -36,7 +37,8 @@ export const runCommand: Tool<{ command: string; cwd?: string; timeout_sec?: num
     required: ["command"],
   },
   risk: "exec",
-  title: (a) => `正在运行 ${a.command.length > 48 ? a.command.slice(0, 48) + "…" : a.command}`,
+  // 标题带命令全文（单行截断是前端的事，展开块要看全文）
+  title: (a) => `正在运行 ${a.command.replace(/\s*\n\s*/g, " ")}`,
   describeForApproval: (a) => `运行命令：${a.command}`,
   run(a, ctx) {
     if (typeof a.command !== "string" || !a.command.trim()) throw new Error("缺少 command 参数");
@@ -48,8 +50,8 @@ export const runCommand: Tool<{ command: string; cwd?: string; timeout_sec?: num
       const child = spawn(cmd, args, { cwd, env: process.env, detached: process.platform !== "win32", windowsVerbatimArguments: !!windowsVerbatimArguments, stdio: ["ignore", "pipe", "pipe"] });
       let head = "", tail = "", total = 0;
       let reason: "" | "timeout" | "abort" = "";
-      child.stdout.setEncoding("utf8");
-      child.stderr.setEncoding("utf8");
+      // Windows 中文输出常是 GBK：按字节攒行再解，UTF-8 失败回退 gb18030，不出菱形问号
+      const decOut = new OutputDecoder(), decErr = new OutputDecoder();
       const push = (s: string) => {
         ctx.onOutput?.(s);
         total += s.length;
@@ -62,8 +64,8 @@ export const runCommand: Tool<{ command: string; cwd?: string; timeout_sec?: num
         if (total <= MAX_COMMAND_OUTPUT) return head + tail.slice(tail.length - (total - HEAD_KEEP));
         return head + "\n…（输出过长，中间省略 " + (total - HEAD_KEEP - TAIL_KEEP) + " 字；需要中间部分请收窄命令重跑，如加 | grep / | head / | tail）…\n" + tail;
       };
-      child.stdout.on("data", push);
-      child.stderr.on("data", push);
+      child.stdout.on("data", (c: Buffer) => { const s = decOut.push(c); if (s) push(s); });
+      child.stderr.on("data", (c: Buffer) => { const s = decErr.push(c); if (s) push(s); });
       const kill = () => {
         try { if (process.platform === "win32") spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"]); else process.kill(-child.pid!, "SIGKILL"); } catch { child.kill("SIGKILL"); }
       };
@@ -72,16 +74,19 @@ export const runCommand: Tool<{ command: string; cwd?: string; timeout_sec?: num
       ctx.signal?.addEventListener("abort", onAbort, { once: true });
       if (ctx.signal?.aborted) onAbort();
       const finish = (code: number | null, err?: Error) => {
+        for (const d of [decOut, decErr]) { const s = d.flush(); if (s) push(s); }
         clearTimeout(timer);
         ctx.signal?.removeEventListener("abort", onAbort);
         const out = outText();
-        if (err) return resolve({ content: `无法启动命令：${err.message}`, isError: true, summary: "命令启动失败" });
-        if (reason === "timeout") return resolve({ content: `${out}\n[超时 ${timeoutMs / 1000}s，已终止]`, isError: true, summary: "命令超时" });
-        if (reason === "abort") return resolve({ content: `${out}\n[已被用户中断]`, isError: true, summary: "命令已中断" });
+        const cmd = shortCommand(a.command);
+        if (err) return resolve({ content: `无法启动命令：${err.message}`, isError: true, summary: `运行 ${cmd} · 启动失败` });
+        if (reason === "timeout") return resolve({ content: `${out}\n[超时 ${timeoutMs / 1000}s，已终止]`, isError: true, summary: `运行 ${cmd} · 超时已终止` });
+        if (reason === "abort") return resolve({ content: `${out}\n[已被用户中断]`, isError: true, summary: `运行 ${cmd} · 已中断` });
         resolve({
           content: `[退出码 ${code}]\n${out}`,
           isError: code !== 0,
-          summary: code === 0 ? "命令成功" : `命令失败（退出码 ${code}）`,
+          exitCode: code ?? undefined,
+          summary: `运行 ${cmd} · 退出码 ${code}`,
         });
       };
       child.on("error", (e) => finish(null, e));

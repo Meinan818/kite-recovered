@@ -15,6 +15,7 @@ import { ensureService, startLocalService, discoverIn, type ServiceHandle } from
 import { loadSecretsIntoEnv, saveApiKey, removeApiKey, setupStatus, updateProvider, removeProvider, setDefaultModel, resolveFetchTarget,
   type Cipher, type SaveKeyInput, type UpdateProviderInput } from "./settings.ts";
 import { listModels, ModelListError } from "@kite/providers";
+import { discoverSkillsSafe } from "@kite/cli/src/mcp.ts";
 import { loadWindowState, saveWindowState, fitToDisplays, MIN_SIZE, type WindowState } from "./window-state.ts";
 import { APP_ORIGIN, APP_SCHEME, IPC, MIME, folderFromArgv, pickMaterial, proxyHeaders, proxyTarget, rendererUrl, staticFile, type WindowAction } from "./shell.ts";
 import { shimCss } from "./shim.ts";
@@ -87,6 +88,8 @@ async function startService(port?: number): Promise<ServiceHandle> {
   });
   log(h.owned ? `已在桌面端进程内启动共享服务 ${h.baseUrl}` : `已连上现成的共享服务 ${h.baseUrl}（pid ${h.info.pid}）`);
   if (h.configError) log("配置有误：", h.configError);
+  for (const w of h.mcpWarnings ?? []) log("MCP 警告：", w);
+  for (const st of h.mcpStatus ?? []) if (st.ok) log(`MCP 已连接：${st.name}${st.toolCount !== undefined ? `（${st.toolCount} 个工具）` : ""}`);
   model = h.model ?? await firstModel(h);
   return h;
 }
@@ -267,6 +270,7 @@ function registerIpc(): void {
       version: app.getVersion(), platform: process.platform, material: MATERIAL, demo: DEMO, server: APP_ORIGIN,
       ...(svc ? { direct: { url: svc.baseUrl, token: svc.info.token, owned: svc.owned } } : {}),
       cwd: currentCwd(), ...(model ? { model } : {}), ...(svc?.configError ? { configError: svc.configError } : {}),
+      ...(svc?.mcpWarnings?.length ? { mcpWarnings: svc.mcpWarnings } : {}),
     };
   });
   ipcMain.handle(IPC.setupStatus, (e) => {
@@ -324,6 +328,14 @@ function registerIpc(): void {
   ipcMain.handle(IPC.removeApiKey, (e, provider: string) => {
     if (!trusted(e)) throw new Error("forbidden");
     return removeApiKey({ home: HOME, env: secretEnv }, String(provider));
+  });
+  ipcMain.handle(IPC.skills, async (e, cwd?: unknown) => {
+    if (!trusted(e)) throw new Error("forbidden");
+    try {
+      // 只认真实存在的目录；界面传的 "." 之类回落当前工作目录
+      const dir = typeof cwd === "string" && cwd && fs.existsSync(cwd) && fs.statSync(cwd).isDirectory() ? cwd : currentCwd();
+      return { ok: true as const, skills: await discoverSkillsSafe(dir) };
+    } catch (err) { return { ok: false as const, error: err instanceof Error ? err.message : String(err) }; }
   });
   ipcMain.handle(IPC.pickFolder, async (e) => {
     if (!trusted(e) || !win) return null;

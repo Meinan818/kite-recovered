@@ -12,6 +12,7 @@ import { Kernel, SessionStore } from "@kite/core";
 import { createServer, writeLock, removeLock, discover, lockPath } from "@kite/server";
 import { resolveFromDisk, kiteHome } from "./config.ts";
 import { demoProvider, demoRegistry } from "./demo.ts";
+import { wireMcp } from "./mcp.ts";
 
 export interface ServeArgs { port: number; host: string; token?: string; demo: boolean; origin?: string; /** 演示模式也登记为共享服务（测试用） */ register?: boolean }
 
@@ -44,8 +45,12 @@ export async function runServe(argv: string[]): Promise<void> {
   const loopback = a.host === "127.0.0.1" || a.host === "localhost" || a.host === "::1";
   // demo 用的也是真工具，必须有令牌（以前 loopback demo 无令牌，任意网页可借它写文件）
   const token = a.token ?? randomBytes(16).toString("hex");
+  // 共享服务是 MCP 的宿主：启动时连一次，所有连上来的终端/桌面共用这批工具
+  const mcp = a.demo ? undefined : await wireMcp(resolved?.mcpServers ?? {}, { configErrors: resolved?.mcpConfigErrors ?? [] });
+  for (const w of mcp?.warnings ?? []) console.log(`警告：${w}`);
+  for (const st of mcp?.status ?? []) if (st.ok) console.log(`MCP 已连接：${st.name}${st.toolCount !== undefined ? `（${st.toolCount} 个工具）` : ""}`);
   const kernel = new Kernel({
-    providers, ...(a.demo ? { registry: demoRegistry() } : {}),
+    providers, ...(a.demo ? { registry: demoRegistry() } : mcp?.registry ? { registry: mcp.registry } : {}),
     ...(resolved?.compactModel ? { compactModel: resolved.compactModel } : {}),
     ...(a.demo ? {} : { cacheLedgerDir: join(kiteHome(), "cache-ledger") }),
   });

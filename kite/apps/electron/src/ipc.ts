@@ -9,6 +9,7 @@ export const IPC = {
   removeProvider: "kite:remove-provider",
   setDefaultModel: "kite:set-default-model",
   pickFolder: "kite:pick-folder",
+  skills: "kite:skills",
   window: "kite:window",
   windowState: "kite:window-state",
 } as const;

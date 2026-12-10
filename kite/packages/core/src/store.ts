@@ -6,7 +6,7 @@
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ChatMessage } from "@kite/providers";
-import { migrateModelId, normalizeEffort, type Effort, type ModelRef, type PermissionMode, type PlanItem, type SessionMode } from "@kite/protocol";
+import { migrateModelId, normalizeEffort, type Effort, type ModelRef, type PermissionMode, type PlanItem, type SandboxMode, type SessionGoal, type SessionMode } from "@kite/protocol";
 import { verifyFrozen, type FrozenSnapshot, type PendingDelta } from "./cache.ts";
 
 /** 一份可存盘、可恢复的会话快照 */
@@ -32,6 +32,14 @@ export interface SessionSnapshot {
   mode?: SessionMode;
   /** Plan 模式下待批准的计划，resume 后批准按钮还在 */
   planProposed?: PlanItem[];
+  /** 沙箱档位；可选兼容旧存档，缺失按 workspace-write 恢复 */
+  sandboxMode?: SandboxMode;
+  /** 会话级目标（只存对外形状）；恢复时 running 变 paused，不自动开跑 */
+  goal?: SessionGoal;
+  /** 排队未发送的消息；恢复后不自动发送 */
+  queue?: string[];
+  /** 最近清单（Goal 清单门恢复后接着判） */
+  planItems?: PlanItem[];
 }
 
 /** 从历史里取标题：第一条用户消息的前 40 个字 */

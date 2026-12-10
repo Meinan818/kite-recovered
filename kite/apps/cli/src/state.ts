@@ -5,7 +5,8 @@
  * v2 新增：计划（plan）、命令实时输出（out）、输出速度流水（flow，画速度图用）、
  * 本回合工具调用计数（turn）、回合完成汇总条（done 条目）、带行号的 diff。
  */
-import { normalizeEffort, normalizeSessionMode, type KiteEvent, StepKind, FileChange, ModelRef, Effort, PermissionMode, PlanItem, SessionMode, UsageTotals } from "@kite/protocol";
+import { normalizeEffort, normalizeSessionMode, normalizeSandboxMode, type KiteEvent, StepKind, FileChange, ModelRef, Effort, PermissionMode, PlanItem, SessionMode, UsageTotals, SandboxMode } from "@kite/protocol";
+import { normalizeGoal, normalizeQueued, type GoalInfo } from "./extras.ts";
 
 export interface DiffLine {
   t: "+" | "-" | " " | "@";
@@ -27,7 +28,7 @@ export interface StepEntry {
   startedAt: number;
   /** 思考原文，按行切好 */
   thought: string[];
-  done?: { summary: string; ok: boolean; stats?: { added: number; removed: number }; durationMs: number; at?: number };
+  done?: { summary: string; ok: boolean; stats?: { added: number; removed: number }; durationMs: number; at?: number; exitCode?: number };
   /** 编辑完成后挂上的 diff（完整，最多 400 行；界面决定露几行） */
   diff?: DiffLine[];
   /** 读/写/改的目标路径（从标题里取） */
@@ -73,6 +74,12 @@ export interface UiState {
   mode: SessionMode;
   /** Plan 模式下已有待批准计划（底栏提示 /plan approve） */
   planProposed: boolean;
+  /** 沙箱档位（与审批档独立；默认 workspace-write，sandbox.updated / session.updated 更新） */
+  sandbox: SandboxMode;
+  /** 当前目标（goal.updated 更新；无目标为 undefined） */
+  goal?: GoalInfo;
+  /** 忙时排队的话（queue.updated 更新） */
+  queued: string[];
   entries: Entry[];
   busy: boolean;
   turnId?: string;
@@ -98,7 +105,7 @@ export interface UiState {
 }
 
 export const initialState = (cwd: string): UiState => ({
-  cwd, effort: "high", permission: "ask", mode: "normal", planProposed: false, entries: [], busy: false, changes: [], lastSeq: 0, plan: [], flow: [], tpsHist: [],
+  cwd, effort: "high", permission: "ask", mode: "normal", planProposed: false, sandbox: "workspace-write", queued: [], entries: [], busy: false, changes: [], lastSeq: 0, plan: [], flow: [], tpsHist: [],
 });
 
 const fmtTok = (n: number) => n.toLocaleString("en-US");
@@ -313,10 +320,19 @@ const MAX_DIFF = 400;
 export function reduce(s: UiState, e: KiteEvent): UiState {
   if (e.seq <= s.lastSeq) return s;
   s = { ...s, lastSeq: e.seq };
+  // 第三批事件（goal/queue/sandbox）：字段防御式读取，旧内核不发也不崩
+  const raw = e as unknown as Record<string, unknown>;
+  if (e.type === "goal.updated") return { ...s, goal: normalizeGoal(raw.goal) };
+  if (e.type === "queue.updated") return { ...s, queued: normalizeQueued(raw.queued) };
+  if (e.type === "sandbox.updated") return { ...s, sandbox: normalizeSandboxMode(raw.mode) };
   switch (e.type) {
     case "session.updated": {
       const mode = normalizeSessionMode(e.mode);
-      return { ...s, sessionId: e.sessionId, cwd: e.cwd, model: e.model, effort: normalizeEffort(e.effort), permission: e.permission, mode, planProposed: mode === "plan" ? s.planProposed : false };
+      return { ...s, sessionId: e.sessionId, cwd: e.cwd, model: e.model, effort: normalizeEffort(e.effort), permission: e.permission, mode, planProposed: mode === "plan" ? s.planProposed : false,
+        // session.updated 若顺带沙箱/目标/排队（新内核），一并同步；没带就保持原值
+        ...(raw.sandboxMode !== undefined || raw.sandbox !== undefined ? { sandbox: normalizeSandboxMode(raw.sandboxMode ?? raw.sandbox) } : {}),
+        ...(raw.goal !== undefined ? { goal: normalizeGoal(raw.goal) } : {}),
+        ...(raw.queued !== undefined ? { queued: normalizeQueued(raw.queued) } : {}) };
     }
     case "plan.proposed":
       return { ...s, plan: e.items, planProposed: true };
@@ -348,7 +364,7 @@ export function reduce(s: UiState, e: KiteEvent): UiState {
       });
     }
     case "step.finished":
-      return updateStep(s, e.stepId, (st) => ({ ...st, done: { summary: e.summary, ok: e.ok, ...(e.stats ? { stats: e.stats } : {}), durationMs: e.durationMs, at: e.at } }));
+      return updateStep(s, e.stepId, (st) => ({ ...st, hidden: e.hidden ? true : st.hidden, done: { summary: e.summary, ok: e.ok, ...(e.stats ? { stats: e.stats } : {}), durationMs: e.durationMs, at: e.at, ...(e.exitCode !== undefined ? { exitCode: e.exitCode } : {}) } }));
     case "terminal.output":
       return updateStep(s, e.stepId, (st) => ({ ...st, out: appendOutput(st.out, e.chunk) }));
     case "plan.updated": {

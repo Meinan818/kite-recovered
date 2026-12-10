@@ -4,6 +4,7 @@
  */
 import type { Effort, ModelRef, PermissionMode } from "@kite/protocol";
 import { parseModelRef } from "./config.ts";
+import { parseSandboxMode, type SandboxMode } from "./extras.ts";
 
 export interface SlashInfo { name: string; desc: string }
 
@@ -14,6 +15,13 @@ export const COMMANDS: SlashInfo[] = [
   { name: "/effort", desc: "思考强度：off（关）| low（低）| high（高，默认）| max（极高）" },
   { name: "/permission", desc: "权限：ask | auto-edit | full-auto" },
   { name: "/plan", desc: "Plan 只读计划模式：/plan 进入 · /plan approve 批准执行 · /plan reject 意见 打回修改 · /plan off 退出" },
+  { name: "/goal", desc: "目标自动续跑：/goal <目标> 设定 · /goal pause 暂停 · /goal resume 继续 · /goal clear 清除 · /goal 看状态" },
+  { name: "/steer", desc: "忙时改向：/steer <话> 当前回合下一步就采纳（忙时直接回车也是改向）" },
+  { name: "/queue", desc: "忙时排队：/queue <话> 排到当前回合结束后作为新回合（Alt+回车同效）" },
+  { name: "/sandbox", desc: "沙箱档位：/sandbox read-only|workspace-write|full-access（只读/工作区可写/完全访问，与审批档独立）" },
+  { name: "/skills", desc: "列出已发现的技能" },
+  { name: "/mcp", desc: "列出 MCP 服务连接状态（配置在 ~/.kite/config.json 的 mcpServers）" },
+  { name: "/worktree", desc: "git worktree 隔离：/worktree new [名字] · /worktree merge [名字] · /worktree discard [名字]" },
   { name: "/clear", desc: "清空屏幕上的历史（会话不变）" },
   { name: "/usage", desc: "查看本回合/本会话用量累计与估算花费" },
   { name: "/diff", desc: "显示/收起本次改动的 diff" },
@@ -43,6 +51,17 @@ export type SlashResult =
   | { type: "set-permission"; mode: PermissionMode }
   /** Plan 模式：进入 / 批准执行 / 打回（可带修改意见）/ 手动退出 */
   | { type: "plan"; action: "enter" | "approve" | "reject" | "exit"; feedback?: string }
+  /** Goal：set 带目标文本；status 只看当前目标 */
+  | { type: "goal"; action: "set" | "pause" | "resume" | "clear" | "status"; text?: string }
+  /** 忙时改向 / 排队 */
+  | { type: "steer"; text: string }
+  | { type: "queue"; text: string }
+  | { type: "set-sandbox"; mode: SandboxMode }
+  | { type: "sandbox-status" }
+  | { type: "skills" }
+  | { type: "mcp" }
+  /** worktree：discard 破坏性，confirmed=false 时只出确认说明 */
+  | { type: "worktree"; action: "new" | "merge" | "discard"; arg?: string; confirmed: boolean }
   | { type: "clear" }
   | { type: "usage" }
   | { type: "toggle-diff" }
@@ -97,6 +116,32 @@ export function parseSlash(line: string, models: ModelRef[]): SlashResult {
       if (sub === "off" || sub === "exit") return { type: "plan", action: "exit" };
       if (sub === "reject" || sub === "no") { const feedback = more.join(" "); return { type: "plan", action: "reject", ...(feedback ? { feedback } : {}) }; }
       return { type: "error", text: "用法：/plan 进入 · /plan approve 批准执行 · /plan reject 修改意见 打回 · /plan off 退出" };
+    }
+    case "/goal": {
+      if (!arg) return { type: "goal", action: "status" };
+      if (arg === "pause" || arg === "resume" || arg === "clear") return { type: "goal", action: arg };
+      return { type: "goal", action: "set", text: arg };
+    }
+    case "/steer":
+      return arg ? { type: "steer", text: arg } : { type: "error", text: "用法：/steer <要改向的话>（忙时直接打字回车也是改向）" };
+    case "/queue":
+      return arg ? { type: "queue", text: arg } : { type: "error", text: "用法：/queue <排队的话>（当前回合结束后作为新回合；Alt+回车同效）" };
+    case "/sandbox": {
+      if (!arg) return { type: "sandbox-status" };
+      const m = parseSandboxMode(arg);
+      return m ? { type: "set-sandbox", mode: m } : { type: "error", text: "沙箱档位可选：read-only（只读）| workspace-write（工作区可写，默认）| full-access（完全访问）" };
+    }
+    case "/skills": case "/skill": return { type: "skills" };
+    case "/mcp": return { type: "mcp" };
+    case "/worktree": {
+      const parts = arg.split(/\s+/).filter(Boolean);
+      const sub = parts[0];
+      if (sub !== "new" && sub !== "merge" && sub !== "discard")
+        return { type: "error", text: "用法：/worktree new [名字] 新建隔离工作区 · /worktree merge [名字] 合并回来 · /worktree discard [名字] 丢弃" };
+      const rest = parts.slice(1);
+      const confirmed = rest[rest.length - 1] === "confirm";
+      const name = (confirmed ? rest.slice(0, -1) : rest).join(" ") || undefined;
+      return { type: "worktree", action: sub, ...(name ? { arg: name } : {}), confirmed };
     }
     case "/permission": {
       const m = PERMS.find((x) => x === arg);

@@ -38,6 +38,8 @@ export interface ToolResult {
   summary?: string;
   /** 文件改动（写/改文件时给出，内核据此更新“改动”标签） */
   change?: { path: string; added: number; removed: number; diff: string };
+  /** 命令退出码（run_command/exec 类工具给出，前端展开块右下角显示） */
+  exitCode?: number;
 }
 
 export interface Tool<A = any> {

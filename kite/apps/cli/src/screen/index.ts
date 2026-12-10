@@ -80,7 +80,7 @@ export function drawScreen(m: ScreenModel): Grid {
   const lastDone = s.entries[s.entries.length - 1]?.kind === "done";
   const mode: PetMode = phase === "wait" ? "wait" : phase === "busy" ? "busy" : lastDone && doneAge < 1.7 ? "done" : "idle";
   drawStatus(g, m, 48, ROW_COMP - 1, phase, x0 + mainW);
-  const ph = phase === "busy" || phase === "wait" ? "Kite 正在干活… 想补充就直接打字" : "提出后续要求，比如“再加个测试”";
+  const ph = phase === "busy" || phase === "wait" ? "Kite 正在干活… 回车改向，Alt+回车排队" : "提出后续要求，比如“再加个测试”";
   drawComposer(g, m, x0, mainW, ROW_COMP, ph, phase === "busy" || phase === "wait");
   drawPets(g, m, 5, ROW_COMP - 7, mode, doneAge);
   drawPopups(g, m, x0, mainW, ROW_COMP);

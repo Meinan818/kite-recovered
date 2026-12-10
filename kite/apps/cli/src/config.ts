@@ -33,8 +33,23 @@ export interface ProviderEntry {
   /** 这个服务下可切换的模型 */
   models?: string[];
 }
+/** 一个 MCP 服务的配置：stdio 型给 command（+args/env），远程型给 url。二选一，都写以 command 为准 */
+export interface McpServerEntry {
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  url?: string;
+  [k: string]: unknown;
+}
+
 export interface ConfigFile {
   default?: string;
+  /**
+   * MCP 服务表：{ "服务名": { "command": "npx", "args": ["-y", "某-mcp"] } } 或 { "服务名": { "url": "https://…" } }。
+   * 启动时连接并把工具注册进内核（工具名 mcp__服务名__工具名）；连不上只提示、不拖垮启动。
+   * `kite mcp` 可看每个服务连没连上。
+   */
+  mcpServers?: Record<string, McpServerEntry>;
   /**
    * 压缩专用模型 "服务/模型"（与主模型解耦）：单独配了就用它做上下文压缩摘要，
    * 改 default / 界面里切主模型都不动它；不配就同主模型。环境变量 KITE_COMPACT_MODEL 优先。
@@ -52,6 +67,45 @@ export interface Resolved {
   model: ModelRef;
   /** 压缩专用模型（单独配置才有；没有 = 同主模型） */
   compactModel?: ModelRef;
+  /** 已校验的 MCP 服务表（写坏的条目不在这里，原因在 mcpConfigErrors） */
+  mcpServers: Record<string, McpServerEntry>;
+  /** mcpServers 里写坏的条目说明（人话）；不抛错，免得一个 MCP 写坏整个起不来 */
+  mcpConfigErrors: string[];
+}
+
+/**
+ * 校验 mcpServers 配置：好的留下，坏的逐条说明原因并剔除，绝不抛错。
+ * 条目须有 command（stdio）或 url（远程）；args 须字符串数组；env 须字符串键值。
+ */
+export function parseMcpServers(raw: unknown): { servers: Record<string, McpServerEntry>; errors: string[] } {
+  const servers: Record<string, McpServerEntry> = {};
+  const errors: string[] = [];
+  if (raw === undefined) return { servers, errors };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { servers, errors: ['mcpServers 应写成 { "服务名": { "command": "…" } } 这样的对象，已忽略'] };
+  }
+  for (const [name, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!v || typeof v !== "object" || Array.isArray(v)) { errors.push(`MCP 服务 ${name}：配置应是对象，已跳过`); continue; }
+    const e = v as Record<string, unknown>;
+    const command = typeof e.command === "string" && e.command.trim() ? e.command.trim() : undefined;
+    const url = typeof e.url === "string" && e.url.trim() ? e.url.trim() : undefined;
+    if (!command && !url) { errors.push(`MCP 服务 ${name}：需要 command（本地命令）或 url（远程地址），已跳过`); continue; }
+    if (url && !/^https?:\/\//.test(url)) { errors.push(`MCP 服务 ${name}：url 要以 http:// 或 https:// 开头，已跳过`); continue; }
+    if (e.args !== undefined && (!Array.isArray(e.args) || e.args.some((a) => typeof a !== "string"))) {
+      errors.push(`MCP 服务 ${name}：args 应是字符串数组，已跳过`); continue;
+    }
+    if (e.env !== undefined && (!e.env || typeof e.env !== "object" || Array.isArray(e.env)
+      || Object.values(e.env as Record<string, unknown>).some((x) => typeof x !== "string"))) {
+      errors.push(`MCP 服务 ${name}：env 应是字符串键值对象，已跳过`); continue;
+    }
+    servers[name] = {
+      ...(command ? { command } : {}),
+      ...(Array.isArray(e.args) && e.args.length ? { args: e.args as string[] } : {}),
+      ...(e.env && Object.keys(e.env as object).length ? { env: e.env as Record<string, string> } : {}),
+      ...(url ? { url } : {}),
+    };
+  }
+  return { servers, errors };
 }
 
 /** Kite 的家目录：配置、会话都放这里 */
@@ -165,7 +219,9 @@ export function resolveConfig(file: ConfigFile | undefined, env: NodeJS.ProcessE
   const compactWant = env.KITE_COMPACT_MODEL ?? file?.compactModel;
   const compactModel = compactWant ? parseModelRef(compactWant, models) : undefined;
   if (compactWant && !compactModel) throw new Error(`compactModel 指向的模型 ${compactWant} 不在 providers 里`);
-  return { providers, models, model: want ?? fromFile ?? models[0]!, ...(compactModel ? { compactModel } : {}) };
+  const mcp = parseMcpServers(file?.mcpServers);
+  return { providers, models, model: want ?? fromFile ?? models[0]!, ...(compactModel ? { compactModel } : {}),
+    mcpServers: mcp.servers, mcpConfigErrors: mcp.errors };
 }
 
 /** 入口用：读文件 + 合并 */
@@ -213,9 +269,12 @@ export const HELP = `Kite — 你自己的 coding agent
                          多个终端/桌面看到同一批会话）
 子命令：kite serve（只起后台服务）、kite exec "任务"（非交互，同样默认走共享服务）、
         kite providers（列出已配置的模型服务）、kite providers test [服务名]（拉模型列表测连接，不打印 key）、
+        kite mcp（列出已配置的 MCP 服务及连接状态）、kite worktree new|merge|discard [名字]（git worktree 隔离）、
         kite cache [会话id]（看缓存命中率与压缩决策记录）
 配置：~/.kite/config.json（多个模型服务、可在界面里 /model 切换；
-      "compactModel": "服务/模型" 可单独指定上下文压缩用的模型，不配则同主模型）；
+      "compactModel": "服务/模型" 可单独指定上下文压缩用的模型，不配则同主模型；
+      "mcpServers": { "名字": { "command": "npx", "args": ["-y", "某-mcp"] } } 或 { "名字": { "url": "https://…" } }
+      可接 MCP 工具，启动时自动连接，连不上只提示不挡启动，kite mcp 查状态）；
       没有配置文件时读环境变量 KITE_PROVIDER / KITE_BASE_URL / KITE_API_KEY / KITE_MODEL / KITE_KIND，或 DEEPSEEK_API_KEY
 界面内输入 / 查看命令；输入 @ 可引用文件，例如 “看看 @src/app.ts 有什么问题”。
 会话自动存到 ~/.kite/sessions（可用 KITE_HOME 改位置）。

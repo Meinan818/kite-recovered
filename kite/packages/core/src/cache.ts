@@ -31,8 +31,8 @@ import type { PermissionMode } from "@kite/protocol";
 
 /* ---------------- appendixDelta：动态内容增量块 ---------------- */
 
-/** 增量种类：审批切档 / 模式切换（如 Plan）/ 一般提醒 / 计划指针 */
-export type DeltaKind = "permission" | "mode" | "reminder" | "plan";
+/** 增量种类：审批切档 / 模式切换（如 Plan）/ 一般提醒 / 计划指针 / 目标状态 / 沙箱档位 */
+export type DeltaKind = "permission" | "mode" | "reminder" | "plan" | "goal" | "sandbox";
 
 export interface PendingDelta {
   kind: DeltaKind;

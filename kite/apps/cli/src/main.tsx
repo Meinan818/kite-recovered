@@ -9,12 +9,31 @@ import { connectShared } from "./shared.ts";
 import { App } from "./app.tsx";
 import { parseArgs, resolveFromDisk, kiteHome, HELP } from "./config.ts";
 import { demoProvider, demoRegistry, demoRecent, makeDemoProject } from "./demo.ts";
+import { wireMcp, discoverSkillsSafe, runMcpCmd, runWorktree, type McpWiring } from "./mcp.ts";
+import { withSkillsAppendix } from "./extras.ts";
 import { readFileSync } from "node:fs";
 
 if (process.argv[2] === "serve") {
   const { runServe } = await import("./serve.ts");
   try { await runServe(process.argv.slice(3)); } catch (e) { console.error(e instanceof Error ? e.message : e); process.exit(1); }
   await new Promise(() => {}); // 常驻
+}
+if (process.argv[2] === "mcp") {
+  process.exit(await runMcpCmd(process.argv.slice(3)));
+}
+if (process.argv[2] === "worktree") {
+  const [action, arg] = process.argv.slice(3);
+  if (action !== "new" && action !== "merge" && action !== "discard") {
+    console.error("用法：kite worktree new [名字] | merge <名字或路径> | discard <名字或路径>");
+    process.exit(2);
+  }
+  if (action === "discard" && process.argv[5] !== "confirm") {
+    console.error(`确认丢弃 worktree「${arg ?? ""}」？未合并改动和分支都会被删。确定就加 confirm：kite worktree discard ${arg ?? "<名字>"} confirm`);
+    process.exit(2);
+  }
+  const r = await runWorktree(action, process.cwd(), arg);
+  console.log(r.text);
+  process.exit(r.ok ? 0 : 1);
 }
 if (process.argv[2] === "providers") {
   const { runProvidersCmd } = await import("./providers-cmd.ts");
@@ -30,10 +49,10 @@ if (process.argv[2] === "cache") {
 if (process.argv[2] === "exec") {
   const { parseExecArgs, runExec } = await import("./exec.ts");
   let ea; try { ea = parseExecArgs(process.argv.slice(3)); } catch (e) { console.error(e instanceof Error ? e.message : e); process.exit(2); }
-  let providers, model, compactModel;
+  let providers, model, compactModel, mcpServers = {}, mcpConfigErrors: string[] = [];
   if (ea.demo) { providers = { demo: demoProvider() }; model = { provider: "demo", model: "kite-demo" }; ea.cwd = await makeDemoProject(); }
   else {
-    try { const r = resolveFromDisk(); providers = r.providers; model = r.model; compactModel = r.compactModel; } catch (e) { console.error("配置有问题：" + (e instanceof Error ? e.message : e)); process.exit(1); }
+    try { const r = resolveFromDisk(); providers = r.providers; model = r.model; compactModel = r.compactModel; mcpServers = r.mcpServers; mcpConfigErrors = r.mcpConfigErrors; } catch (e) { console.error("配置有问题：" + (e instanceof Error ? e.message : e)); process.exit(1); }
     if (ea.model) { const [p, ...m] = ea.model.split("/"); model = { provider: p!, model: m.join("/") }; }
   }
   // 默认走共享后台服务；演示 / --standalone / 服务起不来时用进程内私有内核
@@ -41,18 +60,28 @@ if (process.argv[2] === "exec") {
   if (!ea.demo && !ea.standalone) {
     try { k = (await connectShared()).kernel; } catch (e) { process.stderr.write("连不上共享后台服务（" + (e instanceof Error ? e.message : String(e)) + "），改用私有内核\n"); }
   }
+  // 私有内核才在这里连 MCP（共享服务由它自己连）；连不上只警告不挡
+  let mcp: McpWiring | undefined;
+  if (!k && !ea.demo) {
+    mcp = await wireMcp(mcpServers, { configErrors: mcpConfigErrors });
+    for (const w of mcp.warnings) process.stderr.write(`警告：${w}\n`);
+  }
   k ??= new Kernel({
-    providers, ...(ea.demo ? { registry: demoRegistry() } : {}),
+    providers, ...(ea.demo ? { registry: demoRegistry() } : mcp?.registry ? { registry: mcp.registry } : {}),
     ...(compactModel ? { compactModel } : {}),
     ...(ea.demo ? {} : { cacheLedgerDir: join(kiteHome(), "cache-ledger") }),
   });
-  process.exit(await runExec(k, model, ea, (s) => process.stdout.write(s), (s) => process.stderr.write(s)));
+  // 技能清单拼在任务前面（appendix 增量，不进系统提示词）
+  if (!ea.demo) ea.prompt = withSkillsAppendix(ea.prompt, await discoverSkillsSafe(ea.cwd));
+  const code = await runExec(k, model, ea, (s) => process.stdout.write(s), (s) => process.stderr.write(s));
+  mcp?.close();
+  process.exit(code);
 }
 const args = parseArgs(process.argv.slice(2));
 if (args.help) { console.log(HELP); process.exit(0); }
 
 let cwd = args.cwd;
-let providers, model, models, compactModel;
+let providers, model, models, compactModel, mcpServers = {}, mcpConfigErrors: string[] = [];
 if (args.demo) {
   cwd = await makeDemoProject();
   providers = { demo: demoProvider() };
@@ -61,7 +90,7 @@ if (args.demo) {
 } else {
   try {
     const r = resolveFromDisk();
-    ({ providers, model, models, compactModel } = r);
+    ({ providers, model, models, compactModel, mcpServers, mcpConfigErrors } = r);
   } catch (e) {
     console.error("配置有问题：" + (e instanceof Error ? e.message : e));
     process.exit(1);
@@ -89,11 +118,15 @@ if (!args.demo && !args.standalone) {
   catch (e) { console.error("连不上共享后台服务（" + (e instanceof Error ? e.message : String(e)) + "），改用私有内核"); }
 }
 const shared = !!kernel;
+// 私有内核在这里连 MCP；共享服务由启动它的进程（kite serve / 桌面端）连，状态用 kite mcp 查
+let mcp: McpWiring | undefined;
+if (!kernel && !args.demo) mcp = await wireMcp(mcpServers, { configErrors: mcpConfigErrors });
 kernel ??= new Kernel({
-  providers, ...(contextLimit ? { contextLimit } : {}), ...(args.demo ? { registry: demoRegistry() } : {}),
+  providers, ...(contextLimit ? { contextLimit } : {}), ...(args.demo ? { registry: demoRegistry() } : mcp?.registry ? { registry: mcp.registry } : {}),
   ...(compactModel ? { compactModel } : {}),
   ...(args.demo ? {} : { cacheLedgerDir: join(kiteHome(), "cache-ledger") }),
 });
+const skills = args.demo ? [] : await discoverSkillsSafe(cwd);
 let version = "0.0.1";
 try { version = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version ?? version; } catch { /* 用默认 */ }
 // 演示：默认“自动改文件”（跑命令仍要确认，和视频一致），思考强度高
@@ -103,9 +136,12 @@ const { waitUntilExit } = render(
   <App kernel={kernel} cwd={cwd} {...(store ? { store } : {})} {...(shared ? { autosave: false, onLink: (fn: (s: "lost" | "back") => void) => { linkHandler = fn; } } : {})} {...(resume ? { resume } : {})} model={model} models={models} effort={effort}
     {...(permission ? { permission } : {})} {...(args.prompt ? { initialPrompt: args.prompt } : {})}
     {...(args.demo ? { recent: demoRecent() } : {})} {...(contextLimit ? { contextLimit } : {})} version={version}
+    {...(skills.length ? { skills } : {})} {...(resume ? { injectSkills: false } : {})}
+    {...(mcp ? { mcpStatus: mcp.status } : {})} {...(mcp?.warnings.length ? { startupNotices: mcp.warnings } : {})}
     {...(process.stdout.isTTY ? { direct: process.stdout } : {})} />,
   // 全屏：进备用缓冲区（退出后终端恢复原样）、只重画变化的行（Windows Terminal 下不闪）
   { alternateScreen: true, incrementalRendering: true, maxFps: 30, exitOnCtrlC: false },
 );
 await waitUntilExit();
+mcp?.close();
 process.exit(0);

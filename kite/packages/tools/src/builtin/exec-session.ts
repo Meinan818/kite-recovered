@@ -1,0 +1,204 @@
+/**
+ * exec 会话：后台长驻进程（开发服务器、watch、长测试），启动后用
+ * exec_poll 取增量输出、exec_input 喂 stdin、exec_stop 杀掉。
+ *
+ * 实现是管道（pipe），不是真 PTY：没有 tty，进程看到的 stdout 不是终端，
+ * 所以全屏交互程序（vim/top/交互式 REPL 的行编辑）不支持，颜色/进度条
+ * 可能被程序自动关掉。真 PTY 需要 node-pty 之类原生依赖，后续再接。
+ *
+ * 清理：会话挂在进程级管理器上；内核在会话结束时应调
+ * closeExecSessions(sessionId)（按 ToolContext.sessionId 归属），
+ * 宿主退出时调 closeAllExecSessions()。另外有硬上限兜底不留僵尸：
+ * 并发会话数上限、单会话最长存活、未读缓冲上限（超了丢最旧并注明）。
+ */
+import { spawn, type ChildProcess } from "node:child_process";
+import type { Tool, ToolContext, ToolResult } from "../types.ts";
+import { resolveInside } from "../paths.ts";
+import { shellFor } from "./shell.ts";
+import { OutputDecoder, shortCommand } from "../decode.ts";
+
+export const MAX_EXEC_SESSIONS = 8;
+export const MAX_EXEC_BUFFER = 256 * 1024; // 未读输出上限（字符）
+export const MAX_EXEC_LIFETIME_MS = 30 * 60 * 1000;
+const POLL_CHUNK = 16 * 1024;
+
+export interface ExecSessionInfo {
+  id: string; command: string; cwd: string;
+  status: "running" | "exited" | "killed" | "timeout";
+  exitCode: number | null; startedAt: number;
+}
+
+interface Session extends ExecSessionInfo {
+  child: ChildProcess; owner?: string;
+  unread: string; dropped: number;
+  waiters: (() => void)[]; lifetime?: ReturnType<typeof setTimeout>;
+}
+
+export class ExecSessionManager {
+  private sessions = new Map<string, Session>();
+  private seq = 0;
+  private opts: { maxSessions?: number; maxBuffer?: number; maxLifetimeMs?: number };
+  constructor(opts: { maxSessions?: number; maxBuffer?: number; maxLifetimeMs?: number } = {}) { this.opts = opts; }
+
+  start(command: string, cwd: string, owner?: string, onOutput?: (s: string) => void): ExecSessionInfo {
+    const running = [...this.sessions.values()].filter((s) => s.status === "running").length;
+    const max = this.opts.maxSessions ?? MAX_EXEC_SESSIONS;
+    if (running >= max) throw new Error(`exec 会话已达上限 ${max} 个，先 exec_stop 掉不用的`);
+    const { cmd, args, windowsVerbatimArguments } = shellFor(command);
+    const child = spawn(cmd, args, {
+      cwd, env: process.env, detached: process.platform !== "win32",
+      windowsVerbatimArguments: !!windowsVerbatimArguments, stdio: ["pipe", "pipe", "pipe"],
+    });
+    const s: Session = {
+      id: `exec-${++this.seq}`, command, cwd, status: "running", exitCode: null,
+      startedAt: Date.now(), child, owner, unread: "", dropped: 0, waiters: [],
+    };
+    const push = (chunk: string) => {
+      onOutput?.(chunk);
+      s.unread += chunk;
+      const cap = this.opts.maxBuffer ?? MAX_EXEC_BUFFER;
+      if (s.unread.length > cap) { s.dropped += s.unread.length - cap; s.unread = s.unread.slice(-cap); }
+      s.waiters.splice(0).forEach((w) => w());
+    };
+    const decOut = new OutputDecoder(), decErr = new OutputDecoder();
+    child.stdout!.on("data", (c: Buffer) => { const t = decOut.push(c); if (t) push(t); });
+    child.stderr!.on("data", (c: Buffer) => { const t = decErr.push(c); if (t) push(t); });
+    child.on("error", (e) => { push(`[启动失败：${e.message}]\n`); this.finish(s, "exited", null); });
+    child.on("close", (code) => { for (const d of [decOut, decErr]) { const t = d.flush(); if (t) push(t); } this.finish(s, s.status === "running" ? "exited" : s.status, code); });
+    s.lifetime = setTimeout(() => { if (s.status === "running") { s.status = "timeout"; this.killTree(s); } },
+      this.opts.maxLifetimeMs ?? MAX_EXEC_LIFETIME_MS);
+    s.lifetime.unref?.();
+    this.sessions.set(s.id, s);
+    return this.info(s);
+  }
+
+  private finish(s: Session, status: Session["status"], code: number | null) {
+    if (s.status !== "running" && s.exitCode !== null) return;
+    s.status = status; s.exitCode = code;
+    if (s.lifetime) clearTimeout(s.lifetime);
+    s.waiters.splice(0).forEach((w) => w());
+  }
+  private killTree(s: Session) {
+    try {
+      if (process.platform === "win32") spawn("taskkill", ["/pid", String(s.child.pid), "/t", "/f"]);
+      else if (s.child.pid) process.kill(-s.child.pid, "SIGKILL");
+    } catch { try { s.child.kill("SIGKILL"); } catch { /* 已死 */ } }
+  }
+  private info(s: Session): ExecSessionInfo {
+    const { id, command, cwd, status, exitCode, startedAt } = s;
+    return { id, command, cwd, status, exitCode, startedAt };
+  }
+  private get(id: string): Session {
+    const s = this.sessions.get(id);
+    if (!s) throw new Error(`没有 exec 会话 ${id}（可能已清理）；现存：${[...this.sessions.keys()].join(", ") || "无"}`);
+    return s;
+  }
+
+  /** 取增量输出（最多 16KB，余下下次取）；waitMs>0 时等到有输出/退出/超时 */
+  async poll(id: string, waitMs = 0): Promise<{ info: ExecSessionInfo; output: string; dropped: number }> {
+    const s = this.get(id);
+    if (waitMs > 0 && !s.unread && s.status === "running")
+      await Promise.race([
+        new Promise<void>((r) => s.waiters.push(r)),
+        new Promise<void>((r) => setTimeout(r, Math.min(waitMs, 60_000))),
+      ]);
+    const output = s.unread.slice(0, POLL_CHUNK);
+    s.unread = s.unread.slice(output.length);
+    const dropped = s.dropped; s.dropped = 0;
+    return { info: this.info(s), output, dropped };
+  }
+
+  input(id: string, text: string): ExecSessionInfo {
+    const s = this.get(id);
+    if (s.status !== "running") throw new Error(`会话 ${id} 已结束（${s.status}），不能再输入`);
+    s.child.stdin!.write(text);
+    return this.info(s);
+  }
+
+  stop(id: string): ExecSessionInfo {
+    const s = this.get(id);
+    if (s.status === "running") { s.status = "killed"; this.killTree(s); }
+    return this.info(s);
+  }
+
+  list(): ExecSessionInfo[] { return [...this.sessions.values()].map((s) => this.info(s)); }
+
+  /** 清理：owner 给了只清该会话归属的；不给清全部。已结束的记录也一并移除。 */
+  closeAll(owner?: string): number {
+    let n = 0;
+    for (const s of [...this.sessions.values()]) {
+      if (owner !== undefined && s.owner !== owner) continue;
+      if (s.status === "running") { s.status = "killed"; this.killTree(s); }
+      if (s.lifetime) clearTimeout(s.lifetime);
+      this.sessions.delete(s.id); n++;
+    }
+    return n;
+  }
+}
+
+/** 进程级默认管理器（工具用它；内核清理时调下面两个函数） */
+export const execSessions = new ExecSessionManager();
+export const closeExecSessions = (sessionId?: string) => execSessions.closeAll(sessionId);
+export const closeAllExecSessions = () => execSessions.closeAll();
+process.once("exit", () => { try { execSessions.closeAll(); } catch { /* 退出中 */ } });
+
+const statusLine = (i: ExecSessionInfo) =>
+  i.status === "running" ? "运行中" : i.status === "exited" ? `已退出（退出码 ${i.exitCode}）`
+    : i.status === "timeout" ? "超时已被终止" : "已被终止";
+
+export const execStart: Tool<{ command: string; cwd?: string }> = {
+  name: "exec_start",
+  description: "在后台启动一个长驻命令（开发服务器、watch、长测试），立刻返回会话 id，不等它结束。用 exec_poll 取输出、exec_input 喂输入、exec_stop 停止。管道实现、无 tty：全屏交互程序（vim/top）不支持。一次性命令请用 run_command。",
+  parameters: { type: "object", properties: { command: { type: "string" }, cwd: { type: "string", description: "相对工作目录的子目录，默认根" } }, required: ["command"] },
+  risk: "exec",
+  title: (a) => `后台启动 ${a.command.replace(/\s*\n\s*/g, " ")}`,
+  describeForApproval: (a) => `后台运行命令：${a.command}`,
+  async run(a, ctx: ToolContext): Promise<ToolResult> {
+    if (typeof a.command !== "string" || !a.command.trim()) throw new Error("缺少 command 参数");
+    const cwd = resolveInside(ctx.cwd, a.cwd ?? ".");
+    const info = execSessions.start(a.command, cwd, ctx.sessionId, ctx.onOutput);
+    return { content: `已启动会话 ${info.id}（${statusLine(info)}）。用 exec_poll {"id":"${info.id}"} 看输出。`, summary: `后台启动 ${shortCommand(a.command)} · ${info.id}` };
+  },
+};
+
+export const execPoll: Tool<{ id: string; wait_ms?: number }> = {
+  name: "exec_poll",
+  description: "取 exec 会话的增量输出和状态（只回上次取之后的新输出）。wait_ms 可等一会儿等输出/退出（默认 0，最大 60000）。",
+  parameters: { type: "object", properties: { id: { type: "string" }, wait_ms: { type: "integer" } }, required: ["id"] },
+  risk: "read",
+  title: (a) => `查看会话 ${a.id} 输出`,
+  async run(a): Promise<ToolResult> {
+    const { info, output, dropped } = await execSessions.poll(a.id, a.wait_ms ?? 0);
+    const note = dropped ? `\n…（未读输出过多，已丢弃最旧 ${dropped} 字）…` : "";
+    return {
+      content: `[${info.id} ${statusLine(info)}]${note}\n${output || "（暂无新输出）"}`,
+      isError: info.status === "exited" && info.exitCode !== 0,
+      summary: `${shortCommand(info.command)} · ${info.id} ${statusLine(info)}`,
+      ...(info.exitCode !== null ? { exitCode: info.exitCode } : {}),
+    };
+  },
+};
+
+export const execInput: Tool<{ id: string; text: string }> = {
+  name: "exec_input",
+  description: "向 exec 会话的 stdin 写入文本（回答交互提问等）。需要回车时自己在 text 末尾加 \\n。",
+  parameters: { type: "object", properties: { id: { type: "string" }, text: { type: "string" } }, required: ["id", "text"] },
+  risk: "write",
+  title: (a) => `向会话 ${a.id} 输入`,
+  async run(a): Promise<ToolResult> {
+    const info = execSessions.input(a.id, a.text ?? "");
+    return { content: `已写入 ${info.id}（${statusLine(info)}）`, summary: `输入到 ${info.id} · ${shortCommand(info.command)}` };
+  },
+};
+
+export const execStop: Tool<{ id: string }> = {
+  name: "exec_stop",
+  description: "停止 exec 会话（杀掉整个进程树）。",
+  parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+  risk: "write",
+  title: (a) => `停止会话 ${a.id}`,
+  async run(a): Promise<ToolResult> {
+    const info = execSessions.stop(a.id);
+    return { content: `会话 ${info.id} ${statusLine(info)}`, summary: `停止 ${info.id} · ${shortCommand(info.command)}` };
+  },
+};

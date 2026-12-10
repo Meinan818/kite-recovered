@@ -112,7 +112,7 @@ export const webFetch: Tool<{ url: string; max_chars?: number }> = {
     const text = /<html|<body|<div/i.test(raw) ? htmlToText(raw) : raw;
     const max = Math.min(Math.max(1, Math.floor(a.max_chars ?? WEB_FETCH_DEFAULT_CHARS) || WEB_FETCH_DEFAULT_CHARS), WEB_FETCH_MAX_CHARS);
     const cut = text.length > max;
-    return { content: cut ? text.slice(0, max) + "\n…（已截断，全文共 ${text.length} 字；需要后半部分请加大 max_chars）" : text, summary: `读取了网页（${Math.min(text.length, max)} 字）` };
+    return { content: cut ? text.slice(0, max) + "\n…（已截断，全文共 ${text.length} 字；需要后半部分请加大 max_chars）" : text, summary: `读取了网页 ${a.url.length > 90 ? a.url.slice(0, 89) + "…" : a.url} · ${Math.min(text.length, max)} 字` };
   },
 };
 
@@ -125,7 +125,7 @@ export const webSearch: Tool<{ query: string; max_results?: number }> = {
   async run(a, ctx) {
     const html = await get("https://html.duckduckgo.com/html/?q=" + encodeURIComponent(a.query), ctx.signal);
     const rs = parseDuckResults(html).slice(0, a.max_results ?? 8);
-    if (!rs.length) return { content: "没有搜到结果。", summary: "没有结果" };
-    return { content: rs.map((r, i) => `${i + 1}. ${r.title.slice(0, 200)}\n${r.url}\n${r.snippet.slice(0, 500)}`).join("\n\n"), summary: `搜到 ${rs.length} 条结果` };
+    if (!rs.length) return { content: "没有搜到结果。", summary: `联网搜索 “${a.query}” · 没有结果` };
+    return { content: rs.map((r, i) => `${i + 1}. ${r.title.slice(0, 200)}\n${r.url}\n${r.snippet.slice(0, 500)}`).join("\n\n"), summary: `联网搜索 “${a.query}” · ${rs.length} 条结果` };
   },
 };

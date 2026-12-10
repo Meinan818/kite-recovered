@@ -26,6 +26,8 @@ type MutResult = { ok: true; reloaded: boolean; warning?: string } | { ok: false
 interface KiteBridge {
   info(): Promise<{ cwd: string }>;
   pickFolder(): Promise<string | null>;
+  /** 已发现的技能（主进程扫 .kite/skills）；旧版主进程没有这个方法 */
+  skills?(cwd?: string): Promise<{ ok: true; skills: { name: string; description?: string; path?: string }[] } | { ok: false; error: string }>;
   window?: { minimize(): void; toggleMaximize(): void; close(): void };
   setup: {
     status(): Promise<SetupStatus>;

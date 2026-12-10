@@ -26,9 +26,10 @@ const petSeasonFor = (mode: AmbientMode): Season =>
 export const STAGE_PAD = 60, STAGE_H = 240;
 const MASK = "linear-gradient(to bottom, rgba(0,0,0,.4) 0%, rgba(0,0,0,.72) 30%, #000 52%)";
 
-interface Props { width: number; /** 对话已开始：舞台上半截淡出，雪和星星不压在对话文字上 */ fade?: boolean; agent: PetAgent; errors: number; done: number; settings: PetSettings & { ambient?: import("./ambient.ts").AmbientSetting }; light: boolean; rec?: number; onNight?: (n: number) => void }
+interface Props { width: number; /** 长会话忙时低功耗：桌宠/粒子降到 12fps，不和主渲染抢帧 */ lowPower?: boolean; /** 对话已开始：舞台上半截淡出，雪和星星不压在对话文字上 */ fade?: boolean; agent: PetAgent; errors: number; done: number; settings: PetSettings & { ambient?: import("./ambient.ts").AmbientSetting }; light: boolean; rec?: number; onNight?: (n: number) => void }
 
-export const PetStage = memo(function PetStage({ width, fade, agent, errors, done, settings, light, rec, onNight }: Props) {
+export const PetStage = memo(function PetStage({ width, lowPower, fade, agent, errors, done, settings, light, rec, onNight }: Props) {
+  const lowPowerRef = useRef(lowPower); lowPowerRef.current = lowPower;
   const cv = useRef<HTMLCanvasElement>(null);
   const ambientCv = useRef<HTMLCanvasElement>(null);
   const widthRef = useRef(width); widthRef.current = width;
@@ -178,7 +179,7 @@ export const PetStage = memo(function PetStage({ width, fade, agent, errors, don
       raf = requestAnimationFrame(loop);
       if (S.paused) return;
       const t = now();
-      const fps = w.set.motion === "off" || w.asleep() ? 12 : w.calm() ? 30 : 60;
+      const fps = lowPowerRef.current || w.set.motion === "off" || w.asleep() ? 12 : w.calm() ? 30 : 60;
       if (t - S.lastDraw < 1 / fps - 0.002) return;
       S.lastDraw = t; tick(t);
     };

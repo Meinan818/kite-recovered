@@ -12,6 +12,8 @@ import { expandMentions, suggestFiles, completeMention } from "./mentions.ts";
 import { drawScreen, toAnsiLines, makeChalk, phaseOf, type RecentSession, type ScreenModel } from "./screen/index.ts";
 import { gatherProject, type ProjectInfo } from "./project.ts";
 import { FrameWriter, type FrameOut } from "./screen/writer.ts";
+import { decideSend, formatGoal, formatSkills, withSkillsAppendix, SANDBOX_LABEL, type SkillInfo } from "./extras.ts";
+import { discoverSkillsSafe, formatMcpStatus, runWorktree, type McpStatus } from "./mcp.ts";
 
 const EFFORTS: Effort[] = ["off", "low", "high", "max"];
 
@@ -49,6 +51,14 @@ export interface AppProps {
   colorLevel?: 0 | 1 | 2 | 3;
   /** 给了就绕过 Ink 的文字排版，按行增量直写这个输出（真终端用，快很多）；不给就交给 Ink 画（测试用） */
   direct?: FrameOut;
+  /** 启动时发现的技能（/skills 显示；新会话第一条消息前拼技能清单增量，不进系统提示词） */
+  skills?: SkillInfo[];
+  /** false = 恢复旧会话，不再注入技能清单（历史里已有）；默认注入 */
+  injectSkills?: boolean;
+  /** MCP 连接状态（/mcp 显示）；连共享服务时为 undefined（状态在服务进程里，用 kite mcp 查） */
+  mcpStatus?: McpStatus[];
+  /** 启动警告（MCP 没连上之类），开场以提示行显示 */
+  startupNotices?: string[];
 }
 
 type Action =
@@ -97,6 +107,11 @@ export function App(props: AppProps) {
   const sessionRef = useRef<string | undefined>(undefined);
   /** 检查点清单（新到旧）：checkpoints.updated 事件更新，/checkpoints 与 /rewind 序号靠它 */
   const checkpointsRef = useRef<CheckpointInfo[]>([]);
+  /** 技能清单只注入第一条消息一次（appendix 增量，不破冻结前缀） */
+  const skillsInjectedRef = useRef(false);
+  const skillsRef = useRef<SkillInfo[] | undefined>(props.skills);
+  /** 本会话建的 worktree 路径（/worktree merge|discard 不带参数时用它） */
+  const worktreeRef = useRef<string | undefined>(undefined);
   const chalk = useMemo(() => makeChalk(props.colorLevel), [props.colorLevel]);
   // 连按方向键时界面还没来得及刷新，所以档位用 ref 同步记着，避免按两下只动一格
   const effortRef = useRef<Effort>(props.effort);
@@ -137,6 +152,7 @@ export function App(props: AppProps) {
       if (props.resume && !restored?.existed) { dispatch({ type: "restore", messages: props.resume.messages }); setSentAt(Date.now() - 10_000); }
       if (restored?.existed) setSentAt(Date.now() - 10_000);
       sessionRef.current = r?.sessionId;
+      for (const n of props.startupNotices ?? []) say(n, "error");
       if (r) void kernel.handle({ type: "checkpoint.list", sessionId: r.sessionId }); // 恢复的会话把旧检查点列出来
       if (r && props.permission) await kernel.handle({ type: "session.setPermission", sessionId: r.sessionId, mode: props.permission });
       if (r && props.initialPrompt) send(r.sessionId, props.initialPrompt);
@@ -157,11 +173,21 @@ export function App(props: AppProps) {
     dispatch({ type: "user", text });
     // @文件：屏幕上显示原话，发给模型的是“原话 + 文件内容”
     const ex = expandMentions(text, props.cwd);
+    // 新会话第一条：前面拼技能清单增量（不进系统提示词，冻结前缀字节不变）
+    let outgoing = ex.text;
+    if (!skillsInjectedRef.current && props.injectSkills !== false && skillsRef.current?.length) {
+      outgoing = withSkillsAppendix(ex.text, skillsRef.current);
+      skillsInjectedRef.current = true;
+    }
     if (ex.attached.length) dispatch({ type: "notice", text: `已附上 ${ex.attached.join("、")}`, level: "info" });
     if (ex.missing.length) dispatch({ type: "notice", text: `找不到或不能读：${ex.missing.join("、")}`, level: "error" });
-    void kernel.handle({ type: "message.send", sessionId: sid, text: ex.text, ...(ex.images.length ? { attachments: ex.images } : {}) });
+    void kernel.handle({ type: "message.send", sessionId: sid, text: outgoing, ...(ex.images.length ? { attachments: ex.images } : {}) });
   };
   const cmd = (c: Command) => void kernel.handle(c);
+  /** 忙时改向：不打断当前回合，下一轮模型调用前采纳 */
+  const steer = (sid: string, text: string) => { say(`↪ 改向：${text}`); cmd({ type: "session.steer", sessionId: sid, text }); };
+  /** 忙时排队：当前回合（及 Goal 续跑）结束后作为新回合发送 */
+  const queue = (sid: string, text: string) => { say(`排队（回合结束后发送）：${text}`); cmd({ type: "session.queue", sessionId: sid, text }); };
   const models = props.models ?? [props.model];
   const say = (text: string, level: "info" | "error" = "info") => dispatch({ type: "notice", text, level });
 
@@ -170,7 +196,7 @@ export function App(props: AppProps) {
     const r = parseSlash(text, models);
     switch (r.type) {
       case "not-slash": return false;
-      case "help": say(COMMANDS.map((c) => `${c.name.padEnd(12)}${c.desc}`).join("\n") + "\nctrl+b 侧栏 · ctrl+t 计划 · ctrl+o 详情 · PgUp/PgDn 翻看历史"); break;
+      case "help": say(COMMANDS.map((c) => `${c.name.padEnd(12)}${c.desc}`).join("\n") + "\n忙时回车=改向 · Alt+回车或 /queue=排队 · esc 打断 · ctrl+b 侧栏 · ctrl+t 计划 · ctrl+o 详情 · PgUp/PgDn 翻看历史"); break;
       case "list-models": say(models.map((m) => `${m.provider === state.model?.provider && m.model === state.model.model ? "● " : "  "}${m.provider}/${m.model}`).join("\n")); break;
       case "set-model": cmd({ type: "session.setModel", sessionId: sid, model: r.model }); say(`已切换到 ${r.model.provider}/${r.model.model}`); break;
       case "set-effort": effortRef.current = r.effort; cmd({ type: "session.setEffort", sessionId: sid, effort: r.effort }); break;
@@ -206,6 +232,43 @@ export function App(props: AppProps) {
         break;
       }
       case "commit": cmd({ type: "changes.commit", sessionId: sid, ...(r.message ? { message: r.message } : {}) }); break;
+      case "goal":
+        if (r.action === "status") say(formatGoal(state.goal) + (state.queued.length ? `\n排队中 ${state.queued.length} 条：${state.queued.join("；")}` : ""));
+        else if (r.action === "set") { cmd({ type: "goal.set", sessionId: sid, text: r.text! }); say(`已设目标，内核会自动一轮轮推进到完成（/goal pause 暂停）：${r.text}`); }
+        else if (r.action === "pause") { cmd({ type: "goal.pause", sessionId: sid }); say("目标已暂停（当前回合不打断，结束后不再自动续跑）"); }
+        else if (r.action === "resume") { cmd({ type: "goal.resume", sessionId: sid }); say("目标已恢复，继续自动推进"); }
+        else { cmd({ type: "goal.clear", sessionId: sid }); say("目标已清除"); }
+        break;
+      case "steer": steer(sid, r.text); break;
+      case "queue": queue(sid, r.text); break;
+      case "set-sandbox":
+        cmd({ type: "sandbox.set", sessionId: sid, mode: r.mode });
+        say(`沙箱：${SANDBOX_LABEL[r.mode]}（${r.mode}）${r.mode === "read-only" ? "，写/执行会被后端拦下" : r.mode === "full-access" ? "，不再拦越界操作（灾难命令仍拒）" : "，工作区内可写、越界命令要审批"}`);
+        break;
+      case "sandbox-status": say(`当前沙箱：${SANDBOX_LABEL[state.sandbox]}（${state.sandbox}）。切换：/sandbox read-only|workspace-write|full-access`); break;
+      case "skills":
+        void (async () => {
+          skillsRef.current ??= await discoverSkillsSafe(props.cwd);
+          say(formatSkills(skillsRef.current));
+        })();
+        break;
+      case "mcp":
+        say(props.mcpStatus ? formatMcpStatus(props.mcpStatus, props.mcpStatus.length > 0)
+          : "连的是共享后台服务，MCP 状态在服务进程里：在终端跑 kite mcp 查看（配置改动要重启服务才生效）。");
+        break;
+      case "worktree": {
+        const arg = r.arg ?? (r.action !== "new" ? worktreeRef.current : undefined);
+        if (r.action === "discard" && !r.confirmed) {
+          say(`确认丢弃 worktree${arg ? `「${arg}」` : ""}？里面的未合并改动和分支都会被删掉，不能恢复。\n确定就输入：/worktree discard${r.arg ? ` ${r.arg}` : ""} confirm`);
+          break;
+        }
+        void runWorktree(r.action, props.cwd, arg).then((res) => {
+          if (res.ok && r.action === "new" && res.path) worktreeRef.current = res.path;
+          if (res.ok && r.action !== "new") worktreeRef.current = undefined;
+          say(res.text + (res.ok && r.action === "new" ? "\n在里面干活后 /worktree merge 合并回来，或 /worktree discard 丢弃。" : ""), res.ok ? "info" : "error");
+        });
+        break;
+      }
       case "prompt": send(sid, r.text); break;
       case "exit": exit(); break;
       case "error": say(r.text, "error"); break;
@@ -272,8 +335,11 @@ export function App(props: AppProps) {
       if (!text) return;
       setInput("");
       if (runSlash(sid, text)) return;
-      if (state.busy) { cmd({ type: "turn.interrupt", sessionId: sid }); return void setTimeout(() => send(sid, text), 150); }
-      send(sid, text);
+      // 忙时回车=改向（steer，不打断）；Alt+回车=排队（queue，回合结束后发）
+      const decision = decideSend({ busy: state.busy, queue: !!key.meta });
+      if (decision === "steer") steer(sid, text);
+      else if (decision === "queue") queue(sid, text);
+      else send(sid, text);
       return;
     }
     if (key.backspace || key.delete) { setInput((v) => [...v].slice(0, -1).join("")); return; }

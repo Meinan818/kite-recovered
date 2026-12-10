@@ -10,6 +10,7 @@ import type http from "node:http";
 import { Kernel, SessionStore } from "@kite/core";
 import { createServer, discover, writeLock, removeLock, lockPath, type DaemonInfo } from "@kite/server";
 import { resolveConfig, loadConfigFile } from "@kite/cli/src/config.ts";
+import { wireMcp, type McpStatus } from "@kite/cli/src/mcp.ts";
 
 export interface ServiceHandle {
   info: DaemonInfo;
@@ -20,6 +21,10 @@ export interface ServiceHandle {
   configError?: string;
   /** 默认模型（来自配置），界面新建会话用 */
   model?: { provider: string; model: string };
+  /** MCP 连接状态（本进程起的服务才有；连别人起的服务时状态在对方进程，kite mcp 查） */
+  mcpStatus?: McpStatus[];
+  /** MCP 没连上/配置写坏的人话警告（服务照样起） */
+  mcpWarnings?: string[];
   stop(): Promise<void>;
 }
 
@@ -64,14 +69,19 @@ export async function startLocalService(o: LocalOptions): Promise<ServiceHandle>
   let model: { provider: string; model: string } | undefined;
   let compactModel: { provider: string; model: string } | undefined;
   let configError: string | undefined;
+  let mcpServers: Parameters<typeof wireMcp>[0] = {};
+  let mcpConfigErrors: string[] = [];
   try {
     const r = resolveConfig(loadConfigFile(o.configFile), o.env);
     providers = r.providers; models = r.models; model = r.model; compactModel = r.compactModel;
+    mcpServers = r.mcpServers; mcpConfigErrors = r.mcpConfigErrors;
   } catch (e) { configError = e instanceof Error ? e.message : String(e); }
 
+  // 本进程是共享服务的宿主时在这里连 MCP（终端连上来共用）；失败只警告不挡启动
+  const mcp = await wireMcp(mcpServers, { configErrors: mcpConfigErrors });
   const token = randomBytes(16).toString("hex");
   const kernel = new Kernel({
-    providers,
+    providers, ...(mcp.registry ? { registry: mcp.registry } : {}),
     ...(compactModel ? { compactModel } : {}),
     cacheLedgerDir: path.join(o.home, "cache-ledger"),
   });
@@ -98,8 +108,10 @@ export async function startLocalService(o: LocalOptions): Promise<ServiceHandle>
   let stopped = false;
   return {
     info, baseUrl: baseUrlOf(info), owned: true, ...(configError ? { configError } : {}), ...(model ? { model } : {}),
+    ...(mcp.status.length ? { mcpStatus: mcp.status } : {}), ...(mcp.warnings.length ? { mcpWarnings: mcp.warnings } : {}),
     stop: async () => {
       if (stopped) return; stopped = true;
+      mcp.close();
       removeLock(pid, lock);
       server.closeAllConnections();
       await new Promise<void>((r) => server.close(() => r()));

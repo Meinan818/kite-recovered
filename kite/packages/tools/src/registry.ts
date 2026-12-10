@@ -10,6 +10,8 @@ export class ToolRegistry {
     return this;
   }
   get(name: string): Tool | undefined { return this.tools.get(name); }
+  /** 注销（MCP 连接失败回滚/断开时用） */
+  remove(name: string): boolean { return this.tools.delete(name); }
   list(): Tool[] { return [...this.tools.values()]; }
 
   /** 发给模型的清单（形状和 @kite/providers 的 ToolSpec 一致） */

@@ -28,8 +28,18 @@ export interface ProviderEntry {
   preset?: string; kind?: string; baseUrl?: string; apiKey?: string; apiKeyEnv?: string; models?: string[];
   [k: string]: unknown;
 }
+/** MCP 服务条目：stdio 型 command(+args/env)，远程型 url。桌面端不做配置 UI，配置文件里手写、原样透传 */
+export interface McpServerEntry {
+  command?: string; args?: string[]; env?: Record<string, string>; url?: string;
+  [k: string]: unknown;
+}
 export interface ConfigFile {
   default?: string;
+  /**
+   * MCP 服务表（与终端版同一份 config.json）：启动内核服务时连接并注册工具，
+   * 连不上只警告不挡启动（kite mcp 查状态）。本文件所有保存路径都 {...cfg} 保留它，不会被设置页改没。
+   */
+  mcpServers?: Record<string, McpServerEntry>;
   /** 压缩专用模型 "服务/模型"（与主模型解耦，改默认模型不动它；不配 = 同主模型） */
   compactModel?: string;
   providers?: Record<string, ProviderEntry>; [k: string]: unknown;

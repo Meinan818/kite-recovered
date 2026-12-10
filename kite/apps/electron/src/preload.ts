@@ -19,6 +19,8 @@ export interface KiteInfo {
   cwd: string;
   model?: { provider: string; model: string };
   configError?: string;
+  /** MCP 没连上的人话警告（本进程起的服务才有） */
+  mcpWarnings?: string[];
 }
 
 const api = {
@@ -48,6 +50,9 @@ const api = {
   },
   /** 选工作目录（系统对话框），取消返回 null */
   pickFolder: (): Promise<string | null> => ipcRenderer.invoke(IPC.pickFolder),
+  /** 已发现的技能（主进程扫 <cwd>/.kite/skills 与 ~/.kite/skills）；cwd 不给用当前工作目录 */
+  skills: (cwd?: string): Promise<{ ok: true; skills: { name: string; description?: string; path?: string }[] } | { ok: false; error: string }> =>
+    ipcRenderer.invoke(IPC.skills, cwd),
   window: {
     minimize: () => ipcRenderer.send(IPC.window, "minimize" satisfies WindowAction),
     toggleMaximize: () => ipcRenderer.send(IPC.window, "toggle-maximize" satisfies WindowAction),

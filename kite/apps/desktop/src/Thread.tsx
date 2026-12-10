@@ -12,9 +12,10 @@
  *
  * 所有样子都由“当前时刻 t”和事件发生时刻算出，只动 transform/opacity/filter。
  */
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { visibleWindow, diffTotals, MAX_VISIBLE_STEPS } from "./perf.ts";
 import type { StepKind, FileChange } from "@kite/protocol";
-import { stepFiles, type Step, type Turn, type Stamped, type Plan } from "./store.ts";
+import { stepFiles, decodeDisplayText, type Step, type Turn, type Stamped, type Plan } from "./store.ts";
 import { eo, prog, spr, lerp, clamp } from "./anim.ts";
 import { Icon, Rich, DiffBlocks, basename, dirname } from "./ui.tsx";
 import { Markdown } from "./Markdown.tsx";
@@ -120,7 +121,7 @@ function groupSummary(family: Family, steps: Step[]): string {
     for (const s of steps) stepStats(s).files.forEach((f) => files.add(f));
     return `编辑了 ${Math.max(files.size, 1)} 个文件` + fail;
   }
-  return `运行了 ${steps.length} 条命令` + fail;
+  return `运行了命令 · ${steps.length} 条` + fail;
 }
 
 function aggregateStats(steps: Step[]): { added: number; removed: number } | undefined {
@@ -367,7 +368,7 @@ function RollTimer({ x }: { x: number; live?: boolean }) {
 
 /* ---------------- 总结：`代码` 变行内代码；“ · ”后面的部分弱化 ---------------- */
 function Summary({ s }: { s: Step }) {
-  const text = s.summary || s.title;
+  const text = decodeDisplayText(s.summary || s.title);
   const [main, tail] = text.includes(" · ") ? [text.slice(0, text.lastIndexOf(" · ")), text.slice(text.lastIndexOf(" · ") + 3)] : [text, ""];
   return (
     <>
@@ -556,8 +557,11 @@ function BrowsePreview({ s, t, browser }: { s: Step; t: number; browser?: { url:
   );
 }
 
-function EditPreview({ s, t, changes, changesAt }: { s: Step; t: number; changes: FileChange[]; changesAt: number }) {
-  if (!changes.length || changesAt < s.startedAt) return null;
+function EditPreview({ s, t }: { s: Step; t: number }) {
+  // 只显示本步改的文件；累计改动表在回合收尾 ResultBar 显示一次，不每步重复刷
+  const changes = s.ownChange ? [s.ownChange] : [];
+  if (!changes.length) return null;
+  const changesAt = s.finishedAt ?? s.startedAt;
   return (
     <div className="eprev">
       {changes.map((f, i) => {
@@ -577,29 +581,58 @@ function EditPreview({ s, t, changes, changesAt }: { s: Step; t: number; changes
   );
 }
 
-function RunPreview({ s, t }: { s: Step; t: number }) {
-  const lines = s.term.filter((l) => l.at <= t && l.text.trim());
-  if (!lines.length)
-    return s.done ? null : (
+/** 命令原文：从标题剥掉动词前缀（标题带全文，展开块显示 $ 全文） */
+function stepCommand(s: Step): string {
+  return decodeDisplayText(s.title.replace(/^正在运行\s*/, "").replace(/^后台启动\s*/, ""));
+}
+/** 失败首要原因行：优先含 Error/Exception/failed 的行，否则最后一行有内容的 */
+function errorHeadline(lines: string[]): string | undefined {
+  const meaningful = lines.map((l) => l.trim()).filter(Boolean);
+  return meaningful.find((l) => /error|exception|failed|traceback|失败/i.test(l)) ?? meaningful[meaningful.length - 1];
+}
+
+function RunPreview({ s, t, open }: { s: Step; t: number; open: boolean }) {
+  const lines = s.term.filter((l) => l.at <= t);
+  const textLines = lines.map((l) => decodeDisplayText(l.text.replace(/\n$/, "")));
+  if (!s.done) {
+    const shown = textLines.filter((l) => l.trim()).slice(-2);
+    if (!shown.length)
+      return (
+        <div className="tprev">
+          <div className="tl"><span className="mute">$</span> <span className="tcur" style={{ opacity: t % 1 < 0.55 ? 1 : 0 }} /></div>
+        </div>
+      );
+    const newest = lines[lines.length - 1]!;
+    const k = spR(t - newest.at, "snap");
+    return (
       <div className="tprev">
-        <div className="tl"><span className="mute">$</span> <span className="tcur" style={{ opacity: t % 1 < 0.55 ? 1 : 0 }} /></div>
+        <div style={{ transform: `translateY(${(1 - k) * 10}px)` }}>
+          {shown.map((tx, i) => (
+            <div key={i} className={"tl" + (/passed|✓/.test(tx) ? " ok" : /failed|✗|error/i.test(tx) ? " err" : "")} style={{ opacity: i === shown.length - 1 ? 1 : 0.5 }}>
+              {tx}
+              {i === shown.length - 1 && <span className="tcur" style={{ opacity: t % 1 < 0.55 ? 1 : 0 }} />}
+            </div>
+          ))}
+        </div>
       </div>
     );
-  const last = lines.slice(-2);
-  const newest = last[last.length - 1]!;
-  const k = spR(t - newest.at, "snap");
+  }
+  // 已完成默认折叠：成功不刷输出，失败只突出首要原因一行；点步骤行展开 Shell 块看全文
+  if (!open) {
+    if (s.ok) return null;
+    const head = errorHeadline(textLines);
+    return head ? <div className="runerr">{head}</div> : null;
+  }
+  const output = textLines.join("\n").replace(/\n+$/, "");
   return (
-    <div className="tprev">
-      <div style={{ transform: `translateY(${(1 - k) * 10}px)` }}>
-        {last.map((l, i) => {
-          const tx = l.text.replace(/\n$/, "");
-          return (
-            <div key={i + l.at} className={"tl" + (/passed|✓/.test(tx) ? " ok" : /failed|✗/.test(tx) ? " err" : "")} style={{ opacity: i === last.length - 1 ? eo(prog(t, l.at, 0.2)) : 0.5 }}>
-              {tx}
-              {!s.done && i === last.length - 1 && <span className="tcur" style={{ opacity: t % 1 < 0.55 ? 1 : 0 }} />}
-            </div>
-          );
-        })}
+    <div className="shellblock">
+      <div className="sb-hd">Shell</div>
+      <div className="sb-body">
+        <div className="sb-cmd">$ {stepCommand(s)}</div>
+        {output ? <pre className="sb-out">{output}</pre> : <div className="sb-none">无输出</div>}
+      </div>
+      <div className={"sb-ft" + (s.ok ? " ok" : " err")}>
+        {s.ok ? "✓ 成功" : "✗ 失败"}{s.exitCode !== undefined ? ` · 退出码 ${s.exitCode}` : ""}
       </div>
     </div>
   );
@@ -692,7 +725,7 @@ function StepRow({ s, ctx, last, nextAt, child = false }: { s: Step; ctx: StepCt
   const lit = nextAt !== undefined ? eo(prog(t, nextAt - 0.05, 0.4)) : 0;
   const isThink = s.kind === "think";
   const waiting = running && ctx.waiting && s.kind === "run";
-  const clickable = isThink && s.done && s.thoughtParts.length > 0;
+  const clickable = s.done && ((isThink && s.thoughtParts.length > 0) || s.kind === "run");
   const foldId = "s:" + s.id;
   const open = !!ctx.ui.folds.get(foldId)?.open;
   const thinkOpen = isThink
@@ -733,8 +766,8 @@ function StepRow({ s, ctx, last, nextAt, child = false }: { s: Step; ctx: StepCt
         )}
         {!child && (s.kind === "search" || s.kind === "read") && stepFiles(s).length > 1 && <FileChips s={s} t={t} />}
         {s.kind === "browse" && <BrowsePreview s={s} t={t} browser={ctx.browser} />}
-        {s.kind === "edit" && !child && <EditPreview s={s} t={t} changes={ctx.changes} changesAt={ctx.changesAt} />}
-        {s.kind === "run" && <RunPreview s={s} t={t} />}
+        {s.kind === "edit" && <EditPreview s={s} t={t} />}
+        {s.kind === "run" && <RunPreview s={s} t={t} open={open} />}
       </div>
     </div>
   );
@@ -830,8 +863,7 @@ function Trail({ items, t, at }: { items: GroupItem[]; t: number; at: number }) 
 function ResultBar({ files, t, at, onRevert, onView, onCommit }: { files: FileChange[]; t: number; at: number; onRevert: () => void; onView: () => void; onCommit: () => void }) {
   const k = spR(t - at, "ui");
   const o = eo(prog(t, at, 0.35));
-  const add = files.reduce((a, f) => a + f.added, 0);
-  const del = files.reduce((a, f) => a + f.removed, 0);
+  const { added: add, removed: del } = diffTotals(files); // 累计统计走缓存，不每帧全量重算
   return (
     <div className="rbar" style={{ opacity: o, transform: `translateY(${(1 - k) * 12}px)` }}>
       <div className="rhd">
@@ -859,7 +891,7 @@ function ResultBar({ files, t, at, onRevert, onView, onCommit }: { files: FileCh
 }
 
 /* ---------------- 回合 ---------------- */
-export function TurnView({
+function TurnViewInner({
   turn,
   t,
   latest,
@@ -888,8 +920,12 @@ export function TurnView({
   const uIn = latest ? prog(t, ua + 0.05, 0.4) : 1;
   const uS = latest ? spR(t - ua - 0.05, "ui") : 1;
   const done = turn.finished;
-  const steps = turn.steps.filter((x) => !x.plan || x.id === turn.plan?.stepId);
-  const items = groupSteps(steps);
+  const steps = turn.steps.filter((x) => !x.hidden && (!x.plan || x.id === turn.plan?.stepId));
+  const allItems = groupSteps(steps);
+  // 长会话窗口化：只渲染最近 MAX_VISIBLE_STEPS 项，更早折叠一行（点开才全渲染）
+  const showAll = !!ui.folds.get(turn.id + ":all")?.open;
+  const win = visibleWindow(allItems.length, MAX_VISIBLE_STEPS, showAll);
+  const items = allItems.slice(win.start);
   // 只在回合真正结束后收拢；干活中不要因为“当前步骤都完成了”就闪一下
   const foldAt = turn.finished && items.length > 0 ? (turn.answerAt ?? turn.finishedAt) : undefined;
   const userFold = ui.folds.get(turn.id);
@@ -924,6 +960,11 @@ export function TurnView({
       {items.length > 0 && (
         <Collapse open={open} className="actsw">
           <div className="acts">
+            {win.hidden > 0 && (
+              <button className="fold" onClick={() => ui.fold(turn.id + ":all", true)}>
+                更早 {win.hidden} 步已折叠 · 点击展开
+              </button>
+            )}
             {items.map((item, i) => {
               const next = items[i + 1];
               const finished = groupFinishedAt(item);
@@ -954,3 +995,5 @@ export function TurnView({
     </div>
   );
 }
+/** memo：旧回合 t 冻结后 props 不变就跳过重渲染，长会话不再全树每帧重画 */
+export const TurnView = memo(TurnViewInner);

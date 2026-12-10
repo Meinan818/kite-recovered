@@ -1,7 +1,15 @@
 export type { Tool, ToolContext, ToolResult, Risk, ReadCacheEntry } from "./types.ts";
 export { clipMiddle } from "./truncate.ts";
+export { decodeOutputBytes, OutputDecoder, shortCommand } from "./decode.ts";
 export { ToolRegistry } from "./registry.ts";
-export { createDefaultRegistry, readFile, writeFile, editFile, listDir, search, findFiles, runCommand, shellFor } from "./builtin/index.ts";
-export { McpClient, registerMcpServer, registerMcpServers, type McpServerConfig } from "./mcp.ts";
+export {
+  createDefaultRegistry, readFile, writeFile, editFile, listDir, search, findFiles, runCommand, shellFor,
+  execStart, execPoll, execInput, execStop, execSessions, ExecSessionManager,
+  closeExecSessions, closeAllExecSessions, type ExecSessionInfo,
+} from "./builtin/index.ts";
+export { McpClient, registerMcpServer, registerMcpServers, connectMcpServers, type McpServerConfig, type McpConnectResult } from "./mcp.ts";
+export { checkCommandSandbox, DISASTER_COMMANDS, type SandboxMode, type SandboxVerdict, type DisasterRule } from "./sandbox.ts";
+export { discoverSkills, readSkill, type SkillInfo } from "./skills.ts";
+export { createWorktree, mergeWorktree, discardWorktree } from "./worktree.ts";
 export { diffLines } from "./diff.ts";
 export { resolveInside } from "./paths.ts";

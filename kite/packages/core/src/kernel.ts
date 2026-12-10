@@ -7,8 +7,13 @@ import { randomUUID } from "node:crypto";
 import type { ImagePart, Provider } from "@kite/providers";
 import { readImages } from "./images.ts";
 import { createDefaultRegistry, type ToolRegistry } from "@kite/tools";
-import { migrateModelId, normalizeEffort, normalizeSessionMode, type Command, type KiteEvent, type ModelRef } from "@kite/protocol";
-import { runTurn, type Draft } from "./agent.ts";
+import { migrateModelId, normalizeEffort, normalizeSandboxMode, normalizeSessionMode, type Command, type KiteEvent, type ModelRef, type SandboxMode } from "@kite/protocol";
+import { runTurn, type Draft, type TurnOutcome } from "./agent.ts";
+import {
+  newGoal, publicGoal, goalStartText, judgeGoalTurn,
+  goalSetNote, goalPausedNote, goalClearedNote, goalDoneNote, goalStuckNote,
+} from "./goal.ts";
+import { sandboxNote } from "./sandbox.ts";
 import { newSession, type Session } from "./session.ts";
 import { titleOf, type SessionSnapshot } from "./store.ts";
 import { planTool, PLAN_TOOL, enterPlan, leavePlan, rejectPlan, inheritPlan } from "./plan.ts";
@@ -45,6 +50,10 @@ export interface KernelOptions {
   checkpointLimits?: Partial<CheckpointLimits>;
   /** false 关闭每回合自动检查点（倒带也随之不可用）；默认开 */
   checkpoints?: boolean;
+  /** 单回合轮次安全帽（默认 1000，防死循环兜底；正常长任务不被轮次截断，真卡住靠停滞检测停） */
+  maxRounds?: number;
+  /** Goal 自动续跑总回合安全帽（默认见 goal.ts GOAL_MAX_TURNS）；到顶停下报告，resume 可继续 */
+  goalMaxTurns?: number;
 }
 
 const migrateRef = (m: ModelRef): ModelRef => m.provider.startsWith("deepseek") ? { ...m, model: migrateModelId(m.model) } : m;
@@ -187,6 +196,104 @@ export class Kernel implements KernelLike {
         this.emit(s, { type: "notice", level: "info", text: "已退出 Plan 模式（计划未执行）" });
         return;
       }
+      case "goal.set": {
+        const text = cmd.text?.trim();
+        if (!text) { this.emit(s, { type: "notice", level: "error", text: "目标不能为空" }); return; }
+        if (this.rewinding.has(s)) { this.emit(s, { type: "notice", level: "error", text: "正在倒带，等它完成再设目标" }); return; }
+        const provider = this.opts.providers[s.model.provider];
+        if (!s.running && !provider) { this.emit(s, { type: "notice", level: "error", text: `没有配置模型服务 ${s.model.provider}，目标未设定` }); return; }
+        s.goal = newGoal(text);
+        s.planItems = undefined; // 新目标新清单，旧清单不许冒充完成证据
+        this.emitGoal(s);
+        if (s.running) {
+          // 忙时记下：状态走 appendix 增量告知模型，当前回合结束续跑链自动接上
+          s.appendix.stage("goal", "goal", goalSetNote(s.goal));
+          this.emit(s, { type: "notice", level: "info", text: `目标已设定，当前回合结束后自动续跑：${text}` });
+        } else if (provider) {
+          s.goal.rounds++;
+          this.emitGoal(s);
+          this.startTurn(s, provider, goalStartText(s.goal), [], `目标：${text}`);
+        }
+        return;
+      }
+      case "goal.pause": {
+        if (!s.goal || s.goal.status !== "running") { this.emit(s, { type: "notice", level: "info", text: "没有正在运行的目标" }); return; }
+        s.goal.status = "paused";
+        s.appendix.stage("goal", "goal", goalPausedNote(s.goal));
+        this.emitGoal(s);
+        this.emit(s, { type: "notice", level: "info", text: "目标已暂停：当前回合收尾后不再自动续跑" });
+        return;
+      }
+      case "goal.resume": {
+        if (!s.goal) { this.emit(s, { type: "notice", level: "error", text: "没有目标可恢复，先设定目标" }); return; }
+        if (s.goal.status === "done") { this.emit(s, { type: "notice", level: "info", text: "目标已完成；要做新的请重新设定目标" }); return; }
+        if (s.goal.status === "running") { this.emit(s, { type: "notice", level: "info", text: "目标已在运行" }); return; }
+        const provider = this.opts.providers[s.model.provider];
+        if (!s.running && !provider) { this.emit(s, { type: "notice", level: "error", text: `没有配置模型服务 ${s.model.provider}，目标未恢复` }); return; }
+        s.goal.status = "running";
+        s.goal.reminders = 0;
+        s.goal.noProgressTurns = 0;
+        s.goal.noActReminded = false;
+        this.emitGoal(s);
+        if (!s.running && provider) {
+          s.goal.rounds++;
+          this.emitGoal(s);
+          this.startTurn(s, provider, goalStartText(s.goal, true), [], `目标：${s.goal.text}`);
+        } else this.emit(s, { type: "notice", level: "info", text: "目标已恢复，当前回合结束后自动续跑" });
+        return;
+      }
+      case "goal.clear": {
+        if (!s.goal) { this.emit(s, { type: "notice", level: "info", text: "当前没有目标" }); return; }
+        s.goal = undefined;
+        s.appendix.stage("goal", "goal", goalClearedNote());
+        this.emitGoal(s);
+        this.emit(s, { type: "notice", level: "info", text: "目标已清除，不再自动续跑" });
+        return;
+      }
+      case "session.steer": {
+        const text = cmd.text?.trim();
+        if (!text) return;
+        if (s.running) {
+          // 忙时改向：下一轮模型调用前注入历史（agent.injectSteer），不串回合
+          s.steerPending.push(text);
+          this.emit(s, { type: "notice", level: "info", text: "已收到改向，下一轮生效" });
+        } else {
+          // 空闲时等价普通发送
+          if (this.rewinding.has(s)) { this.emit(s, { type: "notice", level: "error", text: "正在倒带，等它完成再发消息" }); return; }
+          const provider = this.opts.providers[s.model.provider];
+          if (!provider) return void this.emit(s, { type: "notice", level: "error", text: `没有配置模型服务 ${s.model.provider}` });
+          this.startTurn(s, provider, this.withAgentNews(s, text), [], text);
+        }
+        return;
+      }
+      case "session.queue": {
+        const text = cmd.text?.trim();
+        if (!text) return;
+        s.queue.push(text);
+        this.emit(s, { type: "queue.updated", queued: [...s.queue] });
+        if (!s.running) {
+          // 空闲时等价普通发送：立即泵出队首开跑，后续排队按序跟上
+          if (this.rewinding.has(s)) { this.emit(s, { type: "notice", level: "error", text: "正在倒带，消息已排队，倒带完成后发下一条消息时会一并发送" }); return; }
+          const provider = this.opts.providers[s.model.provider];
+          if (!provider) { this.emit(s, { type: "notice", level: "error", text: `没有配置模型服务 ${s.model.provider}，消息留在队列里` }); return; }
+          const first = s.queue.shift()!;
+          this.emit(s, { type: "queue.updated", queued: [...s.queue] });
+          this.startTurn(s, provider, this.withAgentNews(s, first), [], first);
+        }
+        return;
+      }
+      case "sandbox.set": {
+        const mode = normalizeSandboxMode(cmd.mode);
+        if (mode === s.sandboxMode) { this.emit(s, { type: "sandbox.updated", mode }); return; }
+        s.sandboxMode = mode;
+        // 告知模型走 appendix 增量（下个 user 边界合并），不动冻结前缀；拦截立即生效
+        s.appendix.stage("sandbox", "sandbox", sandboxNote(mode));
+        this.syncChildrenSandbox(s, mode); // 在跑的子 agent 同步受限，免得绕过
+        this.emit(s, { type: "sandbox.updated", mode });
+        this.emitSettings(s);
+        this.emit(s, { type: "notice", level: "info", text: `沙箱档位已切换为 ${mode}` });
+        return;
+      }
       case "changes.revert": {
         const n = await s.changes.revert(cmd.path);
         this.emit(s, { type: "changes.updated", files: await s.changes.list() });
@@ -251,6 +358,10 @@ export class Kernel implements KernelLike {
       ...(s.appendix.size ? { pendingDeltas: s.appendix.peek() } : {}),
       mode: s.mode,
       ...(s.planProposed?.length ? { planProposed: structuredClone(s.planProposed) } : {}),
+      sandboxMode: s.sandboxMode,
+      ...(s.goal ? { goal: publicGoal(s.goal) } : {}),
+      ...(s.queue.length ? { queue: [...s.queue] } : {}),
+      ...(s.planItems?.length ? { planItems: structuredClone(s.planItems) } : {}),
     };
   }
 
@@ -271,6 +382,19 @@ export class Kernel implements KernelLike {
       s.appendix.restore(snap.pendingDeltas);
       s.mode = normalizeSessionMode(snap.mode); // 旧存档没有 mode 按 normal；Plan 中存的盘恢复后仍只读受限
       if (s.mode === "plan" && snap.planProposed?.length) s.planProposed = structuredClone(snap.planProposed);
+      s.sandboxMode = normalizeSandboxMode(snap.sandboxMode); // 旧存档缺失按 workspace-write
+      if (snap.planItems?.length) s.planItems = structuredClone(snap.planItems);
+      if (snap.goal?.text) {
+        // 恢复的目标不自动开跑：running 落盘恢复成 paused，等用户 resume（防重启自燃烧钱）
+        s.goal = {
+          ...newGoal(snap.goal.text),
+          status: snap.goal.status === "done" || snap.goal.status === "stuck" ? snap.goal.status : "paused",
+          rounds: snap.goal.rounds ?? 0,
+          acted: true, // 恢复前是否动过手无从考证，不拿“没动手”误拦
+          lastDone: s.planItems?.filter((i) => i.status === "done").length ?? 0,
+        };
+      }
+      if (snap.queue?.length) s.queue = [...snap.queue]; // 排队恢复但不自动发送，下个回合结束/新排队时泵出
       s.lastRequestAt = snap.savedAt; // warmth 近似：存盘时刻当上次请求时刻
       s.cacheLedger.push({
         at: Date.now(), sessionId: s.id, kind: "frozen",
@@ -279,6 +403,8 @@ export class Kernel implements KernelLike {
       this.sessions.set(s.id, s);
       this.emitSettings(s);
       if (s.planProposed?.length) this.emit(s, { type: "plan.proposed", items: s.planProposed });
+      if (s.goal) this.emitGoal(s);
+      if (s.queue.length) this.emit(s, { type: "queue.updated", queued: [...s.queue] });
     }
     return { sessionId: snap.id };
   }
@@ -382,22 +508,107 @@ export class Kernel implements KernelLike {
   }
 
   /* ---- 内部 ---- */
+  /**
+   * 开一个回合，并挂上续跑链：回合结束后依次裁决——
+   * Goal running 就清单门裁决自动续跑（突破单回合轮次、0 手动确认）；
+   * 目标结束/暂停后，残留 steer 开新回合注入、排队消息按序逐条发送。
+   * s.running 覆盖整条链，idle() 等的是链全部跑完；每回合照常建检查点。
+   */
   private startTurn(s: Session, provider: Provider, text: string, images: ImagePart[] = [], label?: string) {
+    s.running = (async () => {
+      let outcome = await this.runOneTurn(s, provider, text, images, label);
+      for (;;) {
+        const next = this.nextInChain(s, outcome);
+        if (!next) break;
+        const p = this.opts.providers[s.model.provider];
+        if (!p) {
+          this.emit(s, { type: "notice", level: "error", text: `没有配置模型服务 ${s.model.provider}，续跑/排队暂停（队列保留）` });
+          if (next.kind === "goal" && s.goal?.status === "running") {
+            s.goal.status = "stuck";
+            this.emitGoal(s);
+          }
+          if (next.kind === "queue") { s.queue.unshift(next.text); this.emit(s, { type: "queue.updated", queued: [...s.queue] }); }
+          break;
+        }
+        outcome = await this.runOneTurn(s, p, next.text, [], next.label);
+      }
+    })().finally(() => { s.running = undefined; });
+  }
+
+  private runOneTurn(s: Session, provider: Provider, text: string, images: ImagePart[], label?: string): Promise<TurnOutcome> {
     // 压缩模型解耦：单独配了且服务在，就用它；否则同主模型
     const cm = this.opts.compactModel;
     const compactProvider = cm ? this.opts.providers[cm.provider] : undefined;
-    s.running = runTurn({
+    return runTurn({
       session: s, provider, registry: this.registryFor(s), contextLimit: this.opts.contextLimit ?? contextLimitForModel(s.model.model),
+      ...(this.opts.maxRounds ? { maxRounds: this.opts.maxRounds } : {}),
       emit: (d) => this.emit(s, d), newId: (p) => `${p}_${randomUUID().slice(0, 8)}`,
       ...(compactProvider && cm ? { compactProvider, compactModel: migrateRef(cm).model } : {}),
       ...(this.opts.cacheLedgerDir ? {
         onCacheLedger: (entry) => appendCacheLedger(this.opts.cacheLedgerDir!, entry),
       } : {}),
-      // 每回合开始建检查点（仅主会话；子 agent 改动随主回合一起倒带）
+      // 每回合开始建检查点（仅主会话；子 agent 改动随主回合一起倒带，Goal 续跑回合照常建）
       ...(!s.parent && this.opts.checkpoints !== false ? {
         onTurnStart: (turnId: string) => this.checkpointTurn(s, turnId, label ?? text),
       } : {}),
-    }, text, images).finally(() => { s.running = undefined; });
+    }, text, images);
+  }
+
+  /**
+   * 回合结束裁决下一回合（续跑链的决策点）：
+   * 1. 中断：Goal 自动暂停（不跟用户对着干），未注入 steer 作废并明说，排队照常发送；
+   * 2. Goal running：清单门裁决（done/stuck 停跑报告，continue/remind 自动开新回合）；
+   * 3. 残留 steer（最后一轮才到、没赶上注入）：开新回合作为用户消息送达，不丢；
+   * 4. 排队消息：按序出队逐条发送。
+   * 子 agent 会话没有 Goal/Queue，恒返回 undefined。
+   */
+  private nextInChain(s: Session, outcome: TurnOutcome): { kind: "goal" | "steer" | "queue"; text: string; label: string } | undefined {
+    if (s.parent) return undefined;
+    if (outcome.kind === "interrupted") {
+      if (s.goal?.status === "running") {
+        s.goal.status = "paused";
+        s.appendix.stage("goal", "goal", goalPausedNote(s.goal));
+        this.emitGoal(s);
+        this.emit(s, { type: "notice", level: "info", text: "已中断，目标自动暂停（goal.resume 可继续）" });
+      }
+      if (s.steerPending.length) {
+        const dropped = s.steerPending.splice(0);
+        this.emit(s, { type: "notice", level: "info", text: `回合已中断，${dropped.length} 条未生效的改向已作废` });
+      }
+    } else if (s.goal?.status === "running") {
+      const verdict = judgeGoalTurn(s, outcome, this.opts.goalMaxTurns);
+      if (verdict.action === "done") {
+        s.goal.status = "done";
+        s.appendix.stage("goal", "goal", goalDoneNote(s.goal));
+        this.emitGoal(s);
+        this.emit(s, { type: "notice", level: "info", text: `目标完成（共 ${s.goal.rounds} 回合）：${s.goal.text}` });
+      } else if (verdict.action === "stuck") {
+        s.goal.status = "stuck";
+        s.appendix.stage("goal", "goal", goalStuckNote(s.goal, verdict.why));
+        this.emitGoal(s);
+        this.emit(s, { type: "notice", level: "error", text: `目标停跑（stuck）：${verdict.why}。可 goal.resume 重试或改目标` });
+      } else {
+        s.goal.rounds++;
+        this.emitGoal(s);
+        return { kind: "goal", text: verdict.text, label: `目标续跑：${s.goal.text}` };
+      }
+    }
+    if (s.steerPending.length) {
+      const texts = s.steerPending.splice(0);
+      const text = texts.join("\n");
+      return { kind: "steer", text: this.withAgentNews(s, text), label: text };
+    }
+    if (s.queue.length) {
+      const text = s.queue.shift()!;
+      this.emit(s, { type: "queue.updated", queued: [...s.queue] });
+      return { kind: "queue", text: this.withAgentNews(s, text), label: text };
+    }
+    return undefined;
+  }
+
+  private emitGoal(s: Session) {
+    const goal = publicGoal(s.goal);
+    this.emit(s, { type: "goal.updated", ...(goal ? { goal } : {}) });
   }
 
   /** 这个会话这一回合能用的工具：主会话 = 全部 + 子 agent 工具；explore 子会话 = 只读工具；general 子会话 = 全部（不能再派子 agent） */
@@ -428,6 +639,7 @@ export class Kernel implements KernelLike {
     const child = newSession(randomUUID(), parent.cwd, parent.model, parent.effort);
     child.parent = { sessionId: parentId, agentId, mode: a.mode };
     child.permission = parent.permission;
+    child.sandboxMode = parent.sandboxMode; // 沙箱档继承：read-only 的主会话不能靠 general 子 agent 绕过
     inheritPlan(parent, child); // 主会话在 Plan 里：子会话同样只读受限（general 的写会被拦，explore 本来只读）
     child.alwaysAllow = parent.alwaysAllow; // 用户对主会话点过的“总是允许”，子 agent 同样适用
     this.sessions.set(child.id, child);
@@ -496,7 +708,18 @@ export class Kernel implements KernelLike {
   }
 
   private emitSettings(s: Session) {
-    this.emit(s, { type: "session.updated", cwd: s.cwd, model: s.model, effort: s.effort, permission: s.permission, mode: s.mode });
+    this.emit(s, { type: "session.updated", cwd: s.cwd, model: s.model, effort: s.effort, permission: s.permission, mode: s.mode, sandboxMode: s.sandboxMode });
+  }
+
+  /** 主会话切沙箱档时，正在跑的子 agent 会话同步（general 子 agent 不能绕过 read-only） */
+  private syncChildrenSandbox(parent: Session, mode: SandboxMode) {
+    for (const r of this.agents.values()) {
+      if (r.parentId !== parent.id || r.status !== "running") continue;
+      const child = this.sessions.get(r.childId);
+      if (!child) continue;
+      child.sandboxMode = mode;
+      child.appendix.stage("sandbox", "sandbox", sandboxNote(mode));
+    }
   }
 
   /** 主会话进/出 Plan 时，正在跑的子 agent 会话同步受限/解除（general 子 agent 不能绕过拦截） */

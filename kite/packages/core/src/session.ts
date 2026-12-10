@@ -1,6 +1,6 @@
 /** 会话：一次对话的全部状态。内核里每个 sessionId 对应一个。 */
 import type { ChatMessage } from "@kite/providers";
-import type { AgentMode, Effort, ModelRef, PermissionMode, PlanItem, SessionMode, KiteEvent } from "@kite/protocol";
+import type { AgentMode, Effort, ModelRef, PermissionMode, PlanItem, SandboxMode, SessionGoal, SessionMode, KiteEvent } from "@kite/protocol";
 import { ChangeTracker } from "./changes.ts";
 import type { ReadCacheEntry } from "@kite/tools";
 import { AppendixDelta, type CacheLedgerEntry } from "./cache.ts";
@@ -15,6 +15,30 @@ export interface Session {
   mode: SessionMode;
   /** Plan 模式下模型已提交、等用户批准的计划；批准/打回/退出后清空 */
   planProposed?: PlanItem[];
+  /** 最近一次 update_plan 的清单（任何模式都记）：Goal 清单门据此判完成 */
+  planItems?: PlanItem[];
+  /**
+   * 会话级目标（Goal）：running 时回合结束自动续跑（见 goal.ts / kernel 的续跑链）。
+   * 对外形状是协议 SessionGoal，内部多带清单门/停滞检测的计数，不进事件。
+   */
+  goal?: SessionGoal & {
+    /** 清单门已注入的提醒次数（上限见 goal.ts，超了判 stuck） */
+    reminders: number;
+    /** 目标期间是否真动过手（成功 write/exec 工具）：全勾但没动手 = 疑似谎报 */
+    acted: boolean;
+    /** “全勾但没动手”已提醒过一次：再确认一次就放行（纯调研目标合法） */
+    noActReminded?: boolean;
+    /** 上次清单已完成数（算清单进展用） */
+    lastDone: number;
+    /** 连续无进展回合数（无文件变化/无清单进展/无成功写执行） */
+    noProgressTurns: number;
+  };
+  /** 排队消息（Queue）：本回合及 Goal 续跑结束后按序自动发送 */
+  queue: string[];
+  /** 待注入的改向消息（Steer）：下一轮模型调用前注入历史，注入后清空 */
+  steerPending: string[];
+  /** 沙箱档位（与审批档独立，默认 workspace-write；见 sandbox.ts） */
+  sandboxMode: SandboxMode;
   /** 模式变更提示走 appendix 增量队列（kind=mode，见 plan.ts / cache.ts），不在这里另存 */
   /** 发给模型的完整历史（不含 system，system 每轮现拼） */
   messages: ChatMessage[];
@@ -39,6 +63,8 @@ export interface Session {
    * 绝不重写 promptCache 冻结前缀（见 cache.ts appendixDelta）。
    */
   appendix: AppendixDelta;
+  /** 压缩失败退避：失败后这么多回合内不再重试（免得每回合白调一次总结模型+刷一步） */
+  compactCooldownTurns?: number;
   /** 最近命中率（EMA，CacheAdvisor 的 protection 输入）；压缩后清空（旧前缀已作废） */
   cacheHitRate?: number;
   /** 上一轮模型请求时刻（warmth 热度判断；resume 时用存盘时刻近似） */
@@ -67,6 +93,9 @@ export function newSession(id: string, cwd: string, model: ModelRef, effort: Eff
     id, cwd, model, effort,
     permission: "ask",
     mode: "normal",
+    queue: [],
+    steerPending: [],
+    sandboxMode: "workspace-write",
     messages: [],
     readCache: new Map(),
     appendix: new AppendixDelta(),

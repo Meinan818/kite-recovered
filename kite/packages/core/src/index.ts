@@ -1,5 +1,14 @@
 export { Kernel, type KernelOptions, type Listener, type KernelLike } from "./kernel.ts";
-export { runTurn, needsApproval, kindOf, MAX_TOOL_RESULT_CHARS, type TurnDeps, type Draft } from "./agent.ts";
+export { runTurn, needsApproval, kindOf, MAX_TOOL_RESULT_CHARS, type TurnDeps, type Draft, type TurnOutcome } from "./agent.ts";
+export {
+  newGoal, publicGoal, goalStartText, goalContinueText, goalReminderText, judgeGoalTurn,
+  GOAL_MAX_REMINDERS, GOAL_MAX_NO_PROGRESS_TURNS, GOAL_MAX_TURNS, STUCK_SAME_ERROR, STUCK_SAME_CALL,
+  type GoalState, type GoalVerdict,
+} from "./goal.ts";
+export {
+  sandboxDecision, sandboxNote, checkCommandSandbox, fallbackCheckCommandSandbox, usingToolsSandboxCheck,
+  type SandboxVerdict, type SandboxDecision, type CheckCommandSandbox,
+} from "./sandbox.ts";
 export { ChangeTracker } from "./changes.ts";
 export { CheckpointManager, DEFAULT_CHECKPOINT_LIMITS, type CheckpointLimits, type CheckpointManifest, type RewindOutcome } from "./checkpoint.ts";
 export { newSession, type Session } from "./session.ts";

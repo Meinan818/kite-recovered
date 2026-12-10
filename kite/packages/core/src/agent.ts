@@ -9,13 +9,18 @@ import { resolveInside, clipMiddle } from "@kite/tools";
 import type { KiteEvent, PermissionMode, StepKind } from "@kite/protocol";
 import type { Session } from "./session.ts";
 import { systemPrompt, permissionDeltaText, renderAppendixDelta } from "./prompt.ts";
-import { compactMessages, compactPolicy, estimateReclaimTokens } from "./compact.ts";
+import { compactMessages, compactPolicy, cutIndex, estimateReclaimTokens } from "./compact.ts";
 import { adviseCompaction, warmthOf, CACHE_PRESERVING, type CacheLedgerEntry } from "./cache.ts";
 import { beginUsageTurn, normalizeUsage, recordSessionUsage } from "./usage.ts";
 import { PLAN_TOOL, normalizePlan, thoughtTitle, planBlockReason, markPlanProposed } from "./plan.ts";
+import { sandboxDecision } from "./sandbox.ts";
+import { STUCK_SAME_CALL, STUCK_SAME_ERROR } from "./goal.ts";
 
 /** 去掉 sessionId/seq/at 的事件草稿（内核发出时补上） */
 export type Draft = KiteEvent extends infer E ? (E extends unknown ? Omit<E, "sessionId" | "seq" | "at"> : never) : never;
+
+/** 单回合轮次安全帽默认值：极高兜底，正常长任务靠停滞检测判停，不靠轮次墙 */
+export const DEFAULT_MAX_ROUNDS = 1000;
 
 export interface TurnDeps {
   session: Session;
@@ -24,7 +29,10 @@ export interface TurnDeps {
   emit(e: Draft): void;
   /** 上下文窗口大小（底栏占用比用） */
   contextLimit: number;
-  /** 单回合最多跑几轮“模型→工具”，防止死循环 */
+  /**
+   * 单回合轮次安全帽（默认 DEFAULT_MAX_ROUNDS=1000）：只是防死循环的极高兜底，
+   * 不是正常长任务的墙——真卡住靠停滞检测提前停（见 runTurn）。
+   */
   maxRounds?: number;
   /**
    * 回合开始钩子：turn.started 之后、用户消息进历史之前 await。
@@ -54,7 +62,22 @@ export const MAX_TOOL_RESULT_CHARS = 40_000;
 const KIND_BY_TOOL: Record<string, StepKind> = {
   read_file: "read", list_dir: "read", search: "search", find_files: "search",
   write_file: "edit", edit_file: "edit", run_command: "run", update_plan: "other",
+  exec_start: "run", exec_poll: "run", exec_input: "run", exec_stop: "run",
 };
+
+/**
+ * 一回合的结局（内核续跑链据此裁决 Goal/Queue；turn.finished 事件形状不变）。
+ * kind：done 自然结束 / max-rounds 跑满轮次 / interrupted 用户中断 /
+ * stuck 停滞检测提前停（普通回合与 Goal 都适用）/ error 出错。
+ * acted=本回合有成功 write/exec；changedFiles=有文件改动的工具次数。
+ */
+export interface TurnOutcome {
+  kind: "done" | "max-rounds" | "interrupted" | "stuck" | "error";
+  error?: string;
+  acted: boolean;
+  changedFiles: number;
+  toolCalls: number;
+}
 export const kindOf = (tool: string): StepKind => KIND_BY_TOOL[tool] ?? "other";
 
 /** 这次调用要不要先问用户 */
@@ -65,14 +88,15 @@ export function needsApproval(mode: PermissionMode, tool: Tool, alwaysAllow: Set
   return true; // ask：写和执行都要问
 }
 
-export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]): Promise<void> {
-  const { session: s, provider, registry, emit, newId } = deps;
+export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]): Promise<TurnOutcome> {
+  const { session: s, emit, newId } = deps;
   const turnId = newId("turn");
   const abort = new AbortController();
   s.abort = abort;
+  const stats = { acted: false, changedFiles: 0, toolCalls: 0 };
   beginUsageTurn(s); // 本回合用量累计从零开始（会话累计不清）
   emit({ type: "turn.started", turnId });
-  // user 边界：先把挂起的动态增量（切档/模式/提醒）合并追加，再放用户这句话。
+  // user 边界：先把挂起的动态增量（切档/模式/目标/沙箱/提醒）合并追加，再放用户这句话。
   // 回合内切档只挂起（见 modelRound 不再追加），到这里才合并——冻结前缀一个字节不动。
   mergeAppendixAtBoundary(deps);
   await deps.onTurnStart?.(turnId);
@@ -82,9 +106,15 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
     // 压缩（历史重写）只在用户回合边界做，回合内绝不重写历史（天枢纪律）：
     // 回合内上下文涨过档位也等下一回合边界，CacheAdvisor 在边界上决定压不压。
     await maybeCompact(deps, abort.signal);
-    for (let round = 0; round < (deps.maxRounds ?? 40); round++) {
+    // 无 40 轮墙（对标 Codex）：普通回合一直跑到做完/用户中断；
+    // 防死循环靠停滞检测——同工具同错连发、同参数原地打转、截断连发，
+    // 真卡住才停并说清卡在哪。轮次只留 1000 轮极高安全帽兜底。
+    let lastCallKey = "", sameCall = 0, lastErrorKey = "", sameError = 0, truncatedStreak = 0;
+    const maxRounds = deps.maxRounds ?? DEFAULT_MAX_ROUNDS;
+    for (let round = 0; round < maxRounds; round++) {
       // 工具执行期间被中断（例如正在 wait_agent）：不再进下一轮模型调用
       if (abort.signal.aborted) throw new DOMException("interrupted", "AbortError");
+      injectSteer(s); // Steer：下一轮模型调用前注入改向，不串回合（只追加历史）
       const result = await modelRound(deps, turnId, abort.signal);
       s.messages.push({
         role: "assistant", content: result.text,
@@ -95,31 +125,80 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
         // 输出被截断/流没正常结束：工具参数可能是半截被"修复"出来的，绝不执行，报错让模型重发
         for (const call of result.toolCalls)
           s.messages.push({ role: "tool", callId: call.id, content: "上次输出被截断（或连接提前结束），这次工具调用参数可能不完整，没有执行。请重新完整地发出这次调用。", isError: true });
+        if (++truncatedStreak >= STUCK_SAME_ERROR) {
+          const stuckWhy = `模型输出连续 ${truncatedStreak} 次被截断，工具调用无法完整发出，已停下（可换模型/调低思考强度后重试）`;
+          emit({ type: "turn.finished", turnId, reason: "error", error: stuckWhy });
+          return { kind: "stuck", error: stuckWhy, ...stats };
+        }
         continue;
       }
+      truncatedStreak = 0;
       if (result.toolCalls.length === 0) {
         emit({ type: "turn.finished", turnId, reason: "done" });
-        return;
+        return { kind: "done", ...stats };
       }
       for (const call of result.toolCalls) {
         if (abort.signal.aborted) throw new DOMException("interrupted", "AbortError");
-        await runToolCall(deps, call, abort.signal);
+        const r = await runToolCall(deps, call, abort.signal);
+        stats.toolCalls++;
+        if (r.acted) stats.acted = true;
+        if (r.changed) stats.changedFiles++;
+        {
+          // 轮询类工具同参数连发是正常等待，不算原地打转
+          const pollLike = call.name === "exec_poll" || call.name === "wait_agent";
+          const callKey = pollLike ? "" : `${call.name}:${JSON.stringify(call.args ?? {})}`;
+          sameCall = callKey && callKey === lastCallKey ? sameCall + 1 : 1;
+          lastCallKey = callKey;
+          const errorKey = r.isError ? `${call.name}:${r.errorText ?? ""}` : "";
+          sameError = errorKey && errorKey === lastErrorKey ? sameError + 1 : errorKey ? 1 : 0;
+          lastErrorKey = errorKey;
+          const stuckWhy = sameError >= STUCK_SAME_ERROR
+            ? `卡住了：工具 ${call.name} 连续 ${sameError} 次报同一个错误（${(r.errorText ?? "").slice(0, 120)}），已停下避免空转`
+            : sameCall >= STUCK_SAME_CALL
+              ? `卡住了：工具 ${call.name} 同参数连续调用 ${sameCall} 次没有进展，已停下避免空转`
+              : undefined;
+          if (stuckWhy) {
+            // 本轮剩余未执行的工具调用补结果，历史才完整（同中断处理）
+            patchDanglingToolCalls(s.messages);
+            emit({ type: "turn.finished", turnId, reason: "error", error: stuckWhy });
+            return { kind: "stuck", error: stuckWhy, ...stats };
+          }
+        }
       }
     }
-    emit({ type: "turn.finished", turnId, reason: "error", error: `超过 ${deps.maxRounds ?? 40} 轮仍未完成，已停下` });
+    const error = `已连续跑 ${maxRounds} 轮仍未完成，到达防死循环安全上限，已停下（进度都在历史里，发“继续”可接着做）`;
+    emit({ type: "turn.finished", turnId, reason: "error", error });
+    return { kind: "max-rounds", error, ...stats };
   } catch (e) {
     if (abort.signal.aborted) {
       // 中断时，给没配上结果的工具调用补一条“被中断”，否则下回合模型接口会因历史不完整报错
       patchDanglingToolCalls(s.messages);
       emit({ type: "turn.finished", turnId, reason: "interrupted" });
-    } else {
-      emit({ type: "turn.finished", turnId, reason: "error", error: e instanceof Error ? e.message : String(e) });
+      return { kind: "interrupted", ...stats };
     }
+    const error = e instanceof Error ? e.message : String(e);
+    emit({ type: "turn.finished", turnId, reason: "error", error });
+    return { kind: "error", error, ...stats };
   } finally {
     for (const p of s.pending.values()) p.resolve(false);
     s.pending.clear();
     s.abort = undefined;
   }
+}
+
+/**
+ * Steer 注入：忙时用户改向的消息在下一轮模型调用前追加进历史（标明用户改向）。
+ * 只追加、不改已发内容，不破冻结前缀；多条合并成一条。回合已结束还没注入的
+ * 由内核续跑链处理（开新回合或中断作废），这里只管回合内。
+ */
+function injectSteer(s: Session): void {
+  if (!s.steerPending.length) return;
+  const texts = s.steerPending.splice(0);
+  s.messages.push({
+    role: "user",
+    content: texts.map((t) => `（用户改向：${t}）`).join("\n") +
+      "\n请按上面的改向调整接下来的做法；与之前计划冲突时以改向为准，已完成的部分不用推倒重来。",
+  });
 }
 
 /** 一轮模型调用：把流式结果翻译成 think 步骤 + answer.delta + usage */
@@ -218,15 +297,18 @@ async function modelRound(deps: TurnDeps, turnId: string, signal: AbortSignal) {
   return { text, reasoning, toolCalls, truncated };
 }
 
-/** 执行一次工具调用：开步骤 → （审批）→ 执行 → 收步骤 → 更新改动 */
-async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal): Promise<void> {
+/** 一次工具调用的结果摘要（停滞检测/清单门用）：acted=成功 write/exec，changed=有文件改动 */
+interface ToolCallResult { acted: boolean; changed: boolean; isError: boolean; errorText?: string }
+
+/** 执行一次工具调用：开步骤 → Plan/沙箱拦截 → （审批）→ 执行 → 收步骤 → 更新改动 */
+async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal): Promise<ToolCallResult> {
   const { session: s, registry, emit, newId } = deps;
   const tool = registry.get(call.name);
   const stepId = newId("step");
   const t0 = Date.now();
   const args = (call.args ?? {}) as Record<string, any>;
-  const finish = (summary: string, ok: boolean, stats?: { added: number; removed: number }) =>
-    emit({ type: "step.finished", stepId, summary, ok, ...(stats ? { stats } : {}), durationMs: Date.now() - t0 });
+  const finish = (summary: string, ok: boolean, stats?: { added: number; removed: number }, exitCode?: number) =>
+    emit({ type: "step.finished", stepId, summary, ok, ...(stats ? { stats } : {}), ...(exitCode !== undefined ? { exitCode } : {}), durationMs: Date.now() - t0 });
   // 入历史前统一过总上限兜底截断（见 MAX_TOOL_RESULT_CHARS）
   const reply = (content: string, isError?: boolean) =>
     s.messages.push({ role: "tool", callId: call.id, content: clipMiddle(content, MAX_TOOL_RESULT_CHARS, "工具结果"), ...(isError ? { isError } : {}) });
@@ -236,21 +318,29 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal):
   try { if (tool) title = tool.title(args); } catch { /* 参数缺失时用默认标题 */ }
   emit({ type: "step.title", stepId, title });
 
+  const blockedResult = (reason: string, summary: string): ToolCallResult => {
+    reply(reason, true);
+    finish(summary, false);
+    return { acted: false, changed: false, isError: true, errorText: reason.slice(0, 160) };
+  };
+
   // Plan 模式真拦截：审批之前先判，full-auto / 总是允许都绕不过；被拦不执行，
   // 原因作为 isError 工具结果回给模型（见 plan.ts planBlockReason）
   const blocked = planBlockReason(s, call.name, tool, args);
-  if (blocked) {
-    reply(blocked, true);
-    finish("Plan 模式拦截，未执行", false);
-    return;
-  }
+  if (blocked) return blockedResult(blocked, "Plan 模式拦截，未执行");
 
-  if (tool && needsApproval(s.permission, tool, s.alwaysAllow)) {
+  // 沙箱 dial（与审批档独立，见 sandbox.ts）：read-only 全拦写/执行；
+  // workspace-write 命令检查 deny 直接拒、ask 强制审批；full-access 仅灾难命令拒
+  const sandbox = sandboxDecision(s, call.name, tool, args);
+  if (sandbox.block) return blockedResult(sandbox.block, "沙箱拦截，未执行");
+
+  if (tool && (sandbox.forceAsk || needsApproval(s.permission, tool, s.alwaysAllow))) {
     const approvalId = newId("appr");
     const allowed = await new Promise<boolean>((resolve) => {
       s.pending.set(approvalId, { tool: tool.name, resolve });
       let description = title;
       try { description = tool.describeForApproval?.(args) ?? title; } catch { /* 同上 */ }
+      if (sandbox.forceAsk) description = `沙箱检查要求确认（${sandbox.forceAsk}）：${description}`;
       emit({
         type: "approval.request", approvalId, description,
         ...(typeof args.command === "string" ? { command: args.command } : {}),
@@ -261,17 +351,13 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal):
       const msg = signal.aborted ? "已中断" : "用户拒绝了这个操作";
       reply(`${msg}，没有执行。请换个办法，或先向用户说明原因。`, true);
       finish(signal.aborted ? "已中断" : "已拒绝", false);
-      return;
+      return { acted: false, changed: false, isError: true, errorText: msg };
     }
   }
 
-  // 审批等待期间用户可能刚进了 Plan：执行前复检一次，点了“允许”也不能绕过拦截
-  const blockedAfterApproval = planBlockReason(s, call.name, tool, args);
-  if (blockedAfterApproval) {
-    reply(blockedAfterApproval, true);
-    finish("Plan 模式拦截，未执行", false);
-    return;
-  }
+  // 审批等待期间用户可能刚进了 Plan / 切了沙箱：执行前复检，点了“允许”也不能绕过拦截
+  const blockedAfterApproval = planBlockReason(s, call.name, tool, args) ?? sandboxDecision(s, call.name, tool, args).block;
+  if (blockedAfterApproval) return blockedResult(blockedAfterApproval, "拦截，未执行");
 
   // 写/改文件前先存快照，之后才能算 diff、能撤销
   if (tool?.risk === "write" && typeof args.path === "string") {
@@ -284,6 +370,7 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal):
   });
   if (call.name === PLAN_TOOL && !res.isError) {
     const items = normalizePlan(call.args);
+    s.planItems = items; // 清单常驻会话：Goal 清单门据此判完成（任何模式都记）
     emit({ type: "plan.updated", stepId, items });
     // Plan 模式下这就是提交待批准计划：记下等用户批准，并明确告诉模型停下来等
     if (markPlanProposed(s, items)) {
@@ -292,8 +379,14 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal):
     } else reply(res.content, res.isError);
   } else reply(res.content, res.isError);
   finish(res.summary ?? (res.isError ? "失败" : "完成"), !res.isError,
-    res.change ? { added: res.change.added, removed: res.change.removed } : undefined);
-  if (res.change) emit({ type: "changes.updated", files: await s.changes.list() });
+    res.change ? { added: res.change.added, removed: res.change.removed } : undefined, res.exitCode);
+  if (res.change) emit({ type: "changes.updated", files: await s.changes.list(), stepId, stepChange: res.change });
+  return {
+    acted: !res.isError && !!tool && tool.risk !== "read",
+    changed: !!res.change,
+    isError: !!res.isError,
+    ...(res.isError ? { errorText: res.content.slice(0, 160) } : {}),
+  };
 }
 
 function patchDanglingToolCalls(messages: ChatMessage[]): void {
@@ -357,6 +450,10 @@ async function maybeCompact(deps: TurnDeps, signal: AbortSignal): Promise<void> 
     contextUsed: used, contextLimit: limit, reason: decision.reason,
   });
   if (decision.action !== "compact") return;
+  // 无可压缩段（轮次太少）或刚失败在退避期：内部检查而已，不发步骤、不调总结模型，
+  // 更不许以红色“无需压缩”警告刷屏（用户真机反馈）。
+  if (cutIndex(s.messages, compactPolicy(limit).keepUserTurns) <= 0) return;
+  if ((s.compactCooldownTurns ?? 0) > 0) { s.compactCooldownTurns!--; return; }
   const stepId = newId("step"), t0 = Date.now();
   emit({ type: "step.started", stepId, kind: "other" });
   emit({ type: "step.title", stepId, title: "正在压缩上下文" });
@@ -383,5 +480,7 @@ async function maybeCompact(deps: TurnDeps, signal: AbortSignal): Promise<void> 
     // 前缀已重写，旧命中率不再代表新前缀：清掉 EMA，Advisor 重新观测
     s.cacheHitRate = undefined;
   }
-  emit({ type: "step.finished", stepId, summary: next ? "已压缩上下文" : "无需压缩", ok: !!next, durationMs: Date.now() - t0 });
+  if (!next) s.compactCooldownTurns = 5; // 总结失败：退避 5 回合再试，不每回合白烧一次
+  // 压缩真发生才展示一行；没发生是内部检查结果，hidden 不展示、更不是红色警告
+  emit({ type: "step.finished", stepId, summary: next ? "已压缩上下文" : "上下文检查完成", ok: true, ...(next ? {} : { hidden: true }), durationMs: Date.now() - t0 });
 }
