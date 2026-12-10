@@ -8,6 +8,7 @@ import { anthropic } from "./anthropic.ts";
 import { openAIResponses } from "./openai-responses.ts";
 
 export * from "./types.ts";
+export * from "./models.ts";
 export { readSse } from "./sse.ts";
 
 const FACTORIES: Record<ProviderKind, (cfg: ProviderConfig) => Provider> = {
@@ -22,9 +23,13 @@ export function createProvider(cfg: ProviderConfig): Provider {
   return f(cfg);
 }
 
-/** 内置预设：用户只填 key 就能用。中转站用自定义 baseUrl。 */
+/** 内置预设：用户只填 key、拉模型列表勾选就能用。中转站用自定义 baseUrl。与 PROVIDER_PRESETS 一致（单测把关）。 */
 export const PRESETS = {
   deepseek: { kind: "openai-chat", baseUrl: "https://api.deepseek.com" },
+  openai: { kind: "openai-chat", baseUrl: "https://api.openai.com/v1" },
+  anthropic: { kind: "anthropic", baseUrl: "https://api.anthropic.com" },
+  openrouter: { kind: "openai-chat", baseUrl: "https://openrouter.ai/api/v1" },
+  // 旧配置兼容：DeepSeek 的 Anthropic 兼容端点（不在界面预设列表里展示）
   "deepseek-anthropic": { kind: "anthropic", baseUrl: "https://api.deepseek.com/anthropic" },
 } as const satisfies Record<string, { kind: ProviderKind; baseUrl: string }>;
 

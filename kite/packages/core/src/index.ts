@@ -1,8 +1,10 @@
 export { Kernel, type KernelOptions, type Listener, type KernelLike } from "./kernel.ts";
-export { runTurn, needsApproval, kindOf, type TurnDeps, type Draft } from "./agent.ts";
+export { runTurn, needsApproval, kindOf, MAX_TOOL_RESULT_CHARS, type TurnDeps, type Draft } from "./agent.ts";
 export { ChangeTracker } from "./changes.ts";
 export { newSession, type Session } from "./session.ts";
-export { systemPrompt } from "./prompt.ts";
+export { systemPrompt, describePermission, describeShell, FIXED_PROMPT, type SystemPromptOptions } from "./prompt.ts";
+export { contextLimitForModel, DEFAULT_CONTEXT_LIMIT } from "./model-limit.ts";
+export { compactPolicy, shouldCompact, type CompactPolicy } from "./compact.ts";
 export { SessionStore, titleOf, type SessionSnapshot } from "./store.ts";
 export { planTool, normalizePlan, thoughtTitle, PLAN_TOOL } from "./plan.ts";
 export { readImages, isImagePath, MAX_IMAGE_BYTES } from "./images.ts";

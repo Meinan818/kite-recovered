@@ -12,7 +12,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ensureService, startLocalService, discoverIn, type ServiceHandle } from "./service.ts";
-import { loadSecretsIntoEnv, saveApiKey, removeApiKey, setupStatus, type Cipher, type SaveKeyInput } from "./settings.ts";
+import { loadSecretsIntoEnv, saveApiKey, removeApiKey, setupStatus, updateProvider, removeProvider, setDefaultModel, resolveFetchTarget,
+  type Cipher, type SaveKeyInput, type UpdateProviderInput } from "./settings.ts";
+import { listModels, ModelListError } from "@kite/providers";
 import { loadWindowState, saveWindowState, fitToDisplays, MIN_SIZE, type WindowState } from "./window-state.ts";
 import { APP_ORIGIN, APP_SCHEME, IPC, MIME, folderFromArgv, pickMaterial, proxyHeaders, proxyTarget, rendererUrl, staticFile, type WindowAction } from "./shell.ts";
 import { shimCss } from "./shim.ts";
@@ -225,10 +227,10 @@ function smoke(w: BrowserWindow, shot: string): void {
   }, Number(process.env.KITE_SMOKE_WAIT ?? 3500)));
 }
 
-async function currentUrl(): Promise<string> {
+async function currentUrl(forceSetup = false): Promise<string> {
   const st = DEMO ? undefined : await setupStatus({ configFile: CONFIG, home: HOME, env: secretEnv, cipher });
   return rendererUrl({
-    demo: DEMO, cwd: currentCwd(), ...(model ? { model } : {}), setup: !!st?.needsSetup,
+    demo: DEMO, cwd: currentCwd(), ...(model ? { model } : {}), setup: forceSetup || !!st?.needsSetup,
     material: MATERIAL, platform: process.platform, shim: SHIM,
   });
 }
@@ -236,6 +238,26 @@ async function currentUrl(): Promise<string> {
 /* ---------- IPC（只认 app://kite 来的请求） ---------- */
 function trusted(e: IpcMainInvokeEvent | IpcMainEvent): boolean {
   return (e.senderFrame?.url ?? "").startsWith(APP_ORIGIN + "/");
+}
+
+/**
+ * 配置改完后让模型选择器立刻更新：自己起的服务就换新配置重启（端口尽量不变）再重载界面；
+ * reopenSetup=true 时重载后重新打开设置页（管理页里增删改不被踢出去）。
+ * 服务是终端起的就动不了它，明说要重启它。重启失败也不假装成功，warning 里说清。
+ */
+async function reloadAfterConfigChange(reopenSetup: boolean): Promise<{ reloaded: boolean; warning?: string }> {
+  if (!svc?.owned) return { reloaded: false, warning: "已保存。共享服务由终端启动，重启它后模型列表才更新。" };
+  const port = svc.info.port;
+  try {
+    await svc.stop();
+    try { svc = await startService(port); }
+    catch { svc = await startService(); } // 原端口一时没释放就换随机端口再起
+  } catch (e) {
+    log("配置已保存但内核重启失败", e);
+    return { reloaded: false, warning: "已保存，但内核服务重启失败，请重启 Kite 后再看模型列表。" };
+  }
+  setTimeout(() => void currentUrl(reopenSetup).then((u) => win?.loadURL(u)), 50);
+  return { reloaded: true };
 }
 
 function registerIpc(): void {
@@ -254,17 +276,49 @@ function registerIpc(): void {
   ipcMain.handle(IPC.saveApiKey, async (e, input: SaveKeyInput) => {
     if (!trusted(e)) throw new Error("forbidden");
     try {
-      const saved = await saveApiKey({ configFile: CONFIG, home: HOME, env: secretEnv, cipher }, input);
-      let reloaded = false;
-      if (svc?.owned) { // 自己起的服务：换上新配置重启，端口尽量不变
-        const port = svc.info.port;
-        await svc.stop();
-        svc = await startService(port);
-        reloaded = true;
-        setTimeout(() => void currentUrl().then((u) => win?.loadURL(u)), 50);
-      }
-      log(`已保存服务 ${saved.provider} 的 key${reloaded ? "，内核已重启" : "（共享服务由终端启动，需重启它才生效）"}`);
-      return { ok: true, ...saved, reloaded };
+      const saved = await saveApiKey({ configFile: CONFIG, home: HOME, env: secretEnv, cipher }, input ?? ({} as SaveKeyInput));
+      const r = await reloadAfterConfigChange(input?.reopenSetup === true);
+      log(`已保存服务 ${saved.provider} 的 key${r.reloaded ? "，内核已重启" : "（未重载）"}`);
+      return { ok: true, ...saved, ...r };
+    } catch (err) { return { ok: false, error: err instanceof Error ? err.message : String(err) }; }
+  });
+  ipcMain.handle(IPC.fetchModels, async (e, input: unknown) => {
+    if (!trusted(e)) throw new Error("forbidden");
+    try {
+      // 入参先校验（baseUrl 只许 http/https）；key 只在本进程发请求用，不回传、不记日志
+      const t = resolveFetchTarget({ configFile: CONFIG, env: secretEnv }, input);
+      const r = await listModels({ kind: t.kind, baseUrl: t.baseUrl, apiKey: t.apiKey });
+      return { ok: true, models: r.models, elapsedMs: r.elapsedMs, url: r.url };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err),
+        ...(err instanceof ModelListError ? { code: err.code } : {}) };
+    }
+  });
+  ipcMain.handle(IPC.updateProvider, async (e, input: UpdateProviderInput) => {
+    if (!trusted(e)) throw new Error("forbidden");
+    try {
+      const saved = updateProvider({ configFile: CONFIG, env: secretEnv }, input ?? ({} as UpdateProviderInput));
+      const r = await reloadAfterConfigChange(true);
+      log(`已更新服务 ${saved.provider}${r.reloaded ? "，内核已重启" : "（未重载）"}`);
+      return { ok: true, ...saved, ...r };
+    } catch (err) { return { ok: false, error: err instanceof Error ? err.message : String(err) }; }
+  });
+  ipcMain.handle(IPC.removeProvider, async (e, provider: string) => {
+    if (!trusted(e)) throw new Error("forbidden");
+    try {
+      const removed = removeProvider({ configFile: CONFIG, home: HOME, env: secretEnv }, provider);
+      const r = await reloadAfterConfigChange(true);
+      log(`已删除服务 ${removed.provider}${r.reloaded ? "，内核已重启" : "（未重载）"}`);
+      return { ok: true, ...removed, reloaded: r.reloaded,
+        warning: r.warning ? `${removed.warning}。${r.warning}` : removed.warning };
+    } catch (err) { return { ok: false, error: err instanceof Error ? err.message : String(err) }; }
+  });
+  ipcMain.handle(IPC.setDefaultModel, async (e, provider: string, modelName: string) => {
+    if (!trusted(e)) throw new Error("forbidden");
+    try {
+      const saved = setDefaultModel({ configFile: CONFIG }, provider, modelName);
+      const r = await reloadAfterConfigChange(true);
+      return { ok: true, ...saved, ...r };
     } catch (err) { return { ok: false, error: err instanceof Error ? err.message : String(err) }; }
   });
   ipcMain.handle(IPC.removeApiKey, (e, provider: string) => {

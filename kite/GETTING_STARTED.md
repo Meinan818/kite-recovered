@@ -8,8 +8,14 @@
     npm install
 想确认装好了：`npm test`（全量测试）和 `npm run build`（类型检查 + 桌面/Electron 构建）都应通过。
 
-## 3. 填 DeepSeek key
-新建文件 `C:\Users\你的用户名\.kite\config.json`，内容（`models` 不能省，省了启动会报“配置里没有任何模型”）：
+## 3. 接模型服务（桌面版最省事）
+桌面版打开后点左下「设置」：选预设（DeepSeek / OpenAI / Anthropic (Claude) / OpenRouter）或「自定义中转站」，
+地址和接口类型会自动填好，你只填 API key，点「测试连接」拉模型列表、勾选要用的、保存即可。
+key 用系统加密存在本机，不写进项目。之后还能在同一页新增/编辑/删除服务、改默认模型、逐个测试连接；
+保存后界面会自动重新加载，模型选择器立刻更新。
+中转站地址带不带 `/v1` 都行，拉列表时会自动试两种拼法；报错会说人话（key 不对 / 地址不对 / 超时 / 连不上）。
+
+终端版手动配 DeepSeek：新建文件 `C:\Users\你的用户名\.kite\config.json`，内容（`models` 不能省，省了启动会报“配置里没有任何模型”）：
     {
       "default": "deepseek/deepseek-flash",
       "providers": {
@@ -17,6 +23,9 @@
                       "models": ["deepseek-flash", "deepseek-v4-pro"] }
       }
     }
+其它预设同理，把 `preset` 换成 `openai` / `anthropic` / `openrouter`（地址自动填），`models` 写你要用的模型名；
+不确定模型名就先配好 key，跑 `kite providers test` 拉列表看（只报模型数和耗时，不打印 key），
+`kite providers` 列出已配置的服务。自定义中转站写 `kind` + `baseUrl` 代替 `preset`。
 然后在 PowerShell 里设置 key（只对当前窗口有效）：
 $env:DEEPSEEK_API_KEY=<redacted>
 （key 不要发给任何人，也不要写进项目文件夹。）

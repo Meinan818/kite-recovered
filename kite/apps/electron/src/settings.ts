@@ -9,6 +9,13 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { PRESETS, PROVIDER_KINDS, normalizeBaseUrl, type ProviderKind } from "@kite/providers";
+
+export { PROVIDER_PRESETS } from "@kite/providers";
+
+/** 按名字查预设（名字来自用户配置，查不到返回 undefined） */
+const presetOf = (name: string | undefined) =>
+  name ? (PRESETS as Record<string, { kind: ProviderKind; baseUrl: string }>)[name] : undefined;
 
 /** 加解密接口：生产用 safeStorage，测试用假的 */
 export interface Cipher {
@@ -71,7 +78,18 @@ function isLocalUrl(u: string | undefined): boolean {
   try { const h = new URL(u).hostname; return h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]"; } catch { return false; }
 }
 
-export interface ProviderStatus { id: string; hasKey: boolean; models: string[]; stored: boolean }
+export interface ProviderStatus {
+  id: string; hasKey: boolean; models: string[]; stored: boolean;
+  /** 预设名（deepseek/openai/anthropic/openrouter…），自定义服务没有 */
+  preset?: string;
+  kind: string;
+  /** 解析后的接口地址（预设自动填的也给出来，界面编辑/测试连接用） */
+  baseUrl?: string;
+  /** 默认模型是不是在这个服务下 */
+  isDefault: boolean;
+  /** 若是默认服务，默认模型名 */
+  defaultModel?: string;
+}
 export interface SetupStatus {
   /** true = 还没有任何能用的模型服务，界面应显示“填 API key”引导 */
   needsSetup: boolean;
@@ -80,6 +98,8 @@ export interface SetupStatus {
   error?: string;
   /** 本机能否加密存 key（不能时引导界面应提示改用环境变量） */
   canStoreSecrets: boolean;
+  /** 当前默认模型 "服务/模型"，没有可用服务时缺省 */
+  default?: string;
 }
 
 /** 判断配置状态（只读，不改任何文件） */
@@ -93,18 +113,137 @@ export async function setupStatus(o: { configFile: string; home: string; env: No
   if (!cfg?.providers || !Object.keys(cfg.providers).length) {
     // 没有配置文件：终端版会退回环境变量 KITE_API_KEY / DEEPSEEK_API_KEY
     const envKey = !!(o.env.KITE_API_KEY || o.env.DEEPSEEK_API_KEY);
-    return { needsSetup: !envKey, providers: envKey ? [{ id: o.env.KITE_PROVIDER ?? "deepseek", hasKey: true, models: migrateModels([o.env.KITE_MODEL ?? "deepseek-flash"]), stored: false }] : [], canStoreSecrets };
+    if (!envKey) return { needsSetup: true, providers: [], canStoreSecrets };
+    const id = o.env.KITE_PROVIDER ?? "deepseek";
+    const preset = presetOf(id);
+    const models = id.startsWith("deepseek") ? migrateModels([o.env.KITE_MODEL ?? "deepseek-flash"]) : [o.env.KITE_MODEL ?? "deepseek-flash"];
+    return {
+      needsSetup: false, canStoreSecrets, default: `${id}/${models[0]}`,
+      providers: [{ id, hasKey: true, models, stored: false, ...(preset ? { preset: id } : {}),
+        kind: o.env.KITE_KIND ?? preset?.kind ?? "openai-chat", baseUrl: o.env.KITE_BASE_URL ?? preset?.baseUrl,
+        isDefault: true, defaultModel: models[0] }],
+    };
   }
-  const providers = Object.entries(cfg.providers).map(([id, e]): ProviderStatus => ({
-    id,
-    hasKey: !!(e.apiKey || (e.apiKeyEnv && o.env[e.apiKeyEnv]) || isLocalUrl(e.baseUrl)),
-    models: Array.isArray(e.models) ? (id.startsWith("deepseek") || e.preset?.startsWith("deepseek") ? migrateModels(e.models) : e.models) : [],
-    stored: stored.has(id),
-  }));
-  return { needsSetup: !providers.some((p) => p.hasKey && p.models.length > 0), providers, canStoreSecrets };
+  const def = validDefault(cfg, o.env);
+  const providers = Object.entries(cfg.providers).map(([id, e]): ProviderStatus => {
+    const r = resolveEntry(id, e);
+    const isDefault = !!def && def.startsWith(id + "/");
+    return {
+      id,
+      hasKey: hasKeyOf(e, o.env),
+      models: modelsOf(id, e),
+      stored: stored.has(id),
+      ...(e.preset ? { preset: e.preset } : {}),
+      kind: r.kind,
+      ...(r.baseUrl ? { baseUrl: r.baseUrl } : {}),
+      isDefault,
+      ...(isDefault ? { defaultModel: def!.slice(id.length + 1) } : {}),
+    };
+  });
+  return { needsSetup: !providers.some((p) => p.hasKey && p.models.length > 0), providers, canStoreSecrets, ...(def ? { default: def } : {}) };
 }
 
 function safeSecrets(home: string): SecretsFile { try { return readSecrets(home); } catch { return { version: 1, entries: {} }; } }
+
+/* ---------- 多服务商共用小逻辑（纯函数/只读写 config+secrets，方便单测） ---------- */
+
+const cleanModels = (models: string[] | undefined): string[] => {
+  if (models !== undefined && !Array.isArray(models)) throw new Error("模型列表参数不对");
+  return [...new Set((models ?? []).map((m) => (typeof m === "string" ? m.trim() : "")).filter(Boolean))];
+};
+
+function modelsOf(id: string, e: ProviderEntry): string[] {
+  if (!Array.isArray(e.models)) return [];
+  return id.startsWith("deepseek") || e.preset?.startsWith("deepseek") ? migrateModels(e.models) : [...e.models];
+}
+
+function hasKeyOf(e: ProviderEntry, env: NodeJS.ProcessEnv): boolean {
+  const baseUrl = e.baseUrl ?? (presetOf(e.preset)?.baseUrl);
+  return !!(e.apiKey || (e.apiKeyEnv && env[e.apiKeyEnv]) || isLocalUrl(baseUrl));
+}
+
+/** 条目解析后的接口类型/地址（预设补齐） */
+function resolveEntry(id: string, e: ProviderEntry): { kind: string; baseUrl?: string } {
+  const preset = presetOf(e.preset);
+  return { kind: e.kind ?? preset?.kind ?? "openai-chat", baseUrl: e.baseUrl ?? preset?.baseUrl };
+}
+
+/** config.default 是否还指向一个存在的服务+模型（deepseek 旧名先迁移再比） */
+function validDefault(cfg: ConfigFile, _env: NodeJS.ProcessEnv): string | undefined {
+  if (!cfg.default || !cfg.providers) return undefined;
+  const slash = cfg.default.indexOf("/");
+  if (slash <= 0) return undefined;
+  const provider = cfg.default.slice(0, slash);
+  const entry = cfg.providers[provider];
+  if (!entry) return undefined;
+  let model = cfg.default.slice(slash + 1);
+  if (provider.startsWith("deepseek") || entry.preset?.startsWith("deepseek"))
+    model = migrateModels([model])[0] ?? model;
+  return modelsOf(provider, entry).includes(model) ? `${provider}/${model}` : undefined;
+}
+
+/** 默认模型回退：优先有 key 又有模型的服务，其次任意有模型的；preferred 服务排最前 */
+function fallbackDefault(providers: Record<string, ProviderEntry>, env: NodeJS.ProcessEnv, preferred?: string): string | undefined {
+  const ids = Object.keys(providers).sort((a, b) => (a === preferred ? -1 : b === preferred ? 1 : 0));
+  for (const wantKey of [true, false])
+    for (const id of ids) {
+      const e = providers[id]!;
+      const models = modelsOf(id, e);
+      if (models.length && (!wantKey || hasKeyOf(e, env))) return `${id}/${models[0]}`;
+    }
+  return undefined;
+}
+
+function checkProviderName(provider: string): string {
+  const name = typeof provider === "string" ? provider.trim() : "";
+  if (!/^[A-Za-z0-9._-]{1,40}$/.test(name)) throw new Error("服务名只能用字母、数字、点、横线、下划线");
+  return name;
+}
+
+function checkKind(kind: string | undefined): ProviderKind | undefined {
+  if (kind === undefined) return undefined;
+  if (!PROVIDER_KINDS.includes(kind as ProviderKind)) throw new Error(`不认识的接口类型：${kind}（可用：${PROVIDER_KINDS.join("、")}）`);
+  return kind as ProviderKind;
+}
+
+/**
+ * 把 preset/kind/baseUrl 写进条目：与预设完全一致就只存 preset（地址以后跟官方走），
+ * 用户改过地址或类型就存显式 kind+baseUrl 并去掉 preset，免得下次读出来被预设覆盖。
+ */
+function applyEndpoint(next: ProviderEntry, input: { preset?: string; kind?: string; baseUrl?: string }): void {
+  for (const k of ["preset", "kind", "baseUrl"] as const)
+    if (input[k] !== undefined && typeof input[k] !== "string") throw new Error(`参数 ${k} 不对`);
+  const kind = checkKind(input.kind);
+  if (input.preset) {
+    const def = presetOf(input.preset);
+    if (!def) throw new Error(`不认识的预设 ${input.preset}（可用：${Object.keys(PRESETS).join("、")}）`);
+    const baseUrl = input.baseUrl ? normalizeBaseUrl(input.baseUrl) : def.baseUrl;
+    if (baseUrl === def.baseUrl && (!kind || kind === def.kind)) {
+      next.preset = input.preset; delete next.kind; delete next.baseUrl;
+    } else {
+      delete next.preset; next.baseUrl = baseUrl; next.kind = kind ?? def.kind;
+    }
+    return;
+  }
+  if (input.baseUrl || kind) {
+    const baseUrl = input.baseUrl ? normalizeBaseUrl(input.baseUrl)
+      : next.baseUrl ?? (presetOf(next.preset)?.baseUrl);
+    if (!baseUrl) throw new Error("自定义服务需要填接口地址（baseUrl）");
+    const oldKind = next.kind ?? (presetOf(next.preset)?.kind);
+    delete next.preset; next.baseUrl = baseUrl; next.kind = kind ?? oldKind ?? "openai-chat";
+  }
+}
+
+/** 保存后定默认：显式要求 > 原默认还有效 > 回退到（优先本服务）第一个可用模型 */
+function settleDefault(cfg: ConfigFile, providers: Record<string, ProviderEntry>, env: NodeJS.ProcessEnv,
+  o: { provider: string; models: string[]; makeDefault?: boolean; defaultModel?: string }): string | undefined {
+  if (o.makeDefault || o.defaultModel) {
+    const model = o.defaultModel?.trim() || o.models[0]!;
+    if (!o.models.includes(model)) throw new Error(`默认模型 ${model} 不在勾选的模型列表里`);
+    return `${o.provider}/${model}`;
+  }
+  return validDefault({ ...cfg, providers }, env) ?? fallbackDefault(providers, env, o.provider);
+}
 
 export interface SaveKeyInput {
   /** 服务名，默认 deepseek */
@@ -115,6 +254,11 @@ export interface SaveKeyInput {
   baseUrl?: string;
   models?: string[];
   key: string;
+  /** 保存后把这个服务设为默认（defaultModel 缺省用勾选的第一个） */
+  makeDefault?: boolean;
+  defaultModel?: string;
+  /** 界面提示主进程：重启后重新打开设置页（从管理页新增时用；不落盘） */
+  reopenSetup?: boolean;
 }
 
 /**
@@ -123,39 +267,43 @@ export interface SaveKeyInput {
  * 返回服务名和默认模型，调用方随后重启内核服务让它读到新配置。
  */
 export async function saveApiKey(o: { configFile: string; home: string; env: NodeJS.ProcessEnv; cipher: Cipher }, input: SaveKeyInput): Promise<{ provider: string; model: string }> {
-  const key = input.key.trim();
+  const key = typeof input.key === "string" ? input.key.trim() : "";
   if (!key) throw new Error("API key 不能为空");
-  if (/\s/.test(key)) throw new Error("API key 里不应该有空格或换行，请检查是否复制完整");
+  if (/\s/.test(key) || key.length > 4096) throw new Error("API key 里不应该有空格或换行，请检查是否复制完整");
   if (!await o.cipher.available()) throw new Error("这台电脑上无法加密保存 key，请改用环境变量（见使用说明）");
-  const provider = (input.provider ?? "deepseek").trim();
-  if (!/^[A-Za-z0-9._-]{1,40}$/.test(provider)) throw new Error("服务名只能用字母、数字、点、横线、下划线");
-  const preset = input.preset ?? (input.baseUrl || input.kind ? undefined : provider in PRESET_MODELS ? provider : undefined);
-  if (!preset && !input.baseUrl) throw new Error("自定义服务需要填接口地址（baseUrl）");
-  if (input.baseUrl) { try { new URL(input.baseUrl); } catch { throw new Error("接口地址不是合法的网址"); } }
+  const provider = checkProviderName(input.provider ?? "deepseek");
 
   const cfg: ConfigFile = readJson<ConfigFile>(o.configFile) ?? {};
   const providers = { ...(cfg.providers ?? {}) };
   const old = providers[provider] ?? {};
-  const picked = input.models?.filter((m) => m.trim()).map((m) => m.trim())
-    ?? (old.models?.length ? old.models : preset ? PRESET_MODELS[preset] : undefined);
+  // 没写 preset 也没写地址时：服务名本身是预设名就按预设；已有条目就沿用它的地址
+  const preset = input.preset
+    ?? (!input.baseUrl && !input.kind && provider in PRESETS ? provider : undefined);
+  if (!preset && !input.baseUrl && !old.baseUrl && !old.preset)
+    throw new Error("自定义服务需要填接口地址（baseUrl）");
+
+  const picked = input.models !== undefined ? cleanModels(input.models)
+    : old.models?.length ? cleanModels(old.models)
+    : preset ? PRESET_MODELS[preset] : undefined;
   const models = picked && (preset?.startsWith("deepseek") || provider.startsWith("deepseek")) ? migrateModels(picked) : picked;
-  if (!models?.length) throw new Error("请至少填一个模型名");
+  if (!models?.length)
+    throw new Error(preset && !(preset in PRESET_MODELS)
+      ? "请先点「测试连接」拉取模型列表并勾选，或手动填一个模型名"
+      : "请至少填一个模型名");
   const envName = secretEnvName(provider);
   const next: ProviderEntry = { ...old, apiKeyEnv: envName, models };
   delete next.apiKey;
-  if (preset) { next.preset = preset; delete next.kind; delete next.baseUrl; }
-  else { delete next.preset; next.baseUrl = input.baseUrl; next.kind = input.kind ?? old.kind ?? "openai-chat"; }
+  applyEndpoint(next, { preset, kind: input.kind, baseUrl: input.baseUrl });
   providers[provider] = next;
+  const def = settleDefault(cfg, providers, o.env, { provider, models, makeDefault: input.makeDefault, defaultModel: input.defaultModel });
 
   // 先写密文，再写配置：哪怕第二步失败，也不会出现“配置指向一个不存在的 key”
   const sec = readSecrets(o.home);
   sec.entries[provider] = { enc: (await o.cipher.encrypt(key)).toString("base64") };
   writeJsonAtomic(secretsPath(o.home), sec);
-  const oldDef = cfg.default?.replace(/\/deepseek-(chat|reasoner|v4-flash)$/, "/deepseek-flash");
-  const def = oldDef && Object.keys(providers).some((p) => oldDef.startsWith(p + "/")) ? oldDef : `${provider}/${models[0]}`;
-  writeJsonAtomic(o.configFile, { ...cfg, default: def, providers });
+  writeJsonAtomic(o.configFile, { ...cfg, ...(def ? { default: def } : {}), providers });
   o.env[envName] = key; // 本进程立刻可用
-  return { provider, model: models[0]! };
+  return { provider, model: (input.makeDefault || input.defaultModel) && def ? def.slice(provider.length + 1) : models[0]! };
 }
 
 /** 删掉某个服务的已存 key（config.json 里的服务条目保留，只是没 key 了） */
@@ -166,6 +314,126 @@ export function removeApiKey(o: { home: string; env: NodeJS.ProcessEnv }, provid
   writeJsonAtomic(secretsPath(o.home), sec);
   delete o.env[secretEnvName(provider)];
   return true;
+}
+
+export interface UpdateProviderInput {
+  provider: string;
+  preset?: string; kind?: string; baseUrl?: string;
+  models?: string[];
+  makeDefault?: boolean; defaultModel?: string;
+  reopenSetup?: boolean;
+}
+
+/** 改已有服务（模型勾选/地址/类型/默认），不动已存 key；换 key 走 saveApiKey */
+export function updateProvider(o: { configFile: string; env: NodeJS.ProcessEnv }, input: UpdateProviderInput): { provider: string; model: string; default?: string } {
+  const provider = checkProviderName(input.provider ?? "");
+  const cfg: ConfigFile = readJson<ConfigFile>(o.configFile) ?? {};
+  const providers = { ...(cfg.providers ?? {}) };
+  const old = providers[provider];
+  if (!old) throw new Error(`找不到服务 ${provider}，可能已经被删掉了`);
+  const next: ProviderEntry = { ...old };
+  applyEndpoint(next, input);
+  if (input.models !== undefined) {
+    const picked = cleanModels(input.models);
+    if (!picked.length) throw new Error("请至少保留一个模型（全不选的话这个服务就没法用了）");
+    next.models = provider.startsWith("deepseek") || next.preset?.startsWith("deepseek") ? migrateModels(picked) : picked;
+  }
+  const models = modelsOf(provider, next);
+  if (!models.length) throw new Error("请至少填一个模型名");
+  providers[provider] = next;
+  const def = settleDefault(cfg, providers, o.env, { provider, models, makeDefault: input.makeDefault, defaultModel: input.defaultModel });
+  const out: ConfigFile = { ...cfg, providers };
+  if (def) out.default = def; else delete out.default;
+  writeJsonAtomic(o.configFile, out);
+  return { provider, model: models[0]!, ...(def ? { default: def } : {}) };
+}
+
+/** 把某个已有模型设为默认 */
+export function setDefaultModel(o: { configFile: string }, providerRaw: string, modelRaw: string): { default: string } {
+  const provider = checkProviderName(providerRaw ?? "");
+  const cfg: ConfigFile = readJson<ConfigFile>(o.configFile) ?? {};
+  const entry = cfg.providers?.[provider];
+  if (!entry) throw new Error(`找不到服务 ${provider}，可能已经被删掉了`);
+  let model = typeof modelRaw === "string" ? modelRaw.trim() : "";
+  if (provider.startsWith("deepseek") || entry.preset?.startsWith("deepseek")) model = migrateModels([model])[0] ?? model;
+  if (!modelsOf(provider, entry).includes(model)) throw new Error(`模型 ${modelRaw} 不在服务 ${provider} 的模型列表里`);
+  const def = `${provider}/${model}`;
+  writeJsonAtomic(o.configFile, { ...cfg, default: def });
+  return { default: def };
+}
+
+/**
+ * 删除一个服务：config 条目 + 已存 key 一起删。
+ * 删的是当前默认时，默认自动回退到下一个可用服务，并在 warning 里明说；一个不剩时清掉 default。
+ */
+export function removeProvider(o: { configFile: string; home: string; env: NodeJS.ProcessEnv }, providerRaw: string): { provider: string; default?: string; warning: string } {
+  const provider = checkProviderName(providerRaw ?? "");
+  const cfg: ConfigFile = readJson<ConfigFile>(o.configFile) ?? {};
+  const providers = { ...(cfg.providers ?? {}) };
+  const hadEntry = provider in providers;
+  const sec = readSecrets(o.home);
+  if (!hadEntry && !sec.entries[provider]) throw new Error(`找不到服务 ${provider}，可能已经被删掉了`);
+  const wasDefault = !!validDefault(cfg, o.env)?.startsWith(provider + "/");
+  delete providers[provider];
+  if (sec.entries[provider]) { delete sec.entries[provider]; writeJsonAtomic(secretsPath(o.home), sec); }
+  delete o.env[secretEnvName(provider)];
+  const def = validDefault({ ...cfg, providers }, o.env) ?? fallbackDefault(providers, o.env);
+  const out: ConfigFile = { ...cfg, providers };
+  if (def) out.default = def; else delete out.default;
+  writeJsonAtomic(o.configFile, out);
+  const warning = !def
+    ? `已删除 ${provider}；现在没有可用服务了，请新增一个`
+    : wasDefault ? `已删除 ${provider}；它原来是默认服务，默认模型已改为 ${def}`
+    : `已删除 ${provider}`;
+  return { provider, ...(def ? { default: def } : {}), warning };
+}
+
+export interface FetchModelsInput {
+  /** 已有服务名：没填 key 时用已存 key（key 只在主进程里，不回界面） */
+  provider?: string;
+  preset?: string; kind?: string; baseUrl?: string;
+  /** 新填的 key（测试连接用，不落盘、不记录） */
+  key?: string;
+}
+
+/**
+ * IPC 入参校验 + 解析拉模型列表的目标。渲染进程传什么都先过这里：
+ * baseUrl 必须是 http/https（normalizeBaseUrl 把关），kind 必须在白名单，
+ * key 不许带空格。返回的 apiKey 只许主进程拿去发请求，不许回传/记日志。
+ */
+export function resolveFetchTarget(o: { configFile: string; env: NodeJS.ProcessEnv }, raw: unknown): { provider?: string; kind: ProviderKind; baseUrl: string; apiKey: string } {
+  if (!raw || typeof raw !== "object") throw new Error("测试连接的参数不对");
+  const input = raw as Record<string, unknown>;
+  const str = (k: string, max = 2048): string | undefined => {
+    const v = input[k];
+    if (v === undefined || v === null || v === "") return undefined;
+    if (typeof v !== "string" || v.length > max) throw new Error(`参数 ${k} 不对`);
+    return v.trim() || undefined;
+  };
+  const provider = str("provider", 64) ? checkProviderName(str("provider", 64)!) : undefined;
+  const preset = str("preset", 64);
+  const presetDef = presetOf(preset);
+  if (preset && !presetDef) throw new Error(`不认识的预设 ${preset}`);
+  const kind = checkKind(str("kind", 64)) ?? presetDef?.kind;
+  let baseUrl = str("baseUrl") ?? presetDef?.baseUrl;
+  const key = str("key", 4096);
+  if (key && /\s/.test(key)) throw new Error("API key 里不应该有空格或换行，请检查是否复制完整");
+
+  let entry: ProviderEntry | undefined;
+  if (provider) {
+    const cfg = readJson<ConfigFile>(o.configFile);
+    entry = cfg?.providers?.[provider];
+  }
+  if (!baseUrl && entry) baseUrl = resolveEntry(provider!, entry).baseUrl;
+  if (!baseUrl) throw new Error("请先填接口地址（baseUrl），或选一个预设");
+  const resolvedKind = kind ?? (entry ? checkKind(resolveEntry(provider!, entry).kind) : undefined) ?? "openai-chat";
+  let apiKey = key ?? "";
+  if (!apiKey && entry) apiKey = entry.apiKey ?? (entry.apiKeyEnv ? o.env[entry.apiKeyEnv] : undefined) ?? o.env[secretEnvName(provider!)] ?? "";
+  if (!apiKey && !isLocalUrl(baseUrl))
+    throw new Error(provider && entry
+      ? `服务 ${provider} 还没有保存 key，请先填 key 再测试连接`
+      : "请先填 API key 再测试连接");
+  return { ...(provider ? { provider } : {}), kind: resolvedKind, baseUrl: normalizeBaseUrl(baseUrl), apiKey };
 }
 
 /** 启动时：把所有已存 key 解密进环境变量。解不开的（换了电脑/换了 Windows 账户）跳过并返回名字 */

@@ -495,10 +495,12 @@ function ThoughtPreview({ s, t, full }: { s: Step; t: number; full: boolean }) {
   const n = shown.length;
   let scroll = 0;
   for (let i = 1; i < n; i++) scroll += spR(t - shown[i]![0]!.at, "ui");
-  const height = (1 + Math.min(scroll, VIS - 1)) * LH;
-  const offset = height - LH - scroll * LH;
+  // 固定视口高度（VIS 行）：行数增长只在区内上移/渐隐，不再把下方内容顶下去。
+  // 行位与旧版长满时一致：前 VIS 行顶对齐，之后新行出现时整体平滑上移一行。
+  const height = VIS * LH + 6;
+  const offset = -Math.max(0, scroll - (VIS - 1)) * LH;
   return (
-    <div className="thought" style={{ height: height + 6 }}>
+    <div className="thought" style={{ height }}>
       <div className="thin" style={{ transform: `translateY(${offset}px)` }}>
         {shown.map((l, i) => {
           const fromEnd = n - 1 - i;

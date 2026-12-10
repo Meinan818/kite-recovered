@@ -2,6 +2,7 @@
 import type { ChatMessage } from "@kite/providers";
 import type { AgentMode, Effort, ModelRef, PermissionMode, KiteEvent } from "@kite/protocol";
 import { ChangeTracker } from "./changes.ts";
+import type { ReadCacheEntry } from "@kite/tools";
 
 export interface Session {
   id: string;
@@ -14,6 +15,19 @@ export interface Session {
   changes: ChangeTracker;
   /** 最近一次模型调用后的上下文占用（token），压缩判断用 */
   contextUsed?: number;
+  /** 读文件去重缓存（会话级；压缩后清空，见 agent.maybeCompact） */
+  readCache: Map<string, ReadCacheEntry>;
+  /**
+   * 冻结的系统提示词：首轮拼好后整个会话不再重拼。
+   * 一是省得每轮重读 AGENTS.md；二是字节稳定——系统提示词在请求最前面，
+   * 它一变，后面整段历史的提示词缓存全失效。AGENTS.md 改了要新会话才生效。
+   */
+  promptCache?: string;
+  /**
+   * promptCache 里写明的审批档位。用户中途切档时不重拼系统提示词（保缓存前缀），
+   * 由 agent 在下一轮前追加一条档位变更提示进历史（只追加，不改已发内容）。
+   */
+  promptPermission?: PermissionMode;
   /** 用户点过“总是允许”的工具名 */
   alwaysAllow: Set<string>;
   /** 正在等用户回复的审批：approvalId → 哪个工具 + 回调 */
@@ -36,6 +50,7 @@ export function newSession(id: string, cwd: string, model: ModelRef, effort: Eff
     id, cwd, model, effort,
     permission: "ask",
     messages: [],
+    readCache: new Map(),
     changes: new ChangeTracker(cwd),
     alwaysAllow: new Set(),
     pending: new Map(),

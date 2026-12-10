@@ -22,7 +22,7 @@ import { migrateModelId, normalizeEffort, type Effort, type ModelRef, type Permi
 
 /** 配置文件里一个模型服务的写法 */
 export interface ProviderEntry {
-  /** 内置预设名（deepseek / deepseek-anthropic），省去写 kind 和 baseUrl */
+  /** 内置预设名（deepseek / openai / anthropic / openrouter / deepseek-anthropic），省去写 kind 和 baseUrl */
   preset?: string;
   kind?: ProviderKind;
   baseUrl?: string;
@@ -84,9 +84,47 @@ function build(id: string, e: ProviderEntry, env: NodeJS.ProcessEnv): { provider
   const baseUrl = e.baseUrl ?? preset?.baseUrl;
   if (!baseUrl) throw new Error(`服务 ${id}：需要 baseUrl 或 preset`);
   const apiKey = e.apiKey ?? (e.apiKeyEnv ? env[e.apiKeyEnv] : undefined) ?? "";
-  const raw = e.models?.length ? e.models : (preset ? ["deepseek-flash", "deepseek-v4-pro"] : []);
+  // 只有 DeepSeek 预设有既有默认模型；其它预设不编造清单，models 要自己写（可用 kite providers test 拉列表看）
+  const raw = e.models?.length ? e.models : (e.preset?.startsWith("deepseek") ? ["deepseek-flash", "deepseek-v4-pro"] : []);
   const models = (preset?.baseUrl.includes("api.deepseek.com") || id.startsWith("deepseek")) ? migrateModels(raw) : raw;
   return { provider: createProvider({ id, kind, baseUrl, apiKey }), models };
+}
+
+/** 一条已配置服务的解析结果（kite providers 用；apiKey 只供内部发请求，绝不打印） */
+export interface ConfiguredProvider {
+  id: string; preset?: string; kind: ProviderKind; baseUrl: string;
+  models: string[]; hasKey: boolean; isDefault: boolean; defaultModel?: string;
+  apiKey: string;
+}
+
+/** 列出已配置服务（配置文件优先，没有就退回环境变量那一条），不造 Provider 实例 */
+export function listConfiguredProviders(file: ConfigFile | undefined, env: NodeJS.ProcessEnv = process.env): ConfiguredProvider[] {
+  const entries: Record<string, ProviderEntry> = file?.providers ?? {
+    [env.KITE_PROVIDER ?? "deepseek"]: {
+      ...(PRESETS[(env.KITE_PROVIDER ?? "deepseek") as keyof typeof PRESETS] ? { preset: env.KITE_PROVIDER ?? "deepseek" } : {}),
+      ...(env.KITE_KIND ? { kind: env.KITE_KIND as ProviderKind } : {}),
+      ...(env.KITE_BASE_URL ? { baseUrl: env.KITE_BASE_URL } : {}),
+      apiKey: env.KITE_API_KEY ?? env.DEEPSEEK_API_KEY,
+      models: env.KITE_MODEL ? [env.KITE_MODEL]
+        : (env.KITE_PROVIDER && env.KITE_PROVIDER !== "deepseek" && PRESETS[env.KITE_PROVIDER as keyof typeof PRESETS] ? [] : ["deepseek-flash"]),
+    },
+  };
+  const def = file?.default;
+  return Object.entries(entries).map(([id, e]) => {
+    const preset = e.preset ? (PRESETS as Record<string, { kind: ProviderKind; baseUrl: string }>)[e.preset] : undefined;
+    if (e.preset && !preset) throw new Error(`服务 ${id}：不认识的预设 ${e.preset}（可用：${Object.keys(PRESETS).join("、")}）`);
+    const kind = e.kind ?? preset?.kind ?? "openai-chat";
+    const baseUrl = e.baseUrl ?? preset?.baseUrl;
+    if (!baseUrl) throw new Error(`服务 ${id}：需要 baseUrl 或 preset`);
+    const apiKey = e.apiKey ?? (e.apiKeyEnv ? env[e.apiKeyEnv] : undefined) ?? "";
+    const raw = e.models?.length ? e.models : (e.preset?.startsWith("deepseek") ? ["deepseek-flash", "deepseek-v4-pro"] : []);
+    const models = (preset?.baseUrl.includes("api.deepseek.com") || id.startsWith("deepseek")) ? migrateModels(raw) : raw;
+    const isDefault = !!def && def.startsWith(id + "/");
+    const local = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])([:/]|$)/.test(baseUrl);
+    return { id, ...(e.preset ? { preset: e.preset } : {}), kind, baseUrl, models,
+      hasKey: !!apiKey || local, isDefault,
+      ...(isDefault ? { defaultModel: def!.slice(id.length + 1) } : {}), apiKey };
+  });
 }
 
 /** 把配置文件（可能没有）+ 环境变量合成最终配置。env 里的 KITE_MODEL 优先于文件里的 default。 */
@@ -98,7 +136,8 @@ export function resolveConfig(file: ConfigFile | undefined, env: NodeJS.ProcessE
       ...(env.KITE_KIND ? { kind: env.KITE_KIND as ProviderKind } : {}),
       ...(env.KITE_BASE_URL ? { baseUrl: env.KITE_BASE_URL } : {}),
       apiKey: env.KITE_API_KEY ?? env.DEEPSEEK_API_KEY ?? "",
-      models: [env.KITE_MODEL ?? "deepseek-flash"],
+      models: env.KITE_MODEL ? [env.KITE_MODEL]
+        : (env.KITE_PROVIDER && env.KITE_PROVIDER !== "deepseek" && PRESETS[env.KITE_PROVIDER as keyof typeof PRESETS] ? [] : ["deepseek-flash"]),
     },
   };
   const providers: Record<string, Provider> = {};
@@ -158,7 +197,8 @@ export const HELP = `Kite — 你自己的 coding agent
   --sessions             列出这个目录里的历史会话
   --standalone           不连本机共享后台服务，用私有内核（默认会自动找到或拉起共享服务，
                          多个终端/桌面看到同一批会话）
-子命令：kite serve（只起后台服务）、kite exec "任务"（非交互，同样默认走共享服务）
+子命令：kite serve（只起后台服务）、kite exec "任务"（非交互，同样默认走共享服务）、
+        kite providers（列出已配置的模型服务）、kite providers test [服务名]（拉模型列表测连接，不打印 key）
 配置：~/.kite/config.json（多个模型服务、可在界面里 /model 切换）；
       没有配置文件时读环境变量 KITE_PROVIDER / KITE_BASE_URL / KITE_API_KEY / KITE_MODEL / KITE_KIND，或 DEEPSEEK_API_KEY
 界面内输入 / 查看命令；输入 @ 可引用文件，例如 “看看 @src/app.ts 有什么问题”。

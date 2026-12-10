@@ -58,7 +58,7 @@ test("anthropic：system 拆出、tool_result 放进 user、流式工具调用",
   assert.equal(r.reasoning, "嗯");
   assert.equal(r.text, "改一下");
   assert.deepEqual(r.toolCalls, [{ id: "t9", name: "edit_file", args: { path: "b.ts" } }]);
-  assert.deepEqual(r.usage, { inputTokens: 50, outputTokens: 12, cachedTokens: 30 });
+  assert.deepEqual(r.usage, { inputTokens: 80, outputTokens: 12, cachedTokens: 30 }); // 50 未缓存 + 30 缓存读 = 总输入
   assert.equal(r.stopReason, "tool_use");
   const req = s.requests[0]!;
   assert.equal(req.path, "/v1/messages");

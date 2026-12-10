@@ -26,10 +26,15 @@ export function globToRegExp(glob: string): RegExp {
   return new RegExp("^" + re + "$");
 }
 
+/** 搜索瘦身：默认 50 条（以前 100），显式要更多也封顶 200；50 条足够判断分布，不够就收窄范围 */
+export const SEARCH_DEFAULT_RESULTS = 50;
+export const SEARCH_MAX_RESULTS = 200;
+export const FIND_MAX_RESULTS = 200;
+
 /** 内容搜索（正则） */
 export const search: Tool<{ pattern: string; path?: string; glob?: string; ignore_case?: boolean; max_results?: number }> = {
   name: "search",
-  description: "在文件内容里按正则搜索，返回 文件:行号:内容。可用 glob 限制文件（如 **/*.ts）。",
+  description: "在文件内容里按正则搜索，返回 文件:行号:内容（默认最多 50 条）。可用 glob 限制文件（如 **/*.ts）；结果太多时收窄 pattern/glob/path，不要一次全捞。",
   parameters: {
     type: "object",
     properties: {
@@ -37,7 +42,7 @@ export const search: Tool<{ pattern: string; path?: string; glob?: string; ignor
       path: { type: "string", description: "起始目录，默认工作目录根" },
       glob: { type: "string", description: "只搜匹配的文件，如 src/**/*.ts" },
       ignore_case: { type: "boolean" },
-      max_results: { type: "integer", description: "默认 100" },
+      max_results: { type: "integer", description: "默认 50，最大 200" },
     },
     required: ["pattern"],
   },
@@ -48,7 +53,7 @@ export const search: Tool<{ pattern: string; path?: string; glob?: string; ignor
     let re: RegExp;
     try { re = new RegExp(a.pattern, a.ignore_case ? "i" : ""); } catch (e) { throw new Error(`正则写错了：${(e as Error).message}`); }
     const gre = a.glob ? globToRegExp(a.glob) : null;
-    const max = a.max_results ?? 100;
+    const max = Math.min(Math.max(1, Math.floor(a.max_results ?? SEARCH_DEFAULT_RESULTS) || SEARCH_DEFAULT_RESULTS), SEARCH_MAX_RESULTS);
     const hits: string[] = [];
     let files = 0;
     outer: for await (const f of walk(root)) {
@@ -67,7 +72,7 @@ export const search: Tool<{ pattern: string; path?: string; glob?: string; ignor
       }
     }
     return {
-      content: hits.length ? hits.join("\n") + (hits.length >= max ? `\n…（已达 ${max} 条上限）` : "") : "没有匹配",
+      content: hits.length ? hits.join("\n") + (hits.length >= max ? `\n…（已达 ${max} 条上限，可能还有更多；收窄 pattern/glob/path，或加大 max_results）` : "") : "没有匹配",
       summary: `搜索 “${a.pattern}”：${hits.length} 处匹配（扫了 ${files} 个文件）`,
     };
   },
@@ -91,8 +96,13 @@ export const findFiles: Tool<{ glob: string; path?: string }> = {
     for await (const f of walk(root)) {
       const rel = display(ctx.cwd, f);
       if (gre.test(rel) || gre.test(path.basename(rel))) out.push(rel);
-      if (out.length >= 500) break;
+      if (out.length > FIND_MAX_RESULTS) break; // 多找一个，用来知道是不是被截断了
     }
-    return { content: out.sort().join("\n") || "没有找到", summary: `找到 ${out.length} 个匹配 ${a.glob} 的文件` };
+    const capped = out.length > FIND_MAX_RESULTS;
+    const shown = out.slice(0, FIND_MAX_RESULTS).sort();
+    return {
+      content: (shown.join("\n") || "没有找到") + (capped ? `\n…（超过 ${FIND_MAX_RESULTS} 个，只显示前 ${FIND_MAX_RESULTS} 个；收窄 glob/path）` : ""),
+      summary: `找到 ${capped ? "超过 " + FIND_MAX_RESULTS : out.length} 个匹配 ${a.glob} 的文件`,
+    };
   },
 };

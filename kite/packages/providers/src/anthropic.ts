@@ -56,8 +56,9 @@ export function anthropic(cfg: ProviderConfig): Provider {
         const j = JSON.parse(msg.data);
         switch (j.type) {
           case "message_start":
-            inputTokens = j.message?.usage?.input_tokens ?? 0;
+            // Anthropic 的 input_tokens 不含缓存读写，统一成含缓存的总输入（与 OpenAI 格式一致，缓存命中率才不超 100%）
             cached = j.message?.usage?.cache_read_input_tokens ?? 0;
+            inputTokens = (j.message?.usage?.input_tokens ?? 0) + cached + (j.message?.usage?.cache_creation_input_tokens ?? 0);
             break;
           case "content_block_start":
             if (j.content_block?.type === "tool_use") tools.set(j.index, { id: j.content_block.id, name: j.content_block.name, args: "" });

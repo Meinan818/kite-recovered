@@ -6,10 +6,35 @@ import type { Provider, ChatMessage } from "@kite/providers";
 
 export const COMPACT_RATIO = 0.8;
 const KEEP_USER_TURNS = 2;
+
+/**
+ * 压缩策略按窗口大小分档：
+ * - 小窗口（≤128K 量级）：80% 触发、保留最近 2 轮——余量小，必须早压、多腾地方；
+ * - 大窗口（1M）：90% 才触发（还剩 100K 余量，比小窗口的整个窗口都大）、保留最近 6 轮原文，
+ *   摘要的原料预算和篇幅也放大。以前 1M 模型被当 128K 用，102K 就压缩、只留 2 轮，
+ *   既频繁又丢细节；现在一次压缩能撑很久，压缩后保留的尾巴也更完整。
+ */
+export interface CompactPolicy {
+  /** 用到窗口的这个比例就触发压缩 */
+  ratio: number;
+  /** 压缩后保留最近几轮用户消息原文 */
+  keepUserTurns: number;
+  /** 喂给总结模型的原料字符上限 */
+  summaryMaxChars: number;
+  /** 摘要目标字数 */
+  summaryWords: number;
+}
+
+export function compactPolicy(limit: number): CompactPolicy {
+  if (limit >= 512_000) return { ratio: 0.9, keepUserTurns: 6, summaryMaxChars: 240_000, summaryWords: 1500 };
+  if (limit >= 256_000) return { ratio: 0.85, keepUserTurns: 4, summaryMaxChars: 120_000, summaryWords: 1000 };
+  return { ratio: COMPACT_RATIO, keepUserTurns: KEEP_USER_TURNS, summaryMaxChars: 60_000, summaryWords: 600 };
+}
 const SUMMARY_PREFIX = "【此前对话的摘要（自动压缩生成）】\n";
 
-export const shouldCompact = (used: number, limit: number, ratio = COMPACT_RATIO): boolean =>
-  limit > 0 && used >= limit * ratio;
+/** ratio 不给就按窗口大小取策略值（大窗口 90%、小窗口 80%） */
+export const shouldCompact = (used: number, limit: number, ratio?: number): boolean =>
+  limit > 0 && used >= limit * (ratio ?? compactPolicy(limit).ratio);
 
 /** 找到保留段起点：倒数第 KEEP_USER_TURNS 条用户消息；不足则返回 0（无可压缩） */
 export function cutIndex(messages: ChatMessage[], keep = KEEP_USER_TURNS): number {
@@ -32,16 +57,17 @@ export function renderForSummary(messages: ChatMessage[], maxChars = 60000): str
   return out;
 }
 
-const INSTRUCTION =
-  "请把上面这段编程对话压缩成一份交接摘要，供继续工作的你自己读。必须包含：1) 用户的目标与约束；2) 已完成的事（涉及的文件路径、关键改动）；3) 未完成/下一步；4) 重要发现（报错、决定、命令）。用中文，条目化，不超过 600 字，不要寒暄。";
+const instruction = (words: number) =>
+  `请把上面这段编程对话压缩成一份交接摘要，供继续工作的你自己读。必须包含：1) 用户的目标与约束；2) 已完成的事（涉及的文件路径、关键改动）；3) 未完成/下一步；4) 重要发现（报错、决定、命令）。用中文，条目化，不超过 ${words} 字，不要寒暄。`;
 
 /**
  * 压缩 messages：返回新历史 [摘要, ...最近几轮]；无可压缩或总结失败返回 null（调用方原样继续）。
  */
 export async function compactMessages(
-  provider: Provider, model: string, messages: ChatMessage[], signal?: AbortSignal,
+  provider: Provider, model: string, messages: ChatMessage[], signal?: AbortSignal, limit = 0,
 ): Promise<ChatMessage[] | null> {
-  const cut = cutIndex(messages);
+  const policy = compactPolicy(limit);
+  const cut = cutIndex(messages, policy.keepUserTurns);
   if (cut <= 0) return null;
   const old = messages.slice(0, cut), recent = messages.slice(cut);
   let summary = "";
@@ -50,7 +76,7 @@ export async function compactMessages(
       model, tools: [], effort: "low", signal,
       messages: [
         { role: "system", content: "你是负责压缩编程对话上下文的助手。" },
-        { role: "user", content: `${renderForSummary(old)}\n\n---\n${INSTRUCTION}` },
+        { role: "user", content: `${renderForSummary(old, policy.summaryMaxChars)}\n\n---\n${instruction(policy.summaryWords)}` },
       ],
     })) if (ev.type === "text") summary += ev.text;
   } catch { return null; }

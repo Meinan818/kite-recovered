@@ -12,6 +12,7 @@ import { runTurn, type Draft } from "./agent.ts";
 import { newSession, type Session } from "./session.ts";
 import { titleOf, type SessionSnapshot } from "./store.ts";
 import { planTool, PLAN_TOOL } from "./plan.ts";
+import { contextLimitForModel } from "./model-limit.ts";
 import { ToolRegistry as Registry } from "@kite/tools";
 import { agentTools, childPrompt, summarize, type AgentRecord, SPAWN_AGENT, WAIT_AGENT } from "./subagents.ts";
 import type { AgentMode } from "@kite/protocol";
@@ -21,7 +22,11 @@ export interface KernelOptions {
   providers: Record<string, Provider>;
   /** 不给就用内置七个工具 + update_plan */
   registry?: ToolRegistry;
-  /** 上下文窗口大小，默认 128000 */
+  /**
+   * 上下文窗口大小覆盖值。不给则按会话当前模型算（deepseek-flash/v4-pro 是 1M，未知模型保守 128K，
+   * 见 contextLimitForModel）；显式给了就以它为准（演示/测试用）。
+   * 注意：调用方若写死传 128000，会把 1M 模型的窗口压回 128K——别传死值。
+   */
   contextLimit?: number;
   /** 是否给主会话 spawn_agent / wait_agent 两个工具（后台子 agent），默认 true */
   subagents?: boolean;
@@ -178,7 +183,7 @@ export class Kernel implements KernelLike {
   /* ---- 内部 ---- */
   private startTurn(s: Session, provider: Provider, text: string, images: ImagePart[] = []) {
     s.running = runTurn({
-      session: s, provider, registry: this.registryFor(s), contextLimit: this.opts.contextLimit ?? 128_000,
+      session: s, provider, registry: this.registryFor(s), contextLimit: this.opts.contextLimit ?? contextLimitForModel(s.model.model),
       emit: (d) => this.emit(s, d), newId: (p) => `${p}_${randomUUID().slice(0, 8)}`,
     }, text, images).finally(() => { s.running = undefined; });
   }

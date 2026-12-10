@@ -96,19 +96,23 @@ export async function fetchText(url: string, signal?: AbortSignal, fetchImpl: ty
 
 const get = fetchText;
 
+/** 网页正文默认约 20K 字（文档页一页读完的量级），显式要更多也封顶 40K，防整站塞进历史 */
+export const WEB_FETCH_DEFAULT_CHARS = 20_000;
+export const WEB_FETCH_MAX_CHARS = 40_000;
+
 export const webFetch: Tool<{ url: string; max_chars?: number }> = {
   name: "web_fetch",
-  description: "抓取一个网页并返回可读文本（HTML 会去掉标签）。用于读文档、报错说明。",
-  parameters: { type: "object", properties: { url: { type: "string" }, max_chars: { type: "integer", description: "默认 12000" } }, required: ["url"] },
+  description: "抓取一个网页并返回可读文本（HTML 会去掉标签，默认最多约 20K 字）。用于读文档、报错说明。",
+  parameters: { type: "object", properties: { url: { type: "string" }, max_chars: { type: "integer", description: "默认 20000，最大 40000" } }, required: ["url"] },
   risk: "read",
   title: (a) => `正在读取网页 ${a.url}`,
   async run(a, ctx) {
     if (!/^https?:\/\//i.test(a.url)) throw new Error("只支持 http(s) 链接");
     const raw = await get(a.url, ctx.signal);
     const text = /<html|<body|<div/i.test(raw) ? htmlToText(raw) : raw;
-    const max = a.max_chars ?? 12000;
+    const max = Math.min(Math.max(1, Math.floor(a.max_chars ?? WEB_FETCH_DEFAULT_CHARS) || WEB_FETCH_DEFAULT_CHARS), WEB_FETCH_MAX_CHARS);
     const cut = text.length > max;
-    return { content: cut ? text.slice(0, max) + "\n…（已截断）" : text, summary: `读取了网页（${Math.min(text.length, max)} 字）` };
+    return { content: cut ? text.slice(0, max) + "\n…（已截断，全文共 ${text.length} 字；需要后半部分请加大 max_chars）" : text, summary: `读取了网页（${Math.min(text.length, max)} 字）` };
   },
 };
 
@@ -122,6 +126,6 @@ export const webSearch: Tool<{ query: string; max_results?: number }> = {
     const html = await get("https://html.duckduckgo.com/html/?q=" + encodeURIComponent(a.query), ctx.signal);
     const rs = parseDuckResults(html).slice(0, a.max_results ?? 8);
     if (!rs.length) return { content: "没有搜到结果。", summary: "没有结果" };
-    return { content: rs.map((r, i) => `${i + 1}. ${r.title}\n${r.url}\n${r.snippet}`).join("\n\n"), summary: `搜到 ${rs.length} 条结果` };
+    return { content: rs.map((r, i) => `${i + 1}. ${r.title.slice(0, 200)}\n${r.url}\n${r.snippet.slice(0, 500)}`).join("\n\n"), summary: `搜到 ${rs.length} 条结果` };
   },
 };

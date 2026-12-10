@@ -2,7 +2,13 @@ import { spawn } from "node:child_process";
 import type { Tool } from "../types.ts";
 import { resolveInside } from "../paths.ts";
 
-const MAX_OUT = 64 * 1024;
+/**
+ * 回给模型的输出上限约 16KB（以前 64KB 且只留头部：测试失败的汇总在尾部，反而被截掉）。
+ * 头尾各留一半，中间省略并注明字数；终端标签的流式输出不受影响，仍是全文。
+ */
+export const MAX_COMMAND_OUTPUT = 16 * 1024;
+const HEAD_KEEP = MAX_COMMAND_OUTPUT / 2;
+const TAIL_KEEP = MAX_COMMAND_OUTPUT - HEAD_KEEP;
 
 /**
  * 取适合当前系统的 shell：Windows 用 cmd（兼容性最好），其他用 sh。
@@ -19,7 +25,7 @@ export function shellFor(command: string, platform: string = process.platform, c
 /** 运行命令：实时把输出推给终端标签；超时或用户中断时杀掉整个进程 */
 export const runCommand: Tool<{ command: string; cwd?: string; timeout_sec?: number }> = {
   name: "run_command",
-  description: "在工作目录运行一条 shell 命令（编译、测试、git 等），返回退出码和输出。默认超时 120 秒。",
+  description: "在工作目录运行一条 shell 命令（编译、测试、git 等），返回退出码和输出（上限约 16KB，超了保留头尾、省略中间）。默认超时 120 秒。输出太长时请自己收窄：加 | head / | tail / 只跑单个测试文件。",
   parameters: {
     type: "object",
     properties: {
@@ -40,14 +46,21 @@ export const runCommand: Tool<{ command: string; cwd?: string; timeout_sec?: num
     return new Promise((resolve) => {
       // detached：Unix 下让它自成进程组，超时能连子进程一起杀
       const child = spawn(cmd, args, { cwd, env: process.env, detached: process.platform !== "win32", windowsVerbatimArguments: !!windowsVerbatimArguments, stdio: ["ignore", "pipe", "pipe"] });
-      let out = "";
-      let truncated = false;
+      let head = "", tail = "", total = 0;
       let reason: "" | "timeout" | "abort" = "";
       child.stdout.setEncoding("utf8");
       child.stderr.setEncoding("utf8");
       const push = (s: string) => {
         ctx.onOutput?.(s);
-        if (out.length < MAX_OUT) out += s; else truncated = true;
+        total += s.length;
+        if (head.length < HEAD_KEEP) head += s.slice(0, HEAD_KEEP - head.length);
+        tail = (tail + s).slice(-TAIL_KEEP);
+      };
+      /** 拼回给模型的输出：没超限给全文；超限给头+省略说明+尾 */
+      const outText = (): string => {
+        if (total <= HEAD_KEEP) return head;
+        if (total <= MAX_COMMAND_OUTPUT) return head + tail.slice(tail.length - (total - HEAD_KEEP));
+        return head + "\n…（输出过长，中间省略 " + (total - HEAD_KEEP - TAIL_KEEP) + " 字；需要中间部分请收窄命令重跑，如加 | grep / | head / | tail）…\n" + tail;
       };
       child.stdout.on("data", push);
       child.stderr.on("data", push);
@@ -61,12 +74,12 @@ export const runCommand: Tool<{ command: string; cwd?: string; timeout_sec?: num
       const finish = (code: number | null, err?: Error) => {
         clearTimeout(timer);
         ctx.signal?.removeEventListener("abort", onAbort);
-        const tail = truncated ? "\n…（输出过长，后面部分已省略）" : "";
+        const out = outText();
         if (err) return resolve({ content: `无法启动命令：${err.message}`, isError: true, summary: "命令启动失败" });
-        if (reason === "timeout") return resolve({ content: `${out}${tail}\n[超时 ${timeoutMs / 1000}s，已终止]`, isError: true, summary: "命令超时" });
-        if (reason === "abort") return resolve({ content: `${out}${tail}\n[已被用户中断]`, isError: true, summary: "命令已中断" });
+        if (reason === "timeout") return resolve({ content: `${out}\n[超时 ${timeoutMs / 1000}s，已终止]`, isError: true, summary: "命令超时" });
+        if (reason === "abort") return resolve({ content: `${out}\n[已被用户中断]`, isError: true, summary: "命令已中断" });
         resolve({
-          content: `[退出码 ${code}]\n${out}${tail}`,
+          content: `[退出码 ${code}]\n${out}`,
           isError: code !== 0,
           summary: code === 0 ? "命令成功" : `命令失败（退出码 ${code}）`,
         });

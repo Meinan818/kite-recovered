@@ -27,6 +27,7 @@ import { Palette, type PalItem, type PalState } from "./Palette.tsx";
 import { PetStage } from "./PetStage.tsx";
 import { PetSettingsPop, drawCrabIcon } from "./PetSettings.tsx";
 import { isComposingKey } from "./keys.ts";
+import { BOTTOM_THRESHOLD, FrameBatcher, distanceToBottom, isBatchable, lerpSettled, lerpStep, mergeDeltaBatch, nextFollow, type TimedEvent } from "./scroll.ts";
 import { petAgentOf, petPulses, parsePrefs, effectiveMotion, PREFS_KEY, DEFAULT_PREFS, type PetPrefs } from "./pets.ts";
 import { THEME, WIN_INSET, SPRING, rimAngle, applyTheme, savedTheme, themeName, THEME_KEY, type ThemeName } from "./theme.ts";
 
@@ -59,6 +60,8 @@ interface UI {
   queue: Timed[]; seq: number; demo?: DemoRun; focusFile?: string;
   toast?: { text: string; at: number; err?: boolean };
   winW: number; chatH: number; dockH: number; compH: number;
+  /** 滚动锚定：stick=贴底跟随新内容；distBottom=当前距底 px；progTop=lerp 上次自己写的 scrollTop（区分程序滚动与用户滚动） */
+  stick: boolean; distBottom: number; progTop: number; prevTop: number; scrollRaf: number; scrollLast: number;
 }
 
 const params = new URLSearchParams(location.search);
@@ -94,7 +97,7 @@ export function App() {
       menu: { open: false, at: -9, closeAt: -8, sel: 0, selAt: -9, y: new Spring(0), hv: -1 },
       theme: { name: themeName(), at: -9 }, apK: 0, pset: { open: false, at: -9, closeAt: -8 },
       lastAct: t, cur: { x: -100, y: -100, at: -9, shown: -9, downs: [] }, expanded: new Set(), folds: new Map(), queue: [], seq: 0,
-      winW: innerWidth - WIN_INSET.side * 2, chatH: 800, dockH: 140, compH: 106,
+      winW: innerWidth - WIN_INSET.side * 2, chatH: 800, dockH: 140, compH: 106, stick: true, distBottom: 0, progTop: -1, prevTop: 0, scrollRaf: 0, scrollLast: 0,
     };
   }
   const u = ui.current;
@@ -121,9 +124,51 @@ export function App() {
   const toast = (text: string, err = false) => { u.toast = { text, at: now(), err }; };
   const setTab = (i: TabIx, at = now(), manual = false) => { if (u.tab !== i) { u.tab = i; u.tabAt = at; } if (manual) u.manualTab = true; };
 
+  /* ---------- 滚动锚定：贴底才跟随，跟随用 rAF lerp 平滑逼近，不再每帧硬 snap ---------- */
+  const stopScrollAnim = () => { if (u.scrollRaf) cancelAnimationFrame(u.scrollRaf); u.scrollRaf = 0; };
+  const kickScroll = () => {
+    const el = scroller.current;
+    if (!el || !u.stick) return;
+    if (REC || sysReduced) { // 录屏逐帧推进 / 减少动态：直接到位，不做插值
+      el.scrollTop = el.scrollHeight;
+      u.progTop = el.scrollTop;
+      u.distBottom = distanceToBottom(el);
+      return;
+    }
+    if (u.scrollRaf) return; // 已在逼近中：目标每帧重读 scrollHeight，新内容长出来会自动跟上
+    u.scrollLast = performance.now();
+    const step = (ms: number) => {
+      u.scrollRaf = 0;
+      const node = scroller.current;
+      if (!node || !u.stick) return; // 用户上滑了：立刻停，绝不拽回
+      const dt = Math.min(50, Math.max(0, ms - u.scrollLast));
+      u.scrollLast = ms;
+      const target = Math.max(0, node.scrollHeight - node.clientHeight);
+      node.scrollTop = lerpStep(node.scrollTop, target, dt || 16.7);
+      u.progTop = node.scrollTop;
+      u.distBottom = distanceToBottom(node);
+      if (!lerpSettled(node.scrollTop, target)) u.scrollRaf = requestAnimationFrame(step);
+    };
+    u.scrollRaf = requestAnimationFrame(step);
+  };
+  /** 恢复贴底跟随（自己发消息 / 点“回到底部”）：平滑滚回底部，之后新内容继续跟随 */
+  const followBottom = () => { u.stick = true; kickScroll(); };
+  useEffect(() => () => { if (u.scrollRaf) cancelAnimationFrame(u.scrollRaf); }, []);
+
+  /* ---------- 流式 delta 合批：同一帧内的多个 token 只 dispatch 一轮 ---------- */
+  const batcher = useRef<FrameBatcher<TimedEvent> | null>(null);
+  if (!batcher.current) {
+    batcher.current = new FrameBatcher<TimedEvent>(
+      (cb) => requestAnimationFrame(cb),
+      (items) => { for (const x of mergeDeltaBatch(items)) dispatch({ type: "event", e: x.e, t: x.at }); },
+    );
+  }
+
   /* ---------- 事件进来：折叠进状态 + 驱动右栏自动跟随 ---------- */
   const onEvent = (e: KiteEvent, at = now()) => {
-    dispatch({ type: "event", e, t: at });
+    // delta 先攒到下一帧合批（录屏模式逐帧确定性推进，不合批）；其余事件先刷掉攒着的 delta 再立即生效，顺序不乱
+    if (!REC && isBatchable(e)) batcher.current!.push({ e, at });
+    else { batcher.current!.flushNow(); dispatch({ type: "event", e, t: at }); }
     if (e.type !== "usage") { u.lastAct = at; u.sleepAt = undefined; }
     const auto = (i: TabIx) => { if (!u.manualTab) setTab(i, at); };
     if (e.type === "turn.started") u.manualTab = false;
@@ -235,7 +280,7 @@ export function App() {
     const msg = raw.trim(); if (!msg) return;
     if (sRef.current.busy) { toast("上一个任务还在进行，先等它结束或点停止（输入已保留）", true); return; }
     const at = now(); act();
-    setText(""); dispatch({ type: "user", text: msg, t: at });
+    setText(""); dispatch({ type: "user", text: msg, t: at }); followBottom(); // 自己发的消息：滚回底部并恢复跟随
     if (DEMO) { if (!sRef.current.busy) { u.demo = demoScript(); enqueue(u.demo.before, at); } }
     else send({ type: "message.send", sessionId: sid.current, text: msg });
   };
@@ -412,14 +457,15 @@ export function App() {
     addEventListener("resize", on);
     return () => removeEventListener("resize", on);
   }, []);
-  // 量对话区和输入区的高度（欢迎页居中要用）；对话变长时贴底滚动（用户往上翻了就不打扰）
-  const lastH = useRef(0);
+  // 量对话区和输入区的高度（欢迎页居中要用）；内容变长时仅在贴底跟随状态下平滑跟上，
+  // 用户上滑查看时不打扰（stick 由 scroll/wheel 事件维护，见 scroll.ts 的 nextFollow）
   useLayoutEffect(() => {
     if (chatRef.current) u.chatH = chatRef.current.offsetHeight;
     if (dockRef.current) u.dockH = dockRef.current.offsetHeight;
     if (compRef.current && u.apK <= 0.001) u.compH = compRef.current.offsetHeight; // 审批变形时高度是算出来的，不回量
     const el = scroller.current; if (!el) return;
-    if (el.scrollHeight !== lastH.current) { if (lastH.current - el.scrollTop - el.clientHeight < 80) el.scrollTop = el.scrollHeight; lastH.current = el.scrollHeight; }
+    u.distBottom = distanceToBottom(el);
+    if (u.stick) kickScroll();
   });
 
   /* ==================== 每帧算样子 ==================== */
@@ -627,7 +673,17 @@ export function App() {
             </div>
           )}
 
-          <div className="scroll" ref={scroller} style={{ visibility: sent ? "visible" : "hidden" }}>
+          <div className="scroll" ref={scroller} style={{ visibility: sent ? "visible" : "hidden" }}
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              u.distBottom = distanceToBottom(el);
+              const was = u.stick;
+              u.stick = nextFollow(u.stick, el, u.progTop, u.prevTop); // 程序滚动不改状态；用户上滑脱离、滚回底部附近自动恢复
+              u.prevTop = el.scrollTop;
+              if (was && !u.stick) stopScrollAnim();
+              if (!was && u.stick) kickScroll();
+            }}
+            onWheel={(e) => { if (e.deltaY < 0 && u.stick) { u.stick = false; stopScrollAnim(); } }}>
             <div className="thread" style={{ width: cw }}>
               {s.turns.map((turn, i) => (
                 <TurnView key={turn.id} turn={turn} t={t} latest={i === s.turns.length - 1} changes={s.changes} changesAt={s.changesAt} browser={s.browser} waiting={!!s.approval}
@@ -639,6 +695,13 @@ export function App() {
               ))}
             </div>
           </div>
+
+          {/* 上滑查看时出现的回到底部提示（贴底跟随中不出现） */}
+          {sent && !u.stick && u.distBottom >= BOTTOM_THRESHOLD && (
+            <button className="back-bottom" onClick={() => { act(); followBottom(); }} title="回到底部">
+              <Icon name="caretD" size={12} color="currentColor" />回到底部
+            </button>
+          )}
 
           {/* 输入区：玻璃外壳里上面是审批面板（从上沿长出来），下面是输入框 */}
           <div className="dock" ref={dockRef} style={{ transform: `translateX(-50%) translateY(${dockY}px)` }}>

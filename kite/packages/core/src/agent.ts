@@ -5,10 +5,10 @@
  */
 import type { ImagePart, Provider, ChatMessage, ToolCall, Usage } from "@kite/providers";
 import type { ToolRegistry, Tool } from "@kite/tools";
-import { resolveInside } from "@kite/tools";
+import { resolveInside, clipMiddle } from "@kite/tools";
 import type { KiteEvent, PermissionMode, StepKind } from "@kite/protocol";
 import type { Session } from "./session.ts";
-import { systemPrompt } from "./prompt.ts";
+import { systemPrompt, describePermission } from "./prompt.ts";
 import { compactMessages, shouldCompact } from "./compact.ts";
 import { PLAN_TOOL, normalizePlan, thoughtTitle } from "./plan.ts";
 
@@ -26,6 +26,13 @@ export interface TurnDeps {
   maxRounds?: number;
   newId(prefix: string): string;
 }
+
+/**
+ * 工具结果进历史前的总上限兜底（字）：各内置工具已有自己的上限（读 32KB、命令 16KB、网页 20K 字），
+ * 这里防的是没上限的来源（MCP 工具、模型显式要的超大范围等）一次塞爆历史。
+ * 头尾保留、中间省略并注明字数；40K 字略高于内置工具的最大单次输出，正常结果不会被二次截断。
+ */
+export const MAX_TOOL_RESULT_CHARS = 40_000;
 
 /** 工具名 → 前端图标种类。没登记的归 other。 */
 const KIND_BY_TOOL: Record<string, StepKind> = {
@@ -95,7 +102,17 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
 /** 一轮模型调用：把流式结果翻译成 think 步骤 + answer.delta + usage */
 async function modelRound(deps: TurnDeps, turnId: string, signal: AbortSignal) {
   const { session: s, provider, registry, emit, newId } = deps;
-  const messages: ChatMessage[] = [{ role: "system", content: systemPrompt(s.cwd) }, ...s.messages];
+  // 系统提示词首轮拼好后冻结（见 Session.promptCache）：字节稳定，提示词缓存才命中得了
+  if (!s.promptCache) {
+    s.promptCache = systemPrompt(s.cwd, { permission: s.permission });
+    s.promptPermission = s.permission;
+  } else if (s.promptPermission !== s.permission) {
+    // 中途切档不重拼系统提示词（会让整段历史缓存失效）；追加一条变更提示，只追加不改旧内容
+    const p = describePermission(s.permission);
+    s.messages.push({ role: "user", content: `（系统提示：审批档位已切换为${p.label}。${p.desc}）` });
+    s.promptPermission = s.permission;
+  }
+  const messages: ChatMessage[] = [{ role: "system", content: s.promptCache }, ...s.messages];
   const t0 = Date.now();
   let text = "", reasoning = "";
   const toolCalls: ToolCall[] = [];
@@ -143,13 +160,18 @@ async function modelRound(deps: TurnDeps, turnId: string, signal: AbortSignal) {
   closeThink();
 
   if (usage) {
-    s.contextUsed = usage.inputTokens + usage.outputTokens;
+    // OpenAI 格式 inputTokens 含缓存命中；Anthropic 格式 input_tokens 不含 cache_read，
+    // 命中数甚至能大于 inputTokens。cached > input 时只能是后者，总量要把命中加回去，
+    // 命中率也封顶 1，免得底栏显示出 >100%。根治应在 providers 层把 inputTokens 统一成总量。
+    const inputTotal = usage.cachedTokens > usage.inputTokens
+      ? usage.inputTokens + usage.cachedTokens : usage.inputTokens;
+    s.contextUsed = inputTotal + usage.outputTokens;
     const secs = Math.max((Date.now() - t0) / 1000, 0.001);
     emit({
       type: "usage",
       tokensPerSecond: Math.round((usage.outputTokens / secs) * 10) / 10,
-      cacheHitRate: usage.inputTokens > 0 ? Math.round((usage.cachedTokens / usage.inputTokens) * 1000) / 1000 : 0,
-      contextUsed: usage.inputTokens + usage.outputTokens,
+      cacheHitRate: inputTotal > 0 ? Math.min(1, Math.round((usage.cachedTokens / inputTotal) * 1000) / 1000) : 0,
+      contextUsed: inputTotal + usage.outputTokens,
       contextLimit: deps.contextLimit,
       outputTokens: usage.outputTokens,
     });
@@ -168,8 +190,9 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal):
   const args = (call.args ?? {}) as Record<string, any>;
   const finish = (summary: string, ok: boolean, stats?: { added: number; removed: number }) =>
     emit({ type: "step.finished", stepId, summary, ok, ...(stats ? { stats } : {}), durationMs: Date.now() - t0 });
+  // 入历史前统一过总上限兜底截断（见 MAX_TOOL_RESULT_CHARS）
   const reply = (content: string, isError?: boolean) =>
-    s.messages.push({ role: "tool", callId: call.id, content, ...(isError ? { isError } : {}) });
+    s.messages.push({ role: "tool", callId: call.id, content: clipMiddle(content, MAX_TOOL_RESULT_CHARS, "工具结果"), ...(isError ? { isError } : {}) });
 
   emit({ type: "step.started", stepId, kind: kindOf(call.name) });
   let title = `正在调用 ${call.name}`;
@@ -202,7 +225,7 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal):
   }
 
   const res = await registry.execute(call.name, call.args, {
-    cwd: s.cwd, signal, sessionId: s.id,
+    cwd: s.cwd, signal, sessionId: s.id, readCache: s.readCache,
     onOutput: (chunk) => emit({ type: "terminal.output", stepId, chunk }),
   });
   reply(res.content, res.isError);
@@ -221,14 +244,18 @@ function patchDanglingToolCalls(messages: ChatMessage[]): void {
   }
 }
 
-/** 上一轮上下文占用到 80% 就先压缩历史（用一个“压缩上下文”步骤让前端看得见） */
+/** 上一轮上下文占用到触发比例（小窗口 80%、1M 窗口 90%，见 compactPolicy）就先压缩历史 */
 async function maybeCompact(deps: TurnDeps, signal: AbortSignal): Promise<void> {
   const { session: s, provider, emit, newId } = deps;
   if (!shouldCompact(s.contextUsed ?? 0, deps.contextLimit)) return;
   const stepId = newId("step"), t0 = Date.now();
   emit({ type: "step.started", stepId, kind: "other" });
   emit({ type: "step.title", stepId, title: "正在压缩上下文" });
-  const next = await compactMessages(provider, s.model.model, s.messages, signal);
-  if (next) { s.messages = next; s.contextUsed = 0; }
+  const next = await compactMessages(provider, s.model.model, s.messages, signal, deps.contextLimit);
+  if (next) {
+    s.messages = next; s.contextUsed = 0;
+    // 旧工具结果已被摘要替代：读去重缓存必须清空，否则短提示会指向模型看不到的内容
+    s.readCache.clear();
+  }
   emit({ type: "step.finished", stepId, summary: next ? "已压缩上下文" : "无需压缩", ok: !!next, durationMs: Date.now() - t0 });
 }

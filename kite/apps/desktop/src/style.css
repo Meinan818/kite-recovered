@@ -3954,3 +3954,54 @@ button.item.on:hover { background: var(--s2); color: var(--t1); }
   color: var(--accent); border: 1px solid var(--accent-a, var(--accent));
   border-radius: 999px; padding: 3px 7px 3px 8px;
 }
+
+/* 流式不跳屏：滚动锚定 / 回到底部 / 标题单行固定行高 */
+.scroll {
+  /* 关掉浏览器自带滚动锚定：跟随与否只由 App 的锚定逻辑说了算，两套机制打架会跳 */
+  overflow-anchor: none;
+}
+.back-bottom {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--dockH, 150px) + 28px);
+  transform: translateX(-50%);
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 13px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  color: var(--t2);
+  background: var(--s1);
+  box-shadow:
+    inset 0 0 0 1px var(--line),
+    var(--hi-1);
+  -webkit-backdrop-filter: blur(24px);
+  backdrop-filter: blur(24px);
+  white-space: nowrap;
+  transition:
+    background 0.2s,
+    color 0.2s,
+    transform 0.25s var(--ease-spring);
+}
+.back-bottom:hover {
+  background: var(--s2);
+  color: var(--t1);
+  transform: translateX(-50%) translateY(-1px);
+}
+/* 步骤标题：单行截断 + 固定行高，解码/换标题动画只动 transform/opacity/filter，不改行高 */
+.atx {
+  height: 26px;
+  line-height: 26px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.atx.live {
+  overflow-x: clip;
+  overflow-y: visible;
+}
+.dc {
+  line-height: inherit;
+}

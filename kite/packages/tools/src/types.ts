@@ -6,6 +6,12 @@
 /** 风险等级：内核据此决定要不要弹审批。read 免审；write 在“每次询问”模式下要审；exec 同理且更谨慎。 */
 export type Risk = "read" | "write" | "exec";
 
+/** 一次 read_file 的指纹：同路径+同范围+mtime/size 没变 = 内容和上次读到的一模一样 */
+export interface ReadCacheEntry {
+  mtimeMs: number;
+  size: number;
+}
+
 /** 工具执行时拿到的环境 */
 export interface ToolContext {
   /** 工作目录（所有相对路径以它为根，文件工具不允许跳出它） */
@@ -16,6 +22,12 @@ export interface ToolContext {
   sessionId?: string;
   /** 流式输出（运行命令时，终端标签实时显示用） */
   onOutput?: (chunk: string) => void;
+  /**
+   * 会话级读文件去重缓存（内核按会话持有、每轮传入；不传则不去重）。
+   * 重复读未修改的同范围文件只回一句短提示，省得全文在历史里贴第二遍、白烧 token。
+   * 历史被压缩（旧结果被摘要替代）时内核必须清空它，否则提示会指向模型已经看不到的内容。
+   */
+  readCache?: Map<string, ReadCacheEntry>;
 }
 
 /** 工具执行结果：content 回给模型；其余给前端画界面用 */

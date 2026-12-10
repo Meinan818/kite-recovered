@@ -39,7 +39,16 @@ ctrl+b 收起/放回侧栏（终端窄于 110 列自动收起）· ctrl+t 计划
     "deepseek": { "preset": "deepseek", "apiKeyEnv": "DEEPSEEK_API_KEY", "models": ["deepseek-flash", "deepseek-v4-pro"] },
     "my-relay": { "kind": "openai-chat", "baseUrl": "https://relay.example.com/v1", "apiKey": "sk-...", "models": ["gpt-4.1"] } } }
 ```
+预设 `preset` 可选 `deepseek` / `openai` / `anthropic` / `openrouter`（官方地址+接口类型自动填，
+只填 key；`models` 以服务商 `/models` 实际返回为准，DeepSeek 预设不写 models 时用既有默认两个）。
+自定义中转站写 `kind`（`openai-chat` / `openai-responses` / `anthropic`）+ `baseUrl`，带不带 `/v1` 都行。
 没有这个文件时读环境变量。`KITE_CONFIG` 可指到别的路径。
+
+## 子命令：kite providers
+- `kite providers`：列出已配置服务（预设/自定义、地址、是否默认、模型），不打印 key。
+- `kite providers test [服务名]`：逐个（或只测一个）拉模型列表测连接，报模型数和耗时；
+  401/403 说 key 不对，404 说地址不对，超时/连不上分别说清。有失败退出码为 1。
+  key 从 config 的 `apiKey`/`apiKeyEnv` 或环境变量读，只进请求头。
 
 ## 斜杠命令
 输入 `/` 会列出并联想，Tab 补全：/help /model /effort /permission /clear /diff /undo /commit /exit。

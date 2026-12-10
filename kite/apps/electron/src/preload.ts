@@ -5,7 +5,7 @@
  */
 import { contextBridge, ipcRenderer } from "electron";
 import { IPC, type WindowAction } from "./ipc.ts";
-import type { SaveKeyInput, SetupStatus } from "./settings.ts";
+import type { FetchModelsInput, SaveKeyInput, SetupStatus, UpdateProviderInput } from "./settings.ts";
 
 export interface KiteInfo {
   version: string;
@@ -30,6 +30,21 @@ const api = {
     saveApiKey: (input: SaveKeyInput): Promise<{ ok: true; provider: string; model: string; reloaded: boolean } | { ok: false; error: string }> =>
       ipcRenderer.invoke(IPC.saveApiKey, input),
     removeApiKey: (provider: string): Promise<boolean> => ipcRenderer.invoke(IPC.removeApiKey, provider),
+    /** 测试连接 = 拉模型列表（主进程发请求，key 不回显、不进日志）；已有服务可只传 provider 用已存 key */
+    fetchModels: (input: FetchModelsInput): Promise<
+      { ok: true; models: string[]; elapsedMs: number; url: string } | { ok: false; error: string; code?: string }> =>
+      ipcRenderer.invoke(IPC.fetchModels, input),
+    /** 改已有服务（模型/地址/默认），不动已存 key；成功后主进程重启内核并重开设置页 */
+    updateProvider: (input: UpdateProviderInput): Promise<
+      { ok: true; provider: string; model: string; default?: string; reloaded: boolean; warning?: string } | { ok: false; error: string }> =>
+      ipcRenderer.invoke(IPC.updateProvider, input),
+    /** 删除服务（条目+已存 key）；删默认时回退并在 warning 里说明 */
+    removeProvider: (provider: string): Promise<
+      { ok: true; provider: string; default?: string; warning: string; reloaded: boolean } | { ok: false; error: string }> =>
+      ipcRenderer.invoke(IPC.removeProvider, provider),
+    setDefaultModel: (provider: string, model: string): Promise<
+      { ok: true; default: string; reloaded: boolean; warning?: string } | { ok: false; error: string }> =>
+      ipcRenderer.invoke(IPC.setDefaultModel, provider, model),
   },
   /** 选工作目录（系统对话框），取消返回 null */
   pickFolder: (): Promise<string | null> => ipcRenderer.invoke(IPC.pickFolder),
