@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { reduce, initial, type State } from "../src/store.ts";
-import { petAgentOf, petPulses, parsePrefs, parseMemory, effectiveMotion } from "../src/pets.ts";
+import { petAgentOf, petPulses, parsePrefs, serializePrefs, parseMemory, effectiveMotion } from "../src/pets.ts";
 import type { KiteEvent } from "@kite/protocol";
 
 let seq = 0;
@@ -35,10 +35,17 @@ test("出错 / 完成计数：失败步骤算出错，用户拒绝审批不算",
 });
 
 test("设置：坏数据回默认，迷你蟹夹在 0–3；动效 auto 跟随系统", () => {
-  assert.deepEqual(parsePrefs("not json"), { pets: true, minis: 3, motion: "auto", weather: true, props: true, ambient: "auto" });
+  assert.deepEqual(parsePrefs("not json"), { pets: true, minis: 3, motion: "auto", weather: false, props: true, ambient: "auto" });
   assert.equal(parsePrefs('{"minis":9}').minis, 3);
   assert.equal(parsePrefs('{"motion":"off","weather":false}').motion, "off");
   assert.equal(effectiveMotion("auto", true), "reduced"); assert.equal(effectiveMotion("auto", false), "full"); assert.equal(effectiveMotion("off", false), "off");
   assert.deepEqual(parseMemory('{"kiteStar":true}'), { kiteStar: true, snowman: undefined });
   assert.equal(parseMemory(null).kiteStar, false);
+});
+
+test("季节特效默认关：旧版存的 weather:true 不算数，新版存过（fxv=2）才认", () => {
+  assert.equal(parsePrefs(null).weather, false);
+  assert.equal(parsePrefs('{"weather":true}').weather, false);
+  assert.equal(parsePrefs(serializePrefs({ ...parsePrefs(null), weather: true })).weather, true);
+  assert.equal(parsePrefs(serializePrefs({ ...parsePrefs(null), weather: false })).weather, false);
 });

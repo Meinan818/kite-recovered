@@ -32,17 +32,21 @@ export function petPulses(s: State): { errors: number; done: number } {
 
 /** 设置（存 localStorage kite.pets）：motion = auto 时跟随系统“减少动态效果” */
 export interface PetPrefs extends Omit<PetSettings, "motion"> { motion: Motion | "auto"; ambient: AmbientSetting }
-export const DEFAULT_PREFS: PetPrefs = { pets: true, minis: 3, motion: "auto", weather: true, props: true, ambient: "auto" };
+/** 季节特效（雪 / 霜）默认关（2026-12-11 性能优先）；只有新版存过的开关（带 fxv: 2）才算用户自己打开的 */
+export const DEFAULT_PREFS: PetPrefs = { pets: true, minis: 3, motion: "auto", weather: false, props: true, ambient: "auto" };
+export const PREFS_VERSION = 2;
+/** 存盘：带上版本号，下次读才认 weather 开关 */
+export const serializePrefs = (p: PetPrefs): string => JSON.stringify({ ...p, fxv: PREFS_VERSION });
 export const PREFS_KEY = "kite.pets", MEMORY_KEY = "kite.pets.memory";
 
 export function parsePrefs(raw: string | null): PetPrefs {
   try {
-    const o = JSON.parse(raw ?? "{}") as Partial<PetPrefs>;
+    const o = JSON.parse(raw ?? "{}") as Partial<PetPrefs> & { fxv?: number };
     return {
       pets: typeof o.pets === "boolean" ? o.pets : true,
       minis: typeof o.minis === "number" ? Math.max(0, Math.min(3, Math.round(o.minis))) : 3,
       motion: o.motion === "full" || o.motion === "reduced" || o.motion === "off" ? o.motion : "auto",
-      weather: typeof o.weather === "boolean" ? o.weather : true,
+      weather: o.fxv === PREFS_VERSION && typeof o.weather === "boolean" ? o.weather : false,
       props: typeof o.props === "boolean" ? o.props : true,
       ambient: AMBIENT_MODES.includes(o.ambient as AmbientSetting) ? (o.ambient as AmbientSetting) : o.weather === false ? "off" : "auto",
     };

@@ -1,17 +1,19 @@
 /**
  * 右栏：文件 / 浏览器 / 改动 / 终端 四个标签。
- * 标签下的滑动胶囊用弹簧追位置和宽度；切换时新视图带一点上浮 + 虚化淡入。
+ * 标签下的滑动胶囊用 CSS transform 过渡追位置；切换时新视图上浮淡入（CSS，只动 transform / opacity）。
+ * 标签位置只在标签变化 / 尺寸变化（ResizeObserver）时量一次，不再每次渲染读布局。
  */
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CheckpointInfo, FileChange } from "@kite/protocol";
 import type { Stamped } from "./store.ts";
-import { eo, prog, spr, Spring } from "./anim.ts";
+import { now } from "./clock.ts";
+import { Elapsed } from "./Elapsed.tsx";
 import { parseDiff, pairWords, splitDiffRows, changedNewLines } from "./diff.ts";
 import type { VerifyState } from "./sidebar.ts";
-import { Icon, Canvas, DiffBlocks, Rim, basename } from "./ui.tsx";
+import { Icon, Canvas, DiffBlocks, basename } from "./ui.tsx";
 import { drawGrid } from "./pixels.ts";
 import { CRAB } from "@kite/assets";
-import { CRAB_MAP, SPRING, THEME, rimAngle } from "./theme.ts";
+import { CRAB_MAP, THEME } from "./theme.ts";
 import type { IconName } from "./icons.ts";
 
 export type TabIx = 0 | 1 | 2 | 3 | 4 | 5;
@@ -28,6 +30,8 @@ export interface PanelProps {
   demo?: boolean;
   /** 浏览器标签入口：真模式接系统 Edge/Chrome 的真实截图，演示模式才是预录帧 */
   showBrowser?: boolean;
+  /** 右栏收起（宽度为 0）：前后两次都收起就跳过重渲染 */
+  hidden?: boolean;
   /** 命令面板里选中的文件：文件树高亮它 */
   focus?: string;
   onRevert: (path?: string) => void; onCommit: () => void;
@@ -87,7 +91,7 @@ function FilesView({ tree, changes, changesAt, t, project, branch, focus, fileVi
   const key = (p: string) => p.split("/").filter(Boolean).map((s, i, a) => (i < a.length - 1 || p.endsWith("/") ? "0" : "1") + s).join("/");
   paths.sort((a, b) => (key(a) < key(b) ? -1 : 1));
   const last = focus ?? (changes.length ? changes[changes.length - 1]!.path : "");
-  const flag = prog(t, changesAt + 0.2, 0.3);
+  const flag = now() - changesAt < 1.5 ? " kin-fade" : ""; // 刚改的文件：标记淡入（CSS）
   if (!paths.length) return <Empty icon="folderOpen" title="还没有文件" sub="连上内核后，这里会显示工作目录" />;
   return (
     <div className="tree">
@@ -103,8 +107,8 @@ function FilesView({ tree, changes, changesAt, t, project, branch, focus, fileVi
             {dir ? <Icon name="caretD" size={10} color={THEME.icon} style={{ marginLeft: -2, transform: closedDirs.has(p) ? "rotate(-90deg)" : "none" }} /> : <span style={{ width: 8 }} />}
             <Icon name={dir ? "folder" : "file"} size={13} color={dir ? THEME.icon : THEME.icon} />
             <span className={c ? "chg" : ""}>{basename(p)}</span>
-            {hasChild && <span className="pip" style={{ opacity: flag }} />}
-            {c && <span className={"m" + (isNew ? " a" : "")} style={{ opacity: flag }}>{isNew ? "A" : "M"}</span>}
+            {hasChild && <span className={"pip" + flag} style={{ animationDelay: "200ms" }} />}
+            {c && <span className={"m" + (isNew ? " a" : "") + flag} style={{ animationDelay: "200ms" }}>{isNew ? "A" : "M"}</span>}
           </div>
         );
       })}
@@ -207,12 +211,12 @@ function BrowserView({ browser, browsing, t, demo }: Pick<PanelProps, "browser" 
         <span className="nav"><Icon name="caretR" size={11} color={THEME.icon} style={{ transform: "scaleX(-1)" }} /><Icon name="caretR" size={11} color={THEME.icon} /></span>
         <Icon name={browser ? "shield" : "globe"} size={12} color={browser ? THEME.t3 : THEME.icon} />
         <span className="u">{browser?.url ?? "about:blank"}{demo ? "（演示截图）" : browser ? "（实时截图）" : ""}</span>
-        {browsing && <span className="ld" style={{ transform: `rotate(${t * 360}deg)` }}><Icon name="notch" size={12} color={THEME.t2} /></span>}
+        {browsing && <span className="ld kspin"><Icon name="notch" size={12} color={THEME.t2} /></span>}
       </div>
       <div className="page">
         {browser ? <img src={src} alt="" draggable={false} /> : <Empty icon="globe" title="还没有打开网页" sub={demo ? "Kite 用浏览器复现、验证时，画面会实时出现在这里" : "让 Kite 用 browser_open 打开网页，或点命令面板里的「浏览器」；真实截图会出现在这里"} />}
         {browser && browsing && (
-          <div className="agentTag" style={{ opacity: 0.6 + 0.4 * Math.sin(t * 5) }}>
+          <div className="agentTag kpulse">
             <Canvas w={13} h={8} draw={(x) => drawGrid(x, CRAB.idle!, 0, 0, 1, CRAB_MAP)} />Kite 正在操作
           </div>
         )}
@@ -252,6 +256,7 @@ function VerifyLine({ verify }: Pick<PanelProps, "verify">) {
 function ChangesView({ changes, changesAt, t, onRevert, onCommit, checkpoints, onRewind, onOpenFile, verify }: Pick<PanelProps, "changes" | "changesAt" | "t" | "onRevert" | "onCommit" | "checkpoints" | "onRewind" | "onOpenFile" | "verify">) {
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const [split, setSplit] = useState(false);
+  const fresh = now() - changesAt < 1.5;
   if (!changes.length) return <div className="changes"><Checkpoints checkpoints={checkpoints} onRewind={onRewind} /><Empty icon="diff" title="还没有改动" sub="Kite 改文件后，每一处差异都会在这里逐行出现" /></div>;
   const add = changes.reduce((a, f) => a + f.added, 0), del = changes.reduce((a, f) => a + f.removed, 0);
   return (
@@ -284,11 +289,11 @@ function ChangesView({ changes, changesAt, t, onRevert, onCommit, checkpoints, o
             {open && !split && <div className="code">
               {(() => { const lines = parseDiff(c.diff), words = pairWords(lines); return lines.map((l, i) => {
                 if (l.kind === "hunk") { const fn = /@@[^@]*@@\s*(.*)/.exec(l.text)?.[1]; return <div key={i} className="ln h"><i>⋯</i><b />{fn || l.text.replace(/^@@ | @@.*$/g, "")}</div>; }
-                const ch = l.kind !== "ctx"; const st = changesAt + fi * 0.15 + (ch ? row++ : row) * 0.05;
-                const p = ch ? prog(t, st, 0.25) : 1;
-                return <div key={i} className={"ln " + (l.kind === "add" ? "a" : l.kind === "del" ? "d" : "")} style={{ opacity: ch ? p : 1, transform: ch ? `translateX(${(1 - eo(p)) * 14}px)` : undefined }}>
+                const ch = l.kind !== "ctx"; const st = fi * 0.15 + (ch ? row++ : row) * 0.05;
+                const anim = ch && fresh; // 刚改完：改动行依次滑入（CSS，带延迟）；之后打开就直接显示
+                return <div key={i} className={"ln " + (l.kind === "add" ? "a" : l.kind === "del" ? "d" : "") + (anim ? " kin-slide" : "")} style={anim ? { animationDelay: `${Math.min(1200, Math.round(st * 1000))}ms` } : undefined}>
                   <i>{l.kind === "del" ? l.oldNo : l.newNo}</i><b>{l.kind === "add" ? "+" : l.kind === "del" ? "−" : ""}</b>
-                  {words.has(i) ? <span>{words.get(i)!.map(([w, ch], j) => ch ? <em key={j} style={{ opacity: 0.4 + 0.6 * eo(prog(t, st + 0.15, 0.35)) }}>{w}</em> : <span key={j}>{w}</span>)}</span> : (l.text || " ")}
+                  {words.has(i) ? <span>{words.get(i)!.map(([w, ch], j) => ch ? <em key={j}>{w}</em> : <span key={j}>{w}</span>)}</span> : (l.text || " ")}
                 </div>;
               }); })()}
             </div>}
@@ -319,14 +324,14 @@ function TermView({ term, running, termDone, t, userTerm, onRunCommand, onStopCo
     <div className="termwrap">
       <div className="vhd">
         <Icon name="term" size={13} /><span className="t1">{running ? running.title.replace(/`/g, "") : "终端"}</span><span className="grow" />
-        {running ? <span className="st run"><i style={{ opacity: 0.5 + 0.5 * Math.sin(t * 7) }} />运行中 {(t - running.at).toFixed(1)}s</span>
+        {running ? <span className="st run"><i className="kpulse" />运行中 <Elapsed from={running.at} /></span>
           : termDone ? <span className={"st " + (termDone.ok ? "ok" : "bad")}><Icon name={termDone.ok ? "checkCircle" : "warning"} size={12} color={termDone.ok ? THEME.add : THEME.del} />{termDone.ok ? "通过" : "失败"} · {termDone.secs.toFixed(1)}s</span> : null}
       </div>
       <VerifyLine verify={verify} />
       {term.length || running ? (
         <div className="term" ref={ref}>
-          {term.filter((l) => l.at <= t).map((l, i) => <div key={i} style={{ opacity: eo(prog(t, l.at, 0.18)) }}><TermLine text={l.text} /></div>)}
-          {running && <span className="tcur" style={{ opacity: t % 1 < 0.55 ? 1 : 0 }} />}
+          {term.filter((l) => l.at <= t).map((l, i) => <div key={i} className={now() - l.at < 0.3 ? "kin-fade" : undefined}><TermLine text={l.text} /></div>)}
+          {running && <span className="tcur kblink" />}
         </div>
       ) : <div className="term emptyterm">Kite 跑命令、测试时，输出会实时流到这里；下面也能自己起服务、跑命令。</div>}
       {userTerm && (
@@ -334,7 +339,7 @@ function TermView({ term, running, termDone, t, userTerm, onRunCommand, onStopCo
           <div className="vhd" style={{ marginTop: 8 }}>
             <span className="t1">$ {userTerm.command}</span><span className="grow" />
             {userTerm.running
-              ? <><span className="st run"><i style={{ opacity: 0.5 + 0.5 * Math.sin(t * 7) }} />运行中</span>
+              ? <><span className="st run"><i className="kpulse" />运行中</span>
                   <button className="b sm" onClick={onStopCommand}><Icon name="stop" size={11} />停止</button></>
               : <span className={"st " + (userTerm.exitCode === 0 ? "ok" : "bad")}>{userTerm.exitCode === 0 ? "✓ 退出码 0" : `✗ 退出码 ${userTerm.exitCode ?? "?"}`}</span>}
           </div>
@@ -369,47 +374,43 @@ function TermView({ term, running, termDone, t, userTerm, onRunCommand, onStopCo
   );
 }
 
-const pill = { x: new Spring(0), w: new Spring(0), init: false };
-/** 融合版 Dock：只有当前标签显示文字；记下上一个标签，让它的文字用 ui 弹簧收起、新标签的文字展开 */
-const tabHist = { cur: -1, prev: -1 };
-export function Panel(p: PanelProps) {
+function PanelInner(p: PanelProps) {
   const tabsRef = useRef<HTMLDivElement>(null);
   const [geo, setGeo] = useState<{ x: number; w: number }[]>([]);
   const [openTabs, setOpenTabs] = useState<Set<TabIx>>(() => new Set(p.showBrowser ? [4, 1] : [4]));
   useEffect(() => { setOpenTabs((prev) => prev.has(p.tab) ? prev : new Set(prev).add(p.tab)); }, [p.tab]);
+  // 标签几何：只在当前标签 / 打开的标签变了、或标签栏尺寸变了时量（以前每次渲染都读 offsetLeft，强制同步布局）
   useLayoutEffect(() => {
-    const els = tabsRef.current ? Array.from(tabsRef.current.querySelectorAll<HTMLElement>(".tab")) : [];
-    const g: { x: number; w: number }[] = [];
-    for (const e of els) g[Number(e.dataset.tab)] = { x: e.offsetLeft, w: e.offsetWidth };
-    if (g.length && (g.length !== geo.length || g.some((v, i) => v && (v.x !== geo[i]?.x || v.w !== geo[i]?.w)))) setGeo(g);
-  });
+    const box = tabsRef.current; if (!box) return;
+    const measure = () => {
+      const g: { x: number; w: number }[] = [];
+      box.querySelectorAll<HTMLElement>(".tab").forEach((e) => { g[Number(e.dataset.tab)] = { x: e.offsetLeft, w: e.offsetWidth }; });
+      setGeo((old) => (g.length === old.length && g.every((v, i) => !v || (v.x === old[i]?.x && v.w === old[i]?.w)) ? old : g));
+    };
+    measure();
+    // 标签文字展开有 .3s 过渡：过渡结束再量一次
+    const tm = setTimeout(measure, 340);
+    const ro = new ResizeObserver(measure); ro.observe(box);
+    return () => { clearTimeout(tm); ro.disconnect(); };
+  }, [p.tab, openTabs.size, p.showBrowser]);
   const cur = geo[p.tab];
-  if (cur) {
-    if (!pill.init) { pill.x.set(cur.x); pill.w.set(cur.w); pill.init = true; }
-    pill.x.to(p.tabAt, cur.x); pill.w.to(p.tabAt, cur.w);
-  }
   const badge = [0, p.browsing ? -1 : 0, p.changes.length, p.running ? -1 : 0, 0, 0];
-  if (tabHist.cur !== p.tab) { tabHist.prev = tabHist.cur; tabHist.cur = p.tab; }
-  const lbK = Math.max(0, Math.min(1.15, spr(p.t - p.tabAt, SPRING.ui[0], SPRING.ui[1])));
-  const labelK = (i: number) => (i === p.tab ? lbK : i === tabHist.prev ? Math.max(0, 1 - lbK) : 0);
-  const vIn = eo(prog(p.t, p.tabAt, 0.26));
   return (
     <section className="panel">
-      <Rim a={rimAngle(p.t, 200)} />
       <div className="tabs" ref={tabsRef}>
-        {cur && <div id="tpill" style={{ left: pill.x.at(p.t, 20, 0.6), width: pill.w.at(p.t, 20, 0.6) }} />}
+        {cur && <div id="tpill" style={{ left: 0, width: cur.w, transform: `translateX(${cur.x}px)` }} />}
         {TABS.map(([ic, name], i) => ({ i: i as TabIx, ic, name })).filter((t) => openTabs.has(t.i) && (t.i !== 1 || p.showBrowser)).sort((a, b) => (a.i === 4 ? -1 : b.i === 4 ? 1 : a.i - b.i)).map(({ i, ic, name }) => (
           <button key={name} data-tab={i} className={"tab" + (i === p.tab ? " on" : "")} onClick={() => p.onTab(i)}>
             <Icon name={ic} size={14} color={i === p.tab ? THEME.t1 : THEME.icon} />
-            <span className="lb" style={{ maxWidth: Math.max(0, labelK(i)) * 56, opacity: Math.min(1, labelK(i)), marginLeft: -7 * (1 - Math.min(1, labelK(i))) }}>{name}</span>
+            <span className={"lb" + (i === p.tab ? " on" : "")}>{name}</span>
             {badge[i]! > 0 && <span className="cnt">{badge[i]}</span>}
-            {badge[i]! < 0 && <span className="live" style={{ opacity: 0.55 + 0.45 * Math.sin(p.t * 6) }} />}
-            {i === p.tab && i !== 4 && <span className="tx" onClick={(e) => { e.stopPropagation(); setOpenTabs((prev) => { const next = new Set(prev); next.delete(i); if (!next.size) next.add(4); return next; }); if (i === p.tab) p.onTab(4); }}>×</span>}
+            {badge[i]! < 0 && <span className="live kpulse" />}
+            {i === p.tab && i !== 4 && <span className="tx" onClick={(e) => { e.stopPropagation(); setOpenTabs((prev) => { const next = new Set(prev); next.delete(i); if (!next.size) next.add(4); return next; }); if (i === p.tab) p.onTab(4); }}><Icon name="xLine" size={9} color="currentColor" /></span>}
           </button>
         ))}
       </div>
       <div className="views">
-        <div className="view" key={p.tab} style={{ opacity: vIn, transform: `translateY(${(1 - vIn) * 6}px)`, filter: vIn < 1 ? `blur(${(1 - vIn) * 3}px)` : undefined }}>
+        <div className="view kin-up" key={p.tab}>
           {p.tab === 0 && <FilesView {...p} />}
           {p.tab === 1 && p.showBrowser && <BrowserView {...p} />}
           {p.tab === 2 && <ChangesView {...p} />}
@@ -421,3 +422,5 @@ export function Panel(p: PanelProps) {
     </section>
   );
 }
+/** 收起时不重渲染（状态保留，展开时用最新 props 画一次） */
+export const Panel = memo(PanelInner, (a, b) => !!a.hidden && !!b.hidden);

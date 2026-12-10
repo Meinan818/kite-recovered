@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { visibleWindow, frameIntervalMs, petLowPower, diffTotals, MAX_VISIBLE_STEPS, MAX_VISIBLE_TURNS } from "../src/perf.ts";
+import { visibleWindow, petLowPower, diffTotals, MAX_VISIBLE_STEPS, MAX_VISIBLE_TURNS } from "../src/perf.ts";
 import { reduce, initial } from "../src/store.ts";
 import type { KiteEvent } from "@kite/protocol";
 
@@ -12,12 +12,7 @@ test("长会话窗口化指标：500 步只渲染 80，100 回合只渲染 12", 
   assert.deepEqual(visibleWindow(10, MAX_VISIBLE_STEPS, false), { start: 0, hidden: 0 });
 });
 
-test("帧率自适应：闲时 12fps、长会话忙时降帧、正常忙时 60fps", () => {
-  assert.equal(Math.round(1000 / frameIntervalMs({ busy: false, totalSteps: 500, emaDtMs: 16 })), 12);
-  assert.equal(Math.round(1000 / frameIntervalMs({ busy: true, totalSteps: 10, emaDtMs: 16 })), 60);
-  assert.equal(Math.round(1000 / frameIntervalMs({ busy: true, totalSteps: 200, emaDtMs: 16 })), 30);
-  assert.equal(Math.round(1000 / frameIntervalMs({ busy: true, totalSteps: 500, emaDtMs: 16 })), 20);
-  assert.equal(Math.round(1000 / frameIntervalMs({ busy: true, totalSteps: 10, emaDtMs: 40 })), 20);
+test("桌宠低功耗：长会话忙时降帧", () => {
   assert.equal(petLowPower(true, 200), true);
   assert.equal(petLowPower(true, 10), false);
   assert.equal(petLowPower(false, 500), false);
@@ -41,4 +36,13 @@ test("内部压缩检查步 hidden：store 标记，界面过滤不展示", () =
   const step = s.turns[0]!.steps[0]!;
   assert.equal(step.hidden, true);
   assert.equal(step.ok, true); // 不是红色警告
+});
+
+test("回答 Markdown 分块：按空行切，代码围栏里的空行不切；前面的块在流式追加时不变", async () => {
+  const { splitChunks } = await import("../src/Markdown.tsx");
+  assert.deepEqual(splitChunks("a\nb\n\nc"), ["a\nb", "c"]);
+  assert.deepEqual(splitChunks("x\n\n```\n1\n\n2\n```\n\ny"), ["x", "```\n1\n\n2\n```", "y"]);
+  const a = splitChunks("第一段\n\n第二段写到一半"), b = splitChunks("第一段\n\n第二段写到一半，又多了几个字");
+  assert.equal(a[0], b[0]);
+  assert.notEqual(a[1], b[1]);
 });

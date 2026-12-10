@@ -5,8 +5,9 @@
  * 审批面板从输入框上沿滑出（Enter 允许 / Esc 拒绝 / Ctrl+Enter 总是允许）；Ctrl+K 命令面板；模型下拉可用。
  * 融合版第 2 步：标题栏按稿子重排（Logo 进左栏顶部、去掉中间搜索框、加主题按钮）；审批改为输入框原地长高变审批卡；
  * 周期表式选模型（1–8 / 方向键 + 回车）；浅色主题 + 光带扫过的切换动画（View Transitions，按帧推进，录屏也稳定）。
- * 动画做法不变：界面每帧按“当前时刻 t”重算样子（弹簧/缓动公式在 anim.ts，参数在 theme.ts 的 SPRING），
- * 时间点来自真实事件和真实操作。
+ * 2026-12-11 去玻璃 + 性能：不再有整界面帧循环。界面只在内核事件 / 用户操作时重渲染；弹簧类过渡
+ * （栏、浮层、审批卡）在操作后的一小段“动画窗口”里按帧推进，窗口结束就停（见 kick）。
+ * 连续动画（呼吸点、光标闪、计时）全部交给 CSS（只动 transform / opacity）或各自的小组件，不碰整棵树。
  */
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -18,8 +19,9 @@ import { connect } from "./client.ts";
 import { demoScript, DEMO_PROMPT, DEMO_WORKSPACE, MODELS, modelName, type ModelInfo, type Timed, type DemoRun } from "./demo.ts";
 import { now, setVirtual } from "./clock.ts";
 import { Spring, eo, lerp, prog, spr, clamp } from "./anim.ts";
-import { Icon, Canvas, Rich, Rim, Sheen, prettyModel, PERMISSION_LABEL, basename } from "./ui.tsx";
-import { drawMeter, drawMini, drawLogo, drawCursor, drawVial, drawHorizon } from "./pixels.ts";
+import { Icon, Canvas, Rich, prettyModel, PERMISSION_LABEL, basename } from "./ui.tsx";
+import { Elapsed } from "./Elapsed.tsx";
+import { drawMeter, drawMini, drawLogo, drawCursor, drawVial } from "./pixels.ts";
 import { TurnView, InlineDiff } from "./Thread.tsx";
 import { APPROVAL_OPTIONS } from "./process.ts";
 import { Setup } from "./Setup.tsx";
@@ -34,9 +36,9 @@ import { openSessionUrl, switchProjectUrl, stripSetupParam, sessionCreateCommand
 import { ACCESS_INFO, ACCESS_ORDER, accessOf, type Access } from "./access.ts";
 import { decideSend, nextSandboxMode, normalizeSkills, withSkillsAppendix, SANDBOX_LABEL, GOAL_STATUS_LABEL } from "./extras.ts";
 import { BOTTOM_THRESHOLD, FrameBatcher, distanceToBottom, isBatchable, lerpSettled, lerpStep, mergeDeltaBatch, nextFollow, type TimedEvent } from "./scroll.ts";
-import { petAgentOf, petPulses, parsePrefs, effectiveMotion, PREFS_KEY, DEFAULT_PREFS, type PetPrefs } from "./pets.ts";
-import { visibleWindow, frameIntervalMs, petLowPower, diffTotals, MAX_VISIBLE_TURNS } from "./perf.ts";
-import { THEME, WIN_INSET, SPRING, rimAngle, applyTheme, savedTheme, themeName, THEME_KEY, type ThemeName } from "./theme.ts";
+import { petAgentOf, petPulses, parsePrefs, serializePrefs, effectiveMotion, PREFS_KEY, DEFAULT_PREFS, type PetPrefs } from "./pets.ts";
+import { visibleWindow, petLowPower, diffTotals, MAX_VISIBLE_TURNS } from "./perf.ts";
+import { THEME, WIN_INSET, SPRING, applyTheme, savedTheme, themeName, THEME_KEY, type ThemeName } from "./theme.ts";
 
 type Side = "left" | "right";
 const LEVELS: [string, string][] = [["关", "不思考，最快最省钱"], ["低", "少想一点，快速回答"], ["高", "多想几步，更稳（默认）"], ["极高", "全力思考，啃硬骨头，慢且贵"]];
@@ -77,6 +79,8 @@ interface UI {
 const params = new URLSearchParams(location.search);
 /** 上次手动选的模型（启动选模型时排在配置默认、地址栏之后） */
 const LAST_MODEL_KEY = "kite.lastModel";
+/** 需要开“动画窗口”逐帧推进弹簧的内核事件 */
+const ANIM_EVENTS = new Set(["approval.request", "turn.started", "turn.finished", "session.updated", "session.history"]);
 const DEMO = params.has("demo"), REC = params.has("rec"), PERF = params.has("perf"), FPS = params.has("fps");
 
 export function App() {
@@ -167,11 +171,19 @@ export function App() {
   const [sysReduced, setSysReduced] = useState(() => matchMedia("(prefers-reduced-motion: reduce)").matches);
   useEffect(() => { const m = matchMedia("(prefers-reduced-motion: reduce)"); const f = () => setSysReduced(m.matches); m.addEventListener("change", f); return () => m.removeEventListener("change", f); }, []);
   const petSettings = useMemo(() => ({ ...petPrefs, motion: effectiveMotion(petPrefs.motion, sysReduced) }), [petPrefs, sysReduced]);
-  const savePetPrefs = (p: PetPrefs) => { setPetPrefs(p); if (!DEMO) localStorage.setItem(PREFS_KEY, JSON.stringify(p)); };
+  const savePetPrefs = (p: PetPrefs) => { setPetPrefs(p); if (!DEMO) localStorage.setItem(PREFS_KEY, serializePrefs(p)); };
+  /* ---------- 按需动画窗口：只在事件/操作之后跑一小段 rAF，弹簧走完就停（替代以前的整界面帧循环） ---------- */
+  const loop = useRef({ until: 0, raf: 0, step: () => {} });
+  const kick = (ms = 900) => {
+    if (REC) return;
+    const L = loop.current, end = performance.now() + ms;
+    if (end > L.until) L.until = end;
+    if (!L.raf) L.raf = requestAnimationFrame(() => loop.current.step());
+  };
   const onNight = useRef((n: number) => { document.documentElement.style.setProperty("--pet-night", String(n)); }).current;
   const save = () => { if (!DEMO) localStorage.setItem("kite.layout", JSON.stringify(u.layout)); };
-  const act = () => { u.lastAct = now(); u.sleepAt = undefined; };
-  const toast = (text: string, err = false) => { u.toast = { text, at: now(), err }; };
+  const act = () => { u.lastAct = now(); u.sleepAt = undefined; kick(1200); };
+  const toast = (text: string, err = false) => { u.toast = { text, at: now(), err }; kick(2000); };
   const setTab = (i: TabIx, at = now(), manual = false) => { if (u.tab !== i) { u.tab = i; u.tabAt = at; } if (manual) u.manualTab = true; };
 
   /* ---------- 滚动锚定：贴底才跟随，跟随用 rAF lerp 平滑逼近，不再每帧硬 snap ---------- */
@@ -209,7 +221,8 @@ export function App() {
   const batcher = useRef<FrameBatcher<TimedEvent> | null>(null);
   if (!batcher.current) {
     batcher.current = new FrameBatcher<TimedEvent>(
-      (cb) => requestAnimationFrame(cb),
+      // 流式 delta 每 ~40ms 合一批再渲染（最多约 20 次/秒），不再每帧整树重渲染一次
+      (cb) => setTimeout(() => requestAnimationFrame(cb), 33),
       (items) => { for (const x of mergeDeltaBatch(items)) dispatch({ type: "event", e: x.e, t: x.at }); },
     );
   }
@@ -306,8 +319,12 @@ export function App() {
   /* ---------- 事件进来：折叠进状态 + 驱动右栏自动跟随 ---------- */
   const onEvent = (e: KiteEvent, at = now()) => {
     // delta 先攒到下一帧合批（录屏模式逐帧确定性推进，不合批）；其余事件先刷掉攒着的 delta 再立即生效，顺序不乱
-    if (!REC && isBatchable(e)) batcher.current!.push({ e, at });
-    else { batcher.current!.flushNow(); dispatch({ type: "event", e, t: at }); }
+    if (!REC && isBatchable(e)) batcher.current!.push({ e, at }); // 流式 delta：下一帧合批 dispatch，渲染一次，不开动画窗口
+    else {
+      batcher.current!.flushNow(); dispatch({ type: "event", e, t: at }); // dispatch 自己就会渲染一次
+      // 只有带弹簧过渡的事件才开动画窗口（审批卡长高、回合开始/结束、换模型）；步骤行的入场是 CSS，不用整树逐帧
+      if (ANIM_EVENTS.has(e.type)) kick(e.type === "turn.finished" ? 1800 : 1000);
+    }
     if (e.type !== "usage") { u.lastAct = at; u.sleepAt = undefined; }
     const auto = (i: TabIx) => { if (!u.manualTab) setTab(i, at); };
     if (e.type === "turn.started") u.manualTab = false;
@@ -329,35 +346,26 @@ export function App() {
   };
   const enqueue = (list: Timed[], base: number) => { u.queue.push(...list.map((x) => ({ at: base + x.at, e: x.e }))); u.queue.sort((a, b) => a.at - b.at); };
 
-  /* ---------- 帧循环（录屏模式下由外部 kiteSetT 逐帧推进） ---------- */
+  /* ---------- 动画窗口的每一帧（录屏模式下由外部 kiteSetT 逐帧推进） ---------- */
+  loop.current.step = () => {
+    const L = loop.current; L.raf = 0;
+    pump(); force();
+    // 还在窗口内 / 有东西必须逐帧动（思考强度浮层的能量条、演示脚本排队、拖栏、主题光带）才续下一帧
+    const sw0 = u.theme.sweep;
+    const need = PERF || performance.now() < L.until || u.pop.open || u.queue.length > 0 || !!u.drag || (!!sw0 && !sw0.done);
+    if (need) L.raf = requestAnimationFrame(() => loop.current.step());
+  };
   useEffect(() => {
     if (REC) {
       (window as unknown as { kiteSetT: (x: number) => void }).kiteSetT = (x: number) => { setVirtual(x); flushSync(() => { pump(); force(); }); };
       return;
     }
-    let raf = 0, last = 0, emaDt = 16, fpsN = 0, fpsT = 0;
-    const loop = (ms: number) => {
-      raf = requestAnimationFrame(loop);
-      const dt = last ? ms - last : 16;
-      emaDt = emaDt * 0.9 + Math.min(dt, 100) * 0.1;
-      const st = sRef.current;
-      const totalSteps = st.turns.reduce((a, x) => a + x.steps.length, 0);
-      // 自适应帧率：闲时 12fps、长会话/帧耗时高降到 30/20fps，不再全树 60fps 重渲染
-      const interval = PERF ? 1000 / 60 : frameIntervalMs({ busy: st.busy, totalSteps, emaDtMs: emaDt });
-      if (last && ms - last < interval - 1) return;
-      last = ms;
-      pump(); force();
-      if (PERF && FPS) {
-        fpsN++;
-        if (!fpsT) fpsT = ms;
-        else if (ms - fpsT >= 1000) {
-          console.log(`KITE_FPS ${Math.round((fpsN * 1000) / (ms - fpsT))}`);
-          fpsN = 0; fpsT = ms;
-        }
-      }
-    };
-    raf = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(raf);
+    // 用户操作开一小段动画窗口：按下、滚轮、键盘（keydown 在快捷键里调 act）；悬停只在有浮层/拖栏时才需要
+    const dn = () => kick(1200);
+    const mv = () => { if (u.drag || u.hover || u.menu.open || u.pal.open || u.pset.open) kick(300); };
+    addEventListener("pointerdown", dn, true); addEventListener("wheel", dn, { passive: true }); addEventListener("pointermove", mv, { passive: true });
+    kick(1500);
+    return () => { removeEventListener("pointerdown", dn, true); removeEventListener("wheel", dn); removeEventListener("pointermove", mv); cancelAnimationFrame(loop.current.raf); loop.current.raf = 0; };
   }, []);
 
   /* ---------- 连内核；?demo 时用模拟模型 ---------- */
@@ -955,8 +963,6 @@ export function App() {
   const center = (L - R) / 2, lagC = (Math.max(0, u.L.at(t, SPRING.lazy[0], SPRING.lazy[1])) - Math.max(0, u.R.at(t, SPRING.lazy[0], SPRING.lazy[1]))) / 2;
 
   // 标题栏运行状态
-  const runFor = busy && last?.userAt !== undefined ? t - last.userAt : 0;
-  const doneFade = done && last?.finishedAt !== undefined ? 1 - prog(t, last.finishedAt + 3.5, 0.6) : 0;
 
   // 欢迎页 → 对话：输入框从中间弹簧滑到底，欢迎内容上移、虚化、淡出
   const wk = sent ? sp(t - firstAt, "soft") : 0;
@@ -980,10 +986,6 @@ export function App() {
   const apTitle = !apShown ? "" : apShown.command ? "允许 Kite 运行这条命令？" : apIsEdit ? (apTarget ? `允许 Kite 修改 \`${apTarget}\`？` : "允许 Kite 修改这些文件？") : "允许 Kite 做这个操作？";
   // 说明只在比标题多带了信息时显示（“运行命令：同一条命令”“正在修改 同一个文件”这种不重复）
   const apDesc = !apShown ? "" : apShown.command && apShown.description.replace(/^(后台)?运行命令[:：]\s*/, "").trim() === apShown.command.trim() ? "" : apTarget && apShown.description.replace(/^(正在)?(修改|写入|新建|编辑|删除)了?\s*/, "").trim() === apTarget ? "" : apShown.description;
-  // 融合版：折射高光边慢转；地平线光闲冷、干活暖（中心混入螃蟹橙，完成后 2.5 秒退去），等审批时暖核更亮
-  const ang = rimAngle(t);
-  const hzWarm = (busy ? clamp(prog(t, busyStart, 1.2)) : last?.finishedAt !== undefined ? Math.max(0, 1 - prog(t, last.finishedAt, 2.5)) : 0) + (s.approval ? 0.4 * clamp(apK) : 0);
-  const chatW = Math.max(200, Math.round(WIN_W - L - R));
   const footV = sent ? wk * lerp(0.82, 1, busyK) : 0; // 底栏：欢迎页隐藏，干活时淡淡浮出，完成后收淡
   // 有目标/排队/技能列表展开时底栏必须看得见（欢迎页设了目标也要能暂停/清除）
   const footOpacity = Math.max(footV, s.goal || s.queued.length || skillsOpen ? 0.95 : 0);
@@ -1073,19 +1075,14 @@ export function App() {
 
   return (
     <>
-      <div className="aura" id="a1" style={{ transform: `translate(${Math.sin(t * 0.07) * 70}px,${Math.cos(t * 0.05) * 40}px)` }} />
-      <div className="aura" id="a2" style={{ transform: `translate(${Math.cos(t * 0.06) * 60}px,${Math.sin(t * 0.08) * 50}px)`, opacity: 0.42 + 0.25 * busyK }} />
-      <div className="aura" id="a3" style={{ transform: `translate(${Math.sin(t * 0.045 + 1) * 90}px,${Math.cos(t * 0.06) * 30}px)` }} />
-      <div className="grain" />
       <div className="win" style={{ gridTemplateColumns: `${L}px 1fr ${R}px`, ["--cw" as string]: cw + "px", ["--dockH" as string]: u.dockH + "px" }}>
-        <Rim a={ang} style={{ zIndex: 6 }} />
         {/* ---------- 标题栏（融合版：只在对话列上方；Logo 在左栏顶部，没有搜索框；右边主题 / 右栏 / 窗口按钮） ---------- */}
         <header className="title">
           {lk < 0.98 && <button className="ib" style={{ opacity: 1 - lk, transform: pressS("left"), marginLeft: -8 }} onClick={() => toggleSide("left", false)} title="展开左栏 Ctrl+B"><Icon name="sideL" color="currentColor" /></button>}
-          <button className="crumb cur crumb-btn" onClick={() => openSide("left")} title="打开会话侧栏" style={{ opacity: titleIn, filter: titleIn < 1 ? `blur(${(1 - titleIn) * 4}px)` : undefined }}>{title}</button>
+          <button className="crumb cur crumb-btn" onClick={() => openSide("left")} title="打开会话侧栏" style={{ opacity: titleIn }}>{title}</button>
           <button className="ib" onClick={openPal} title="更多命令（Ctrl+K）">⋯</button>
-          {busy && <span className="status run"><i style={{ opacity: 0.55 + 0.45 * Math.sin(t * 6) }} />{s.approval ? "等你批准" : "运行中"} <b>{runFor.toFixed(1)}s</b></span>}
-          {!busy && doneFade > 0 && last?.finishedAt !== undefined && <span className="status ok" style={{ opacity: doneFade }}><Icon name="checkCircle" size={12} color={THEME.t3} />完成 · {(last.finishedAt - (last.userAt ?? 0)).toFixed(1)}s</span>}
+          {busy && <span className="status run"><i className="kpulse" />{s.approval ? "等你批准" : "运行中"} <b><Elapsed from={last?.userAt ?? now()} /></b></span>}
+          {!busy && done && last?.finishedAt !== undefined && now() - last.finishedAt < 4 && <span key={last.id} className="status ok kfade-late"><Icon name="checkCircle" size={12} color={THEME.t3} />完成 · {(last.finishedAt - (last.userAt ?? 0)).toFixed(1)}s</span>}
           <span className="grow" />
           <button className={"ib" + (R > RW0 / 2 ? " on" : "")} style={{ transform: pressS("right") }} onClick={() => toggleSide("right", false)} title="右栏 Ctrl+J"><Icon name="sideR" color="currentColor" /></button>
           {window.kite?.window && <>
@@ -1117,7 +1114,7 @@ export function App() {
                     {open && <>
                       {g.name === project && (
                         <div className="item on">
-                          <span className={"dot" + (busy ? " live" : "")} style={{ opacity: busy ? Math.sin(t * 6) * 0.35 + 0.65 : 1 }} />
+                          <span className={"dot" + (busy ? " live kpulse" : "")} />
                           <span className="nm">{title}</span><span className="meta">{s.approval ? "待批准" : busy ? "运行中" : ""}</span>
                           {s.changes.length > 0 && <span className="sub"><span className="add">+{addSum}</span> <span className="del">−{delSum}</span></span>}
                         </div>
@@ -1149,15 +1146,14 @@ export function App() {
 
         {/* ---------- 中间对话 ---------- */}
         <main className="chat" ref={chatRef}>
-          <Canvas className="hz" w={chatW} h={Math.round(u.chatH)} draw={(x) => drawHorizon(x, t, chatW / 2, dockTop + 6, hzWarm, busy ? 1 : 0)} />
           {wOut < 1 && (
-            <div className="welcome" style={{ top: dockTop - 154, opacity: 1 - wOut, transform: `translateX(-50%) translateY(${-46 * wOut}px) scale(${1 - 0.04 * wOut})`, filter: wOut > 0.01 ? `blur(${wOut * 10}px)` : undefined }}>
+            <div className="welcome" style={{ top: dockTop - 154, opacity: 1 - wOut, transform: `translateX(-50%) translateY(${-46 * wOut}px) scale(${1 - 0.04 * wOut})` }}>
               <h1>今天做点什么？</h1>
               <p>{project}{branch && <> · {branch}</>}{!DEMO && <button className="projpick" onClick={() => void pickProject()} title="选择项目文件夹：新会话在这个文件夹里干活"><Icon name="folder" size={12} color="currentColor" />选择项目文件夹</button>}</p>
             </div>
           )}
           {wOut < 1 && (
-            <div className="wchips" style={{ top: dockTop + u.compH + 16, opacity: (1 - wOut) * (1 - Math.max(ps, ms)), pointerEvents: Math.max(ps, ms) > 0.05 ? "none" : undefined, transform: `translateX(-50%) translateY(${20 * wOut}px)`, filter: wOut > 0.01 ? `blur(${wOut * 8}px)` : undefined }}>
+            <div className="wchips" style={{ top: dockTop + u.compH + 16, opacity: (1 - wOut) * (1 - Math.max(ps, ms)), pointerEvents: Math.max(ps, ms) > 0.05 ? "none" : undefined, transform: `translateX(-50%) translateY(${20 * wOut}px)` }}>
               {["修一个 bug", "加个新功能", "补测试"].map((a, i) => (
                 <button key={a} className="wchip" style={{ opacity: eo(prog(t, 0.15 + i * 0.06, 0.4)) }} onClick={() => { setText(a + "："); ta.current?.focus(); }}>{a}</button>
               ))}
@@ -1177,7 +1173,7 @@ export function App() {
             onWheel={(e) => { if (e.deltaY < 0 && u.stick) { u.stick = false; stopScrollAnim(); } }}>
             <div className="thread" style={{ width: cw }}>
               {(() => {
-                // 长会话窗口化：只渲染最近 MAX_VISIBLE_TURNS 个回合；旧回合 t 冻结 + memo 跳过重渲染
+                // 长会话窗口化：只渲染最近 MAX_VISIBLE_TURNS 个回合；memo 跳过数据没变的回合
                 const win = visibleWindow(s.turns.length, MAX_VISIBLE_TURNS, showAllTurns);
                 const turnUi = turnUiRef.current;
                 return (<>
@@ -1186,7 +1182,7 @@ export function App() {
                     const i = win.start + j;
                     const latest = i === s.turns.length - 1;
                     return (
-                      <TurnView key={turn.id} turn={turn} t={latest ? t : (turn.finishedAt ?? turn.userAt ?? 0) + 2} latest={latest}
+                      <TurnView key={turn.id} turn={turn} latest={latest}
                         changes={latest ? s.changes : EMPTY_CHANGES} changesAt={s.changesAt} browser={latest ? s.browser : undefined} waiting={latest && !!s.approval}
                         ui={turnUi}
                         onRevert={stableRevert} onView={stableView} onCommit={stableCommit} onFork={stableFork} turnIndex={i} />
@@ -1207,13 +1203,12 @@ export function App() {
           {/* 输入区：玻璃外壳里上面是审批面板（从上沿长出来），下面是输入框 */}
           <div className="dock" ref={dockRef} style={{ transform: `translateX(-50%) translateY(${dockY}px)` }}>
             <PetStage width={Math.round(cw)} lowPower={petLowPower(s.busy, s.turns.reduce((a, x) => a + x.steps.length, 0))} fade={sent} agent={petAgentOf(s)} errors={pulses.errors} done={pulses.done} settings={petSettings} light={u.theme.name === "light"} rec={REC ? t : undefined} onNight={onNight} />
-            {psetV > 0.001 && <PetSettingsPop prefs={petPrefs} sysReduced={sysReduced} onChange={savePetPrefs} ang={ang}
-              style={{ ...(popDown ? { top: u.compH + 14 } : { bottom: "calc(100% + 14px)" }), opacity: psetV, transform: `translateY(${(1 - psetS) * 12 * dir}px) scale(${lerp(0.95, 1, psetS)})`, pointerEvents: u.pset.open ? undefined : "none", filter: psetV < 1 ? `blur(${(1 - psetV) * 4}px)` : undefined }} />}
+            {psetV > 0.001 && <PetSettingsPop prefs={petPrefs} sysReduced={sysReduced} onChange={savePetPrefs}
+              style={{ ...(popDown ? { top: u.compH + 14 } : { bottom: "calc(100% + 14px)" }), opacity: psetV, transform: `translateY(${(1 - psetS) * 12 * dir}px) scale(${lerp(0.95, 1, psetS)})`, pointerEvents: u.pset.open ? undefined : "none" }} />}
 
-            {/* 思考强度浮层（玻璃） */}
+            {/* 思考强度浮层（实底） */}
             {ps > 0.001 && (
-              <div className="pop" data-pet-zone style={{ ...popAt, opacity: ps, transform: `translateY(${((1 - pS) * 14 + eo(pout) * 6) * dir}px) scale(${lerp(0.94, 1, pS) - eo(pout) * 0.03})`, filter: ps < 1 ? `blur(${(1 - ps) * 5}px)` : undefined }}>
-                <Rim a={ang + 60} /><Sheen />
+              <div className="pop" data-pet-zone style={{ ...popAt, opacity: ps, transform: `translateY(${((1 - pS) * 14 + eo(pout) * 6) * dir}px) scale(${lerp(0.94, 1, pS) - eo(pout) * 0.03})` }}>
                 <div className="hd"><span>思考强度</span><span className="lv" style={{ color: li === 3 ? "var(--accent)" : "var(--t1)" }}>{LEVELS[li]![0]}</span></div>
                 <Canvas className="meter" w={340} h={84} draw={(x) => drawMeter(x, 340, 84, t, lv)} />
                 <div className="segs">
@@ -1229,8 +1224,7 @@ export function App() {
             {ms > 0.001 && models.length > 0 && (() => {
               const S = sp(t - u.menu.at, "bouncy"), cur = curModelIx(), hv = u.menu.hv, foot = models[hv >= 0 ? hv : cur] ?? models[0]!;
               return (
-                <div className="mpop" data-pet-zone style={{ ...menuAt, opacity: ms, transform: `translateY(${(1 - S) * 10 * menuDir}px) scale(${lerp(0.94, 1, S) - eo(mout) * 0.03})`, filter: ms < 1 ? `blur(${(1 - ms) * 5}px)` : undefined }}>
-                  <Rim a={ang + 60} /><Sheen />
+                <div className="mpop" data-pet-zone style={{ ...menuAt, opacity: ms, transform: `translateY(${(1 - S) * 10 * menuDir}px) scale(${lerp(0.94, 1, S) - eo(mout) * 0.03})` }}>
                   <div className="hd"><span>选择模型</span><span>↑↓ 选择 · 回车确认</span></div>
                   <div className="mpop-list">
                     {models.map((m, i) => {
@@ -1268,9 +1262,6 @@ export function App() {
             )}
             <div className={"shell" + (busyK > 0.01 ? " busy" : "") + (apK > 0.01 ? " ask" : "")}>
               <div className="comp" ref={compRef} style={apK > 0.001 ? { height: Math.max(u.compH, lerp(u.compH, Math.max(u.compH, apUi.current.h || u.compH + 120), apK)) } : undefined}>
-                <Sheen />
-                <div className="lampspill" />
-                <Rim a={ang + 120} style={{ zIndex: 3 }} bg={apK > 0.02 ? `conic-gradient(from ${(ang * 2).toFixed(1)}deg, var(--accent-a) 0deg, var(--accent) 50deg, var(--accent-a) 100deg, var(--accent-a) 180deg, var(--accent-hi) 230deg, var(--accent-a) 280deg)` : undefined} />
                 {/* 上下文试管：输入框左侧内沿一根细液面（替代上下文环） */}
                 <span className="vial" title={s.usage ? `上下文 ${Math.round(ctxPct)}% · ${s.usage.used.toLocaleString()} / ${s.usage.limit.toLocaleString()} tok · 到 80% 自动压缩` : "上下文 0%"}>
                   <Canvas w={14} h={Math.max(24, u.compH - 20)} draw={(x) => drawVial(x, 14, Math.max(24, u.compH - 20), t, ctxPct / 100, busy)} />
@@ -1287,7 +1278,7 @@ export function App() {
                 <div className="row">
                   <button className={"pill" + (ms > 0.01 ? " hot" : "")} onClick={() => (u.menu.open ? closeMenu() : openMenu())}>
                     <Icon name="model" size={13} />
-                    <span style={{ opacity: modelIn, filter: modelIn < 1 ? `blur(${(1 - modelIn) * 4}px)` : undefined, display: "inline-block", transform: `translateY(${(1 - modelIn) * 4}px)` }}>{model}</span>
+                    <span style={{ opacity: modelIn, display: "inline-block", transform: `translateY(${(1 - modelIn) * 4}px)` }}>{model}</span>
                   </button>
                   <button className={"pill" + (ps > 0.01 ? " hot" : "")} onClick={() => (u.pop.open ? closePop() : openPop())}><Canvas w={18} h={12} draw={(x) => drawMini(x, lv)} />{LEVELS[li]![0]}</button>
                   {s.changes.length > 0 && <span className="pill ctx"><Icon name="at" size={12} />{basename(s.changes[0]!.path)}{s.changes.length > 1 && <span className="mute"> +{s.changes.length - 1}</span>}</span>}
@@ -1305,7 +1296,7 @@ export function App() {
                 </div>
                 {/* 审批卡（Codex 式）：输入框原地长高变成它——说明要做什么，命令 / diff 预览，竖排带编号选项（1/2/3、↑↓、回车、Esc） */}
                 {apShown && apK > 0.02 && (
-                  <div className="appr" ref={apprRef} role="dialog" aria-label="审批" style={{ opacity: clamp(apK), transform: `translateY(${(1 - apK) * 10}px)`, pointerEvents: s.approval ? undefined : "none" }}>
+                  <div className="appr" data-pet-zone ref={apprRef} role="dialog" aria-label="审批" style={{ opacity: clamp(apK), transform: `translateY(${(1 - apK) * 10}px)`, pointerEvents: s.approval ? undefined : "none" }}>
                     <div className="h"><Icon name="shield" size={15} color={THEME.accent} /><span><Rich text={apTitle} /></span></div>
                     {apDesc && <div className="ds">{apDesc}</div>}
                     {apShown.command && <div className="cmd"><span>$</span> {apShown.command}</div>}
@@ -1315,7 +1306,7 @@ export function App() {
                     <div className="opts" role="listbox">
                       {APPROVAL_OPTIONS.map((o, i) => (
                         <button key={o.key} role="option" aria-selected={apUi.current.sel === i} className={"opt" + (apUi.current.sel === i ? " sel" : "") + (i === 2 ? " no" : "")}
-                          onMouseEnter={() => { apUi.current.sel = i; }} onClick={() => pickApproval(i)}>
+                          onMouseEnter={() => { apUi.current.sel = i; kick(300); }} onClick={() => pickApproval(i)}>
                           <span className="k">{o.key}</span><span className="l">{o.label}</span><span className="hn">{o.hint}</span>
                         </button>
                       ))}
@@ -1366,7 +1357,7 @@ export function App() {
                 <button className="fx petpill" title="清除目标，不再自动续跑" onClick={() => goalCmd("clear")}>清除目标</button>
               </>}
               <span className="accesswrap">
-                <button className={"fx petpill" + (accessOpen ? " on" : "")} title={`权限：${ACCESS_INFO[access].desc}`} onClick={(e) => { e.stopPropagation(); setAccessOpen((v) => !v); }}><Icon name="lock" size={11} />{ACCESS_INFO[access].label} ▾</button>
+                <button className={"fx petpill" + (accessOpen ? " on" : "")} title={`权限：${ACCESS_INFO[access].desc}`} onClick={(e) => { e.stopPropagation(); setAccessOpen((v) => !v); }}><Icon name="lock" size={11} />{ACCESS_INFO[access].label}<Icon name="caretD" size={10} color="currentColor" /></button>
                 {accessOpen && (
                   <div className="accessmenu" onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation() /* 全局 pointerdown 会先关菜单，导致点不中选项 */}>
                     {ACCESS_ORDER.map((a) => (
@@ -1382,7 +1373,7 @@ export function App() {
         {/* ---------- 右栏：悬浮内嵌玻璃面板 ---------- */}
         <div className="panelwrap" style={{ opacity: Math.min(1, rk * 1.3) }}>
           <div style={{ width: Math.max(RW0, R), height: "100%", transform: `translateX(${(1 - rk) * 30}px)` }}>
-            <Panel t={t} tab={u.tab} tabAt={u.tabAt} onTab={(i) => { act(); setTab(i, now(), true); }}
+            <Panel hidden={R < 0.5 && !u.layout.rightOpen} t={t} tab={u.tab} tabAt={u.tabAt} onTab={(i) => { act(); setTab(i, now(), true); }}
               cwd={s.cwd} demo={DEMO}
               tree={tree} changes={s.changes} changesAt={s.changesAt} browser={s.browser} browsing={browsing}
               term={s.termLines} running={runStep && !s.approval ? { title: runStep.title, at: runStep.startedAt } : undefined}
@@ -1404,8 +1395,8 @@ export function App() {
       </div>
 
       <Palette st={u.pal} t={t} items={palItems}
-        onQuery={(q) => { u.pal.q = q; u.pal.sel = 0; u.pal.selAt = now(); force(); }}
-        onMove={(i) => { u.pal.sel = i; u.pal.selAt = now(); }}
+        onQuery={(q) => { u.pal.q = q; u.pal.sel = 0; u.pal.selAt = now(); kick(600); }}
+        onMove={(i) => { u.pal.sel = i; u.pal.selAt = now(); kick(600); }}
         onRun={(it) => { closePal(); it.run(); }} onClose={closePal} />
 
       {/* 主题切换的棱镜光带：中心一道白色亮线，两侧一圈很淡的光谱色，只在扫过的 1.3 秒里出现 */}
@@ -1418,7 +1409,7 @@ export function App() {
         {(["Ctrl", K?.k ?? "B"] as const).map((c, i) => <span key={i} className={"cap" + (capDown ? " dn" : "")}>{c}</span>)}<span>{K?.label}</span>
       </div>
       <div id="wtag" style={{ opacity: wtagV, transform: REC ? `translate(${u.cur.x}px,${u.cur.y - 6}px)` : `translate(${WIN_INSET.side + splitX}px,${WIN_INSET.top + 52}px) ${glowSide === "right" ? "translateX(-100%) translateX(-8px)" : "translateX(8px)"}` }}>{wtagText}</div>
-      {u.toast && tv > 0.001 && <div className="toast" style={{ opacity: tv, transform: `translateX(-50%) translateY(${(1 - Math.min(1, tv)) * -10}px)`, filter: tv < 1 ? `blur(${(1 - tv) * 4}px)` : undefined }}><Icon name={u.toast.err ? "warning" : "checkCircle"} size={13} color={u.toast.err ? THEME.del : THEME.t2} /><Rich text={u.toast.text} /></div>}
+      {u.toast && tv > 0.001 && <div className="toast" style={{ opacity: tv, transform: `translateX(-50%) translateY(${(1 - Math.min(1, tv)) * -10}px)` }}><Icon name={u.toast.err ? "warning" : "checkCircle"} size={13} color={u.toast.err ? THEME.del : THEME.t2} /><Rich text={u.toast.text} /></div>}
       {REC && <>
         <div id="ripple" style={{ opacity: rip ? (1 - rip) * 0.8 : 0, transform: `translate(${u.cur.x}px,${u.cur.y}px) scale(${0.4 + (rip ?? 0)})` }} />
         <Canvas className="gcur" w={cursorKind === "resize" ? 22 : 18} h={24} draw={(x) => drawCursor(x, cursorKind)} style={{ opacity: cursorV, transform: `translate(${u.cur.x - (cursorKind === "resize" ? 11 : 0)}px,${u.cur.y - (cursorKind === "resize" ? 8 : 0)}px)` }} />

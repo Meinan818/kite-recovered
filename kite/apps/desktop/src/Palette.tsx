@@ -7,9 +7,9 @@ import { useEffect, useRef } from "react";
 import { isComposingKey } from "./keys.ts";
 import { fuzzy, highlight } from "./fuzzy.ts";
 import { eo, prog, lerp, Spring } from "./anim.ts";
-import { Icon, Rim, Sheen } from "./ui.tsx";
+import { Icon } from "./ui.tsx";
 import type { IconName } from "./icons.ts";
-import { SPRING, THEME, rimAngle } from "./theme.ts";
+import { SPRING, THEME } from "./theme.ts";
 import { spr } from "./anim.ts";
 
 export interface PalItem { id: string; group: "命令" | "会话" | "文件"; title: string; sub?: string; icon: IconName; kbd?: string[]; run: () => void }
@@ -56,9 +56,8 @@ export function Palette({ st, t, items, onQuery, onMove, onRun, onClose }: {
   let g = "";
   return (
     <div className="palwrap" onPointerDown={(e) => { if (e.target === e.currentTarget) onClose(); }} style={{ opacity: 1 }}>
-      <div className="palbg" style={{ opacity: v, backdropFilter: `blur(${v * 6}px)`, WebkitBackdropFilter: `blur(${v * 6}px)` }} />
-      <div className="pal" style={{ opacity: v, transform: `translateX(-50%) translateY(${(1 - k) * -14 + pout * -6}px) scale(${lerp(0.96, 1, k) - pout * 0.02})`, filter: v < 1 ? `blur(${(1 - v) * 6}px)` : undefined }}>
-        <Rim a={rimAngle(t, 90)} style={{ zIndex: 2 }} /><Sheen />
+      <div className="palbg" style={{ opacity: v }} />
+      <div className="pal" style={{ opacity: v, transform: `translateX(-50%) translateY(${(1 - k) * -14 + pout * -6}px) scale(${lerp(0.96, 1, k) - pout * 0.02})` }}>
         <div className="palin">
           <Icon name="search" size={16} color={st.q ? THEME.t1 : THEME.icon} />
           <input ref={input} value={st.q} placeholder="搜索命令、会话、文件…" spellCheck={false}

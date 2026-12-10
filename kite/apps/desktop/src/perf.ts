@@ -2,7 +2,7 @@
  * 长会话性能护栏（纯函数，可测）：
  * - 步骤/回合窗口化：只渲染最近 N 项，更早的折叠成一行（点开才全渲染）。
  *   500 步会话改前渲染 500 个步骤节点，改后 ≤ MAX_VISIBLE_STEPS。
- * - 帧率自适应：忙时/长会话/帧耗时高时降帧，闲时低帧，不再 rAF 全树 60fps 重渲染。
+ * - 不再有整界面帧循环（2026-12-11）：界面按事件渲染，见 App.tsx 的 kick。
  * - 累计 diff 统计缓存：同一份 changes 数组只算一次（WeakMap 按引用）。
  */
 export const MAX_VISIBLE_STEPS = 80;
@@ -12,17 +12,6 @@ export const MAX_VISIBLE_TURNS = 12;
 export function visibleWindow(total: number, limit: number, expanded: boolean): { start: number; hidden: number } {
   if (expanded || total <= limit) return { start: 0, hidden: 0 };
   return { start: total - limit, hidden: total - limit };
-}
-
-/**
- * 帧间隔（ms）：正常忙时 60fps；步骤多或帧耗时 EMA 高时降到 30/20fps；
- * 空闲 12fps（只剩桌宠/光标类动画）。录屏模式不走这里。
- */
-export function frameIntervalMs(opts: { busy: boolean; totalSteps: number; emaDtMs: number }): number {
-  if (!opts.busy) return 1000 / 12;
-  if (opts.totalSteps > 300 || opts.emaDtMs > 34) return 1000 / 20;
-  if (opts.totalSteps > 120 || opts.emaDtMs > 22) return 1000 / 30;
-  return 1000 / 60;
 }
 
 /** 桌宠低功耗：长会话忙时降帧，避免和主渲染抢帧 */

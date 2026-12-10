@@ -4,7 +4,7 @@
  * key 由主进程 safeStorage 加密保存；拉列表也走主进程 IPC，key 不回显、不进日志。
  */
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { Icon, Rim, Sheen } from "./ui.tsx";
+import { Icon } from "./ui.tsx";
 import { THEME } from "./theme.ts";
 
 interface ProviderStatus {
@@ -321,8 +321,6 @@ export function Setup({ onClose, appearance }: { onClose: () => void; appearance
   return (
     <div className="setup">
       <div className="setup-card" style={{ maxHeight: "calc(100vh - 48px)", overflowY: "auto" }}>
-        <Rim a={120} />
-        <Sheen />
         <div className="setup-hd">
           <div>
             <h2>{status?.needsSetup ? "接上一个模型" : "模型服务"}</h2>

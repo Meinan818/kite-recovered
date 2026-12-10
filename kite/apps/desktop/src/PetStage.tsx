@@ -38,12 +38,13 @@ export const STAGE_PAD = 60, STAGE_H = 240;
 /** 第三方库（@ts-nocheck），只用到它公开的字段：skyEl / geom / parts / kind / hidden / tick / dent / catchPart / setTheme / show / resetDismissed */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Fx = any; type LibPart = any;
-const MASK = "linear-gradient(to bottom, rgba(0,0,0,.4) 0%, rgba(0,0,0,.72) 30%, #000 52%)";
 
 interface Props { width: number; /** 长会话忙时低功耗：桌宠/粒子降到 12fps，不和主渲染抢帧 */ lowPower?: boolean; /** 对话已开始：舞台上半截淡出，雪和星星不压在对话文字上 */ fade?: boolean; agent: PetAgent; errors: number; done: number; settings: PetSettings & { ambient?: import("./ambient.ts").AmbientSetting }; light: boolean; rec?: number; onNight?: (n: number) => void }
 
 export const PetStage = memo(function PetStage({ width, lowPower, fade, agent, errors, done, settings, light, rec, onNight }: Props) {
   const lowPowerRef = useRef(lowPower); lowPowerRef.current = lowPower;
+  const agentRef = useRef(agent); agentRef.current = agent;
+  const fadeRef = useRef(!!fade); fadeRef.current = !!fade;
   const cv = useRef<HTMLCanvasElement>(null);
   const ambientCv = useRef<HTMLCanvasElement>(null);
   const widthRef = useRef(width); widthRef.current = width;
@@ -89,7 +90,7 @@ export const PetStage = memo(function PetStage({ width, lowPower, fade, agent, e
   const link = useRef({ step: new Map<unknown, number>(), proxies: [] as { f: unknown; p: LibPart }[] });
   const lightRef = useRef(light); lightRef.current = light;
   const nightCb = useRef(onNight); nightCb.current = onNight;
-  const st = useRef({ last: now(), lastDraw: 0, memRev: w.memRev, night: -1, hover: false, zonesAt: 0, rect: null as DOMRect | null, paused: false });
+  const st = useRef({ last: now(), lastDraw: 0, memRev: w.memRev, night: -1, hover: false, zonesAt: 0, rect: null as DOMRect | null, paused: false, ambDraw: 0 });
 
   const draw = () => {
     const c = cv.current; if (!c) return;
@@ -97,14 +98,21 @@ export const PetStage = memo(function PetStage({ width, lowPower, fade, agent, e
     // 关掉“显示桌宠”时连睡着的 z、粒子、道具一起清掉；氛围层是另一张画布，不受影响
     if (!w.set.pets) { x.clearRect(0, 0, c.width, c.height); return; }
     renderPets(w, x, lightRef.current ? PET_TOKENS_LIGHT : PET_TOKENS_DARK);
+    // 对话开始后舞台上半截淡出：在画布里用 destination-in 渐变做（以前是 CSS mask-image，画布每帧变都要重新合成遮罩）
+    if (fadeRef.current) {
+      x.save(); x.setTransform(1, 0, 0, 1, 0, 0); x.globalCompositeOperation = "destination-in";
+      const g = x.createLinearGradient(0, 0, 0, c.height);
+      g.addColorStop(0, "rgba(0,0,0,.4)"); g.addColorStop(0.3, "rgba(0,0,0,.72)"); g.addColorStop(0.52, "#000"); g.addColorStop(1, "#000");
+      x.fillStyle = g; x.fillRect(0, 0, c.width, c.height); x.restore();
+    }
     const S = st.current;
     if (w.memRev !== S.memRev && !DEMO) { S.memRev = w.memRev; localStorage.setItem(MEMORY_KEY, JSON.stringify(w.snapshotMemory())); }
     const n = w.set.props ? Math.round(w.night * 50) / 50 : 0;
     if (n !== S.night) { S.night = n; nightCb.current?.(n); }
   };
-  /** 浮层禁区：量一下压在上沿附近的 data-pet-zone 元素（每 150ms 一次就够） */
+  /** 浮层禁区：量一下压在上沿附近的 data-pet-zone 元素（每 0.4s 一次就够；量布局会逼浏览器同步排版，别太勤） */
   const measureZones = (t: number) => {
-    const S = st.current; if (t - S.zonesAt < 0.15) return; S.zonesAt = t;
+    const S = st.current; if (t - S.zonesAt < 0.4) return; S.zonesAt = t;
     const c = cv.current; if (!c) return; const r = c.getBoundingClientRect(); S.rect = r;
     const k = SW / Math.max(1, r.width), zs: Zone[] = [];
     document.querySelectorAll<HTMLElement>("[data-pet-zone]").forEach((el, i) => {
@@ -155,13 +163,14 @@ export const PetStage = memo(function PetStage({ width, lowPower, fade, agent, e
     const S = st.current; let dt = t - S.last; S.last = t;
     if (dt < 0 || dt > 1) dt = 1 / 60;
     measureZones(t);
-    if (t - ambientAt.current > 0.15) { ambientAt.current = t; measureAmbient(t); }
+    if (t - ambientAt.current > 0.8) { ambientAt.current = t; measureAmbient(t); }
     feedFlakes();
     w.advance(dt);
     pullFlakes(t);
     if (Math.floor(t) !== Math.floor(t - dt) && HOUR_Q === null && !DEMO) w.setHour(hourOf(new Date()));
     AC.f.step(dt);
-    drawAmbient();
+    // 氛围层（摆件、昼夜星星）：没下雪 / 没开旧氛围时变化很慢，4fps 重画就够；有雪或调试打开时跟着画
+    if (AC.dirty || AC.mode !== "off" || AC.f.snow || t - S.ambDraw > 0.25) { S.ambDraw = t; drawAmbient(); }
     draw();
     fxr.current?.tick(t * 1000);
   };
@@ -212,6 +221,8 @@ export const PetStage = memo(function PetStage({ width, lowPower, fade, agent, e
       card: dock.querySelector(".comp") ?? undefined, input: dock.querySelector("textarea") ?? undefined,
       theme: lightRef.current ? "light" : "dark", zIndex: 5, settingsButton: false, restoreChip: false, contextMenu: true,
       storageKey: DEMO ? null : "kite.seasonal.hidden", reducedMotion: reducedFx, external: true, clock: () => now() * 1000, seed: DEMO ? 20261204 : (Date.now() & 0xffff),
+      // 低成本档（2026-12-11 性能）：霜不画在输入框 / 审批卡上、不套亮度滤镜；雪 ≤30 片、30fps；不挂打字雾层
+      overlay: false, frostFilter: false, flakeCount: 30, fps: 30, shed: false,
     });
     fx.start(); fxr.current = fx;
     if (reopened) { fx.resetDismissed(); fx.show(); } // start() 才从 localStorage 读出“已隐藏”，所以在它之后清
@@ -252,18 +263,22 @@ export const PetStage = memo(function PetStage({ width, lowPower, fade, agent, e
     let raf = 0;
     const S = st.current;
     const loop = () => {
+      if (S.paused) { raf = 0; return; }
       raf = requestAnimationFrame(loop);
-      if (S.paused) return;
       const t = now();
       fxr.current?.tick(t * 1000); // 季节感氛围：每帧都给，它自己按 fps 节流，不跟桌宠一起降到 12fps
-      const fps = lowPowerRef.current || w.set.motion === "off" || w.asleep() ? 12 : w.calm() ? 30 : 60;
+      // 桌宠是像素画，30fps 足够；长会话忙 / 静止 / 睡着 12fps，干活时（宠物本来安静）15fps
+      const fps = lowPowerRef.current || w.set.motion === "off" || w.asleep() ? 12 : agentRef.current !== "idle" ? 12 : 30;
       if (t - S.lastDraw < 1 / fps - 0.002) return;
       S.lastDraw = t; tick(t);
     };
-    const blur = () => { S.paused = true; }, focus = () => { S.paused = false; S.last = now(); };
-    addEventListener("blur", blur); addEventListener("focus", focus);
+    // 失焦 / 窗口隐藏就停（rAF 也不再排）；回来再起
+    const stop = () => { S.paused = true; cancelAnimationFrame(raf); raf = 0; };
+    const go = () => { if (document.hidden) return; S.paused = false; S.last = now(); if (!raf) raf = requestAnimationFrame(loop); };
+    const vis = () => (document.hidden ? stop() : go());
+    addEventListener("blur", stop); addEventListener("focus", go); document.addEventListener("visibilitychange", vis);
     raf = requestAnimationFrame(loop);
-    return () => { cancelAnimationFrame(raf); removeEventListener("blur", blur); removeEventListener("focus", focus); };
+    return () => { cancelAnimationFrame(raf); removeEventListener("blur", stop); removeEventListener("focus", go); document.removeEventListener("visibilitychange", vis); };
   }, [rec === undefined]);
 
   // 指针：命中宠物才拦截；拖拽、甩、点、光标跟随
@@ -322,7 +337,7 @@ export const PetStage = memo(function PetStage({ width, lowPower, fade, agent, e
         aria-hidden
         style={{ position: "absolute", left: -140, top: -260, width: width + 280, pointerEvents: "none", zIndex: 0 }}
       />
-      <canvas ref={cv} className="petstage" width={SW} height={SH} style={{ width: SW * 2, height: STAGE_H, left: (width - SW * 2) / 2, ...(fade ? { maskImage: MASK, WebkitMaskImage: MASK } : null) }} />
+      <canvas ref={cv} className="petstage" width={SW} height={SH} style={{ width: SW * 2, height: STAGE_H, left: (width - SW * 2) / 2 }} />
     </>
   );
 });

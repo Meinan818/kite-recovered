@@ -4,18 +4,18 @@
  *
  * - 过程行：“已浏览 3 个文件 ›”“运行了 `npm test` ›”“编辑了 `x.ts` +6 −1 ›”，连续同类合并；
  *   点开看详情（文件清单 / 命令输出 / 内联 diff / 思考原文）。
- * - 思考：进行中是一行随思考更新的短标题（微光扫过，CSS 动画）；结束是“思考了 10 秒 ›”。
- * - 进行中的那一行同样带微光；不再有时间线竖轨、像素进度方块、浏览器大缩略图、逐词刷屏。
+ * - 思考：进行中是一行随思考更新的短标题（透明度呼吸，CSS 动画）；结束是“思考了 10 秒 ›”。
+ * - 2026-12-11 性能：不再按 App 每帧传进来的时刻 t 算入场，入场 / 光标闪 / 呼吸全是 CSS（只动 transform / opacity）；
+ *   类名 .proc-row（以前叫 .prow，和桌宠设置的 .pset .prow 撞名）。
  * - 回合结束：过程收进“已工作 N 秒 ›”分隔线（点开再看）。
  */
-import { memo, useState, type ReactNode } from "react";
+import { memo, useState, type CSSProperties, type ReactNode } from "react";
 import { visibleWindow, diffTotals, MAX_VISIBLE_STEPS } from "./perf.ts";
 import type { FileChange } from "@kite/protocol";
 import { decodeDisplayText, type Step, type Turn, type Plan } from "./store.ts";
-import { eo, prog, spr, lerp } from "./anim.ts";
 import { Icon, Rich, basename, dirname } from "./ui.tsx";
 import { Markdown } from "./Markdown.tsx";
-import { THEME, SPRING } from "./theme.ts";
+import { THEME } from "./theme.ts";
 import { parseDiff } from "./diff.ts";
 import { groupProcess, rowLabel, sumStats, failedCount, fmtDuration, stepTarget, isQuery, type ProcItem, type Family } from "./process.ts";
 
@@ -26,7 +26,6 @@ const REDUCED = (() => {
     return false;
   }
 })();
-const spR = (dt: number, k: keyof typeof SPRING) => (REDUCED ? (dt > 0 ? 1 : 0) : spr(dt, SPRING[k][0], SPRING[k][1]));
 
 /* ---------------- 详情：内联 diff ---------------- */
 function InlineDiff({ change }: { change: FileChange }) {
@@ -115,7 +114,8 @@ function RowDetail({ family, steps, changes }: { family: Family; steps: Step[]; 
 
 /* ---------------- 一行过程 ---------------- */
 interface RowCtx {
-  t: number;
+  /** 这一回合还在进行：新出现的行带入场动画（旧回合 / 恢复的会话不播） */
+  enter: boolean;
   open: (id: string) => boolean;
   toggle: (id: string) => void;
   changes: FileChange[];
@@ -131,16 +131,13 @@ function ProcRow({ item, ctx }: { item: Extract<ProcItem, { type: "row" }>; ctx:
   const open = ctx.open(item.id);
   const hasDetail = family === "think" ? steps.some((s) => s.thought.trim()) : true;
   const first = steps[0]!;
-  // 入场：轻微上浮淡入（只在刚出现的 0.25 秒）
-  const k = spR(ctx.t - first.startedAt, "ui");
-  const o = eo(prog(ctx.t, first.startedAt, 0.22));
   const runDur = family === "run" && !live && steps.length === 1 && (first.durationMs ?? 0) >= 2000 ? fmtDuration(first.durationMs! / 1000) : "";
   const thinkLive = family === "think" && live;
   return (
-    <div className={"prow f-" + family + (live ? " live" : "") + (waiting ? " wait" : "") + (open ? " open" : "")} style={o < 1 ? { opacity: o, transform: `translateY(${(1 - k) * 4}px)` } : undefined}>
+    <div className={"proc-row f-" + family + (live ? " live" : "") + (waiting ? " wait" : "") + (open ? " open" : "") + (ctx.enter ? " enter" : "")}>
       <button className="ph" onClick={hasDetail ? () => ctx.toggle(item.id) : undefined} disabled={!hasDetail} aria-expanded={open}>
         {waiting && <Icon name="shield" size={12} color={THEME.accent} />}
-        <span className={"pt" + (live && !waiting && !REDUCED ? " glint" : "")} key={thinkLive ? verb : undefined}>
+        <span className={"pt" + (live && !waiting && !REDUCED ? " breathe" : "")} key={thinkLive ? verb : undefined}>
           <span className="v">{verb}</span>
           {obj && <> <span className="o"><Rich text={obj} /></span></>}
         </span>
@@ -151,7 +148,7 @@ function ProcRow({ item, ctx }: { item: Extract<ProcItem, { type: "row" }>; ctx:
         )}
         {runDur && <span className="d">用时 {runDur}</span>}
         {failed > 0 && <span className="bad">{steps.length > 1 ? `${failed} 条失败` : "失败"}</span>}
-        {hasDetail && <span className={"chev" + (open ? " on" : "")}>›</span>}
+        {hasDetail && <span className={"chev" + (open ? " on" : "")}><Icon name="caretR" size={10} color="currentColor" /></span>}
       </button>
       {open && hasDetail && (
         <div className="pdet">
@@ -169,10 +166,10 @@ function PlanRow({ plan, id, ctx, finished }: { plan: Plan; id: string; ctx: Row
   const userOpen = ctx.open(id);
   const open = finished ? userOpen : !userOpen;
   return (
-    <div className={"prow f-plan" + (open ? " open" : "")}>
+    <div className={"proc-row f-plan" + (open ? " open" : "")}>
       <button className="ph" onClick={() => ctx.toggle(id)} aria-expanded={open}>
         <span className="pt"><span className="v">计划</span> <span className="o">{done}/{plan.items.length} 已完成</span></span>
-        <span className={"chev" + (open ? " on" : "")}>›</span>
+        <span className={"chev" + (open ? " on" : "")}><Icon name="caretR" size={10} color="currentColor" /></span>
       </button>
       {open && (
         <div className="pplan">
@@ -191,12 +188,10 @@ function PlanRow({ plan, id, ctx, finished }: { plan: Plan; id: string; ctx: Row
 }
 
 /* ---------------- 回合结束后的改动条 ---------------- */
-function ResultBar({ files, t, at, onRevert, onView, onCommit }: { files: FileChange[]; t: number; at: number; onRevert: () => void; onView: () => void; onCommit: () => void }) {
-  const k = spR(t - at, "ui");
-  const o = eo(prog(t, at, 0.35));
+function ResultBar({ files, onRevert, onView, onCommit }: { files: FileChange[]; onRevert: () => void; onView: () => void; onCommit: () => void }) {
   const { added: add, removed: del } = diffTotals(files);
   return (
-    <div className="rbar" style={{ opacity: o, transform: `translateY(${(1 - k) * 12}px)` }}>
+    <div className="rbar kin-rise">
       <div className="rhd">
         <span className="ttl">{files.length} 个文件已修改</span>
         <span className="n add">+{add}</span>
@@ -208,7 +203,7 @@ function ResultBar({ files, t, at, onRevert, onView, onCommit }: { files: FileCh
       </div>
       <div className="rfiles">
         {files.map((f, i) => (
-          <span key={f.path} className="rf" onClick={onView} style={{ opacity: eo(prog(t, at + 0.15 + i * 0.07, 0.3)) }}>
+          <span key={f.path} className="rf kin-fade" onClick={onView} style={{ animationDelay: `${150 + i * 70}ms` } as CSSProperties}>
             <Icon name="file" size={12} />
             <span className="fn">{basename(f.path)}</span>
             <span className="fd">{dirname(f.path)}</span>
@@ -231,7 +226,6 @@ export interface TurnUI {
 
 function TurnViewInner({
   turn,
-  t,
   latest,
   changes,
   ui,
@@ -243,7 +237,6 @@ function TurnViewInner({
   turnIndex,
 }: {
   turn: Turn;
-  t: number;
   latest: boolean;
   changes: FileChange[];
   changesAt?: number;
@@ -265,9 +258,8 @@ function TurnViewInner({
     bump((x) => x + 1);
   };
   const ua = turn.userAt ?? 0;
-  const uIn = latest ? prog(t, ua + 0.05, 0.3) : 1;
-  const uS = latest ? spR(t - ua - 0.05, "ui") : 1;
   const done = turn.finished;
+  const live = latest && !done; // 进行中的回合：新东西出现带 CSS 入场
   const steps = turn.steps.filter((x) => !x.hidden && (!x.plan || x.id === turn.plan?.stepId));
   const allItems = groupProcess(steps);
   const showAll = isOpen(turn.id + ":all");
@@ -275,21 +267,20 @@ function TurnViewInner({
   const items = allItems.slice(win.start);
   // 回合结束：过程收进“已工作 N”分隔线；用户点开才再显示
   const processOpen = !done || isOpen(turn.id + ":proc");
-  const endAt = turn.finishedAt ?? turn.answerLastAt ?? t;
+  const endAt = turn.finishedAt ?? turn.answerLastAt ?? ua;
   const spent = endAt - ua;
-  const ctx: RowCtx = { t, open: isOpen, toggle, changes, waiting: waiting && latest };
-  const divIn = done && turn.finishedAt !== undefined && latest ? eo(prog(t, turn.finishedAt, 0.3)) : 1;
+  const ctx: RowCtx = { enter: live, open: isOpen, toggle, changes, waiting: waiting && latest };
   return (
     <div className="turn">
       {turn.user && (
-        <div className="umsg" style={uIn < 1 ? { opacity: uIn, transform: `translateY(${(1 - uS) * 24}px) scale(${lerp(0.97, 1, uS)})` } : undefined}>
+        <div className={"umsg" + (live ? " kin-umsg" : "")}>
           {turn.user}
         </div>
       )}
       {items.length > 0 && processOpen && (
         <div className="proc">
           {win.hidden > 0 && (
-            <button className="prow-more" onClick={() => toggle(turn.id + ":all")}>更早 {win.hidden} 行已折叠 ›</button>
+            <button className="proc-more" onClick={() => toggle(turn.id + ":all")}>更早 {win.hidden} 行已折叠 ›</button>
           )}
           {items.map((item) =>
             item.type === "plan" ? (
@@ -301,16 +292,16 @@ function TurnViewInner({
         </div>
       )}
       {done && items.length > 0 && (
-        <button className={"worked" + (processOpen ? " open" : "")} style={divIn < 1 ? { opacity: divIn } : undefined} onClick={() => toggle(turn.id + ":proc")} aria-expanded={processOpen}>
+        <button className={"worked kin-fade" + (processOpen ? " open" : "")} onClick={() => toggle(turn.id + ":proc")} aria-expanded={processOpen}>
           <i />
-          <span>已工作 {fmtDuration(spent)}<em className="chev">›</em></span>
+          <span>已工作 {fmtDuration(spent)}<em className="chev"><Icon name="caretR" size={10} color="currentColor" /></em></span>
           <i />
         </button>
       )}
       {turn.answer && (
         <div className="answer">
           <Markdown text={turn.answer} />
-          {!done && <span className="caret" style={{ opacity: t - (turn.answerLastAt ?? 0) < 0.35 || t % 1 < 0.5 ? 1 : 0.2 }} />}
+          {!done && <span className="caret" />}
         </div>
       )}
       {turn.reason === "interrupted" && <div className="stopped"><Icon name="stop" size={12} />已停止</div>}
@@ -321,10 +312,10 @@ function TurnViewInner({
         </button>
       )}
       {done && latest && changes.length > 0 && turn.finishedAt !== undefined && (
-        <ResultBar files={changes} t={t} at={turn.finishedAt + 0.1} onRevert={onRevert} onView={onView} onCommit={onCommit} />
+        <ResultBar files={changes} onRevert={onRevert} onView={onView} onCommit={onCommit} />
       )}
     </div>
   );
 }
-/** memo：旧回合 t 冻结后 props 不变就跳过重渲染，长会话不再全树每帧重画 */
+/** memo：props 不变就跳过重渲染（不再传每帧变化的 t，最新回合也只在它的数据变了时重画） */
 export const TurnView = memo(TurnViewInner);

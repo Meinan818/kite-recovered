@@ -1,5 +1,5 @@
 /** 轻量 Markdown：标题 / 段落 / 列表 / 表格 / 代码块 / 引用 / 粗体 / 行内代码。 */
-import React, { type ReactNode } from "react";
+import React, { memo, type ReactNode } from "react";
 
 function inline(text: string): ReactNode[] {
   const out: ReactNode[] = [];
@@ -21,7 +21,7 @@ function splitRow(line: string): string[] {
   return line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((s) => s.trim());
 }
 
-export function Markdown({ text }: { text: string }) {
+function renderBlocks(text: string): ReactNode[] {
   const lines = text.replace(/\r\n/g, "\n").split("\n");
   const blocks: ReactNode[] = [];
   let i = 0, key = 0;
@@ -112,5 +112,30 @@ export function Markdown({ text }: { text: string }) {
     i++;
   }
   flushPara();
-  return <>{blocks}</>;
+  return blocks;
+}
+
+/**
+ * 按空行把正文切成块（代码围栏里的空行不切）。流式输出时前面的块文字不变，
+ * memo 按字符串比较直接跳过，只有最后一块重新解析、重新渲染。
+ */
+export function splitChunks(text: string): string[] {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const out: string[] = [];
+  let cur: string[] = [], fence = false;
+  for (const l of lines) {
+    if (/^```/.test(l.trim())) fence = !fence;
+    if (!fence && !l.trim()) { if (cur.length) { out.push(cur.join("\n")); cur = []; } continue; }
+    cur.push(l);
+  }
+  if (cur.length) out.push(cur.join("\n"));
+  return out;
+}
+
+const Chunk = memo(function Chunk({ text }: { text: string }) {
+  return <>{renderBlocks(text)}</>;
+});
+
+export function Markdown({ text }: { text: string }) {
+  return <>{splitChunks(text).map((c, i) => <Chunk key={i} text={c} />)}</>;
 }

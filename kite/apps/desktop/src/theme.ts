@@ -1,58 +1,46 @@
 /**
  * 设计 token：唯一一处（v5）。
- * 思路参考 Linear 2026 刷新（更暗更克制的表面层级）、Rauno《Designing Depth》（多层阴影 + 顶部内高光，
- * 越“近”的表面越亮、阴影越大越软）、Raycast（玻璃 = 模糊 + 饱和 + 细亮边）、Emil Kowalski（弹簧参数统一管理）。
+ * 2026-12-11 起：纯色实底黑白 + 唯一点缀螃蟹橙（用户要求不要玻璃、要低配机 60 帧）。
  * CSS 通过 applyTheme() 拿到同名变量（--s1、--sh-2 …）；画布与动画直接用这里的数值。
- * 黑白玻璃 + 唯一点缀橙 #e0825f，其余一律灰阶。
  * 融合版第 2 步：两套主题 THEMES.dark（深空黑曜，默认）/ THEMES.light（白昼冷晶），同一组变量名；
  * THEME / PAL 是“当前主题”的活对象，applyTheme(name) 原地换值并写 CSS 变量，界面每帧重算所以立即生效。
  */
 const DARK = {
-  bg: "#060709",
-  /* 表面层级：越往上越亮（越近），全部是白色叠加，保证在任何背景上都是“同一块玻璃” */
-  s0: "rgba(255,255,255,.012)", // 左栏这类“退后”的面
-  s1: "rgba(255,255,255,.03)", // 普通面板
-  s2: "rgba(255,255,255,.055)", // 浮起的卡片、选中项
-  s3: "rgba(255,255,255,.085)", // 悬停、按下
-  s4: "rgba(255,255,255,.10)", // 最亮：选中块
-  glass: "rgba(12,13,17,.84)", // 窗口玻璃
-  "glass-hi": "rgba(24,25,31,.94)", // 浮层玻璃（命令面板、下拉、审批）
-  "glass-2": "rgba(255,255,255,.035)",
-  line: "rgba(255,255,255,.065)",
-  "line-2": "rgba(255,255,255,.11)",
-  "line-3": "rgba(255,255,255,.17)",
+  /* 实底黑白（2026-12-11 去玻璃）：三层灰阶 #0b0b0c / #141416 / #1c1c1f，唯一点缀螃蟹橙 #e0825f。
+   * 不用 backdrop-filter、不用大面积 blur、不用转动的 rim、只给浮层一层静态阴影。面与面靠明暗或 1px 实色描边区分。 */
+  bg: "#0b0b0c", // 窗口底 = 对话区（第 1 层）
+  s0: "#0b0b0c",
+  s1: "#141416", // 卡片、输入框、左栏、右栏（第 2 层）
+  s2: "#1c1c1f", // 选中、控件底、浮层（第 3 层）
+  s3: "#232327", // 悬停 / 按下
+  s4: "#2a2a2f",
+  glass: "#0b0b0c", // （旧名保留）窗口底：实色
+  "glass-hi": "#1c1c1f", // （旧名保留）浮层：实色
+  "glass-2": "#141416",
+  line: "#1c1c1f", // 1px 实色描边（第 3 层色）
+  "line-2": "#26262a",
+  "line-3": "#34343a",
   t1: "#eeeef1", // 主文字
   t2: "#b8b8c2", // 次文字
   t3: "#8f8f9a", // 弱文字
-  t4: "#7a7a85", // 更弱：分隔符、占位
+  t4: "#6a6a74", // 更弱：分隔符、占位
   accent: "#e0825f", // 唯一点缀色：螃蟹橙
   "accent-hi": "#f2a483",
-  "accent-a": "rgba(224,130,95,.16)",
+  "accent-a": "rgba(224,130,95,.14)",
   crab: "#d97757",
   cat: "#8b6cf0",
   add: "#7cc79a",
   del: "#e07a7a",
-  /* ---- 融合版（design/fusion-spec.md，深空黑曜）：去线靠光 ---- */
-  win: "rgba(10,11,15,.86)", // 窗口玻璃
-  side: "rgba(8,9,12,.76)", // 左栏：比窗口再退后一点
-  float: "rgba(18,19,24,.94)", // 输入框玻璃
-  "float-hi": "rgba(24,25,31,.97)", // 浮层玻璃（强度 / 模型 / 试管详情）
-  hair: "rgba(255,255,255,.045)", // 唯一保留的“线”：思考链轨道底、文件树缩进线
-  rim: "rgba(255,255,255,.55)", // 折射高光边：亮处
-  "rim-lo": "rgba(255,255,255,.10)", // 折射高光边：底
-  "disp-a": "rgba(255,150,110,.30)", // 高光两侧色散：橙
-  "disp-b": "rgba(130,165,255,.30)", // 高光两侧色散：蓝
-  sheen: "rgba(255,255,255,.06)", // 玻璃顶部内反光
-  "wall-a": "#1a2036", "wall-b": "#2c1a14", "wall-c": "#0e1a22", // 壁纸三团光：冷靛 / 暖炭 / 青墨
-  "hz-cool": "120,138,190", "hz-warm": "224,130,95", dot: "205,214,240", // 地平线光（画布用 rgb 三元组）
+  win: "#0b0b0c", // 窗口：实色
+  side: "#141416", // 左栏：第 2 层
+  float: "#141416", // 输入框：第 2 层
+  "float-hi": "#1c1c1f", // 浮层：第 3 层
+  hair: "#1c1c1f", // 思考链轨道底、文件树缩进线
   solid: "#eeeef1", ink: "#111114", // 实心按钮底 / 字
-  "sh-float": "0 18px 50px rgba(0,0,0,.28), 0 2px 6px rgba(0,0,0,.12)",
-  "sh-pop": "0 30px 80px rgba(0,0,0,.4), 0 6px 18px rgba(0,0,0,.18)",
-  "sh-win": "0 30px 80px rgba(0,0,0,.55), 0 8px 24px rgba(0,0,0,.35)",
-  "blur-win": "blur(22px) saturate(140%)",
-  "blur-float": "blur(18px) saturate(140%)",
-  "blur-pop": "blur(20px) saturate(140%)",
-  "r-float": "18px",
+  "sh-float": "none",
+  "sh-pop": "0 8px 24px rgba(0,0,0,.35)", // 只给浮层的一层静态阴影
+  "sh-win": "none",
+  "r-float": "16px",
   /* 圆角：外大内小（嵌套圆角 = 外圆角 − 内边距） */
   r: "14px",
   "r-xs": "6px",
@@ -60,60 +48,51 @@ const DARK = {
   "r-md": "12px",
   "r-lg": "16px",
   "r-xl": "20px",
-  /* 阴影：每级 = 贴身硬影 + 中距软影 + 远距大影 + 顶部 1px 内高光（玻璃上沿的反光） */
-  "hi-1": "inset 0 1px 0 rgba(255,255,255,.05)",
-  "hi-2": "inset 0 1px 0 rgba(255,255,255,.08)",
-  "sh-1": "0 1px 1px rgba(0,0,0,.25), 0 2px 6px rgba(0,0,0,.18), inset 0 1px 0 rgba(255,255,255,.05)",
-  "sh-2": "0 1px 2px rgba(0,0,0,.3), 0 6px 16px rgba(0,0,0,.24), 0 18px 40px rgba(0,0,0,.18), inset 0 1px 0 rgba(255,255,255,.07)",
-  "sh-3": "0 2px 4px rgba(0,0,0,.32), 0 12px 32px rgba(0,0,0,.36), 0 40px 90px rgba(0,0,0,.42), inset 0 1px 0 rgba(255,255,255,.09)",
-  blur: "blur(18px) saturate(140%)",
-  "blur-hi": "blur(22px) saturate(140%)",
+  /* 阴影：实底版一律不用（只有 sh-pop 给浮层）；名字保留，CSS 里引用的地方自动变成无阴影 */
+  "hi-1": "none",
+  "hi-2": "none",
+  "sh-1": "none",
+  "sh-2": "none",
+  "sh-3": "0 8px 24px rgba(0,0,0,.35)",
   sans: '"Inter","Microsoft YaHei UI","PingFang SC","DengXian",system-ui,sans-serif',
   mono: '"JetBrains Mono","Cascadia Mono","DejaVu Sans Mono",Consolas,monospace',
-  /* CSS 过渡用的缓动（悬停这类小反馈用 CSS；大动作都由时间算弹簧） */
   "ease-out": "cubic-bezier(.23,1,.32,1)",
   "ease-spring": "cubic-bezier(.2,.9,.3,1.25)",
-  /* ---- 第 2 步：主题切换要用到的补充 token ---- */
-  fg: "255,255,255", // 叠加在玻璃上的“前景色” rgb 三元组（CSS 里写 rgba(var(--fg),.05)）
+  fg: "255,255,255", // 叠加用前景色 rgb 三元组（悬停 rgba(var(--fg),.05) 这类：实底上的不透明度变化，不是玻璃）
   shd: "0,0,0", // 阴影色 rgb 三元组
   icon: "#8a8a93", "icon-on": "#eeeef1", // 图标默认灰 / 点亮
   "add-bg": "rgba(124,199,154,.07)", "del-bg": "rgba(224,122,122,.07)",
-  page: "#0f1013", "page-2": "#16171b",
+  page: "#141416", "page-2": "#1c1c1f",
+  track: "#232328", // 思考链轨道、能量条熄灭格
   scheme: "dark",
 };
 export type ThemeName = "dark" | "light";
 export type Tokens = { -readonly [K in keyof typeof DARK]: string };
 /** 浅色·白昼冷晶（design/fusion-spec.md 的“浅色”一列；字体、圆角、缓动等与深色共用） */
+/** 浅色：同样三层实底（#f7f7f8 / #ffffff / #ececef），橙色略深一点保证对比 */
 const LIGHT: Partial<Tokens> = {
-  bg: "#e8ecf2",
-  s0: "rgba(20,30,60,.02)", s1: "rgba(20,30,60,.035)", s2: "rgba(20,30,60,.06)", s3: "rgba(20,30,60,.09)", s4: "rgba(20,30,60,.11)",
-  glass: "rgba(250,251,253,.86)", "glass-hi": "rgba(255,255,255,.96)", "glass-2": "rgba(20,30,60,.03)",
-  line: "rgba(20,30,60,.07)", "line-2": "rgba(20,30,60,.11)", "line-3": "rgba(20,30,60,.17)",
-  t1: "#16171b", t2: "#4f525b", t3: "#8a8e98", t4: "#babec7",
+  bg: "#f7f7f8",
+  s0: "#f7f7f8", s1: "#ffffff", s2: "#ececef", s3: "#e3e3e7", s4: "#dadade",
+  glass: "#f7f7f8", "glass-hi": "#ffffff", "glass-2": "#ffffff",
+  line: "#e3e3e7", "line-2": "#d6d6db", "line-3": "#c4c4ca",
+  t1: "#16171b", t2: "#4f525b", t3: "#7d808a", t4: "#a8abb3",
   accent: "#d0683c", "accent-hi": "#e0825f", "accent-a": "rgba(208,104,60,.12)",
   crab: "#d26a48", cat: "#7a5ce6",
   add: "#2f8f5b", del: "#c24a4a",
-  win: "rgba(250,251,253,.88)", side: "rgba(238,242,248,.80)",
-  float: "rgba(255,255,255,.95)", "float-hi": "rgba(255,255,255,.98)",
-  "blur-win": "blur(22px) saturate(150%)", "blur-float": "blur(18px) saturate(150%)", "blur-pop": "blur(20px) saturate(150%)",
-  hair: "rgba(20,30,60,.06)",
-  rim: "rgba(255,255,255,1)", "rim-lo": "rgba(40,60,110,.10)",
-  "disp-a": "rgba(255,140,90,.35)", "disp-b": "rgba(90,130,255,.35)",
-  sheen: "rgba(255,255,255,.7)",
-  "wall-a": "#c7d3ee", "wall-b": "#f2d8ca", "wall-c": "#d3e6ea",
-  "hz-cool": "120,150,220", "hz-warm": "226,128,86", dot: "70,90,140",
+  win: "#f7f7f8", side: "#ffffff",
+  float: "#ffffff", "float-hi": "#ffffff",
+  hair: "#e3e3e7",
   solid: "#16171b", ink: "#ffffff",
-  "sh-float": "0 18px 50px rgba(0,0,0,.28), 0 2px 6px rgba(0,0,0,.12)",
-  "sh-pop": "0 30px 80px rgba(0,0,0,.4), 0 6px 18px rgba(0,0,0,.18)",
-  "sh-win": "0 30px 80px rgba(40,55,90,.18), 0 8px 24px rgba(40,55,90,.10)",
-  "hi-1": "inset 0 1px 0 rgba(255,255,255,.6)", "hi-2": "inset 0 1px 0 rgba(255,255,255,.8)",
-  "sh-1": "0 1px 1px rgba(40,55,90,.08), 0 2px 6px rgba(40,55,90,.06), inset 0 1px 0 rgba(255,255,255,.6)",
-  "sh-2": "0 1px 2px rgba(40,55,90,.1), 0 6px 16px rgba(40,55,90,.08), 0 18px 40px rgba(40,55,90,.06), inset 0 1px 0 rgba(255,255,255,.7)",
-  "sh-3": "0 2px 4px rgba(40,55,90,.1), 0 12px 32px rgba(40,55,90,.12), 0 40px 90px rgba(40,55,90,.14), inset 0 1px 0 rgba(255,255,255,.8)",
+  "sh-float": "none",
+  "sh-pop": "0 8px 24px rgba(20,24,40,.12)",
+  "sh-win": "none",
+  "hi-1": "none", "hi-2": "none",
+  "sh-1": "none", "sh-2": "none", "sh-3": "0 8px 24px rgba(20,24,40,.12)",
   fg: "20,30,60", shd: "40,55,90",
-  icon: "#9599a3", "icon-on": "#16171b",
+  icon: "#8b8e97", "icon-on": "#16171b",
   "add-bg": "rgba(47,143,91,.08)", "del-bg": "rgba(194,74,74,.07)",
-  page: "#f6f7f9", "page-2": "#ffffff",
+  page: "#ffffff", "page-2": "#f7f7f8",
+  track: "#dadade",
   scheme: "light",
 };
 export const THEMES: Record<ThemeName, Tokens> = { dark: { ...DARK }, light: { ...DARK, ...LIGHT } };
@@ -149,8 +128,6 @@ export const PALS: Record<ThemeName, Pal> = {
 };
 export const PAL: Pal = { ...PAL_DARK };
 
-/** 折射高光边的角度：约 6°/s 慢转 + 正弦摆动；各块玻璃相位错开（设计稿 frame()） */
-export const rimAngle = (t: number, phase = 0): number => 200 + Math.sin(t * 0.35) * 40 + t * 6 + phase;
 
 /** 图标默认灰（旧名保留；随主题变的请用 THEME.icon） */
 export const ICON_GRAY = "#6a6a73";

@@ -115,7 +115,6 @@ export function drawPets(x: CanvasRenderingContext2D, W: number, H: number, p: P
 export function drawMeter(x: CanvasRenderingContext2D, W: number, H: number, t: number, lv: number): void {
   const cols = 16, gap = 4, bw = (W - gap * (cols - 1)) / cols, px = 4;
   const lit = Math.round(lerp(3, 16, lv / 3));
-  const gpos = ((t * 7) % 26) - 5;
   for (let i = 0; i < cols; i++) {
     const h = Math.round(3 + i * 0.9) * px, on = i < lit;
     const wave = on ? Math.round(Math.sin(t * 6 - i * 0.55) * 1.2 + 1.2) * px * (lv / 3) : 0;
@@ -128,8 +127,6 @@ export function drawMeter(x: CanvasRenderingContext2D, W: number, H: number, t: 
         col = hot ? (yy < px * 2 ? PAL.hotTop : PAL.hot) : yy < px ? PAL.top : `rgba(${PAL.lit},${0.55 + 0.45 * (1 - top)})`;
       }
       x.fillStyle = col; x.fillRect(Math.round(X), Y + yy, Math.round(bw), px - 1);
-      // 融合版唯一新增：一道斜向亮带缓慢扫过亮着的柱子（设计稿 drawMeter 的 glint，形态与手感不动）
-      if (on) { const gl = Math.exp(-Math.pow(i - gpos + (yy / px) * 0.35, 2) / 1.4); if (gl > 0.02) { x.fillStyle = `rgba(${PAL.glint},${0.38 * gl})`; x.fillRect(Math.round(X), Y + yy, Math.round(bw), px - 1); } }
     }
   }
   const li = lit - 1, h = Math.round(3 + li * 0.9) * px;
@@ -182,24 +179,3 @@ export function drawVial(x: CanvasRenderingContext2D, W0: number, H0: number, t:
   x.fillStyle = gl; x.fillRect(0, lvl - 8, W0, 16);
 }
 
-/** 地平线光（融合版）：输入框上沿是“地平线”，后面一团横向椭圆冷光 + 暖色内核 + 点阵同心波纹。
- *  warm 0–1：干活时中心混入螃蟹橙；amp 0–1：干活时波纹变快变亮。数值原样取自设计稿 drawHorizon。 */
-export function drawHorizon(x: CanvasRenderingContext2D, t: number, cx: number, cy: number, warm: number, amp: number): void {
-  const br = 1 + 0.08 * Math.sin(t * 1.1), cool = Number(PAL.cool);
-  x.save(); x.translate(cx, cy); x.scale(2.1, 0.78);
-  const g1 = x.createRadialGradient(0, 0, 0, 0, 0, 240); g1.addColorStop(0, `rgba(${THEME["hz-cool"]},${cool * br})`); g1.addColorStop(1, `rgba(${THEME["hz-cool"]},0)`);
-  x.fillStyle = g1; x.fillRect(-260, -260, 520, 520);
-  if (warm > 0.001) {
-    const g2 = x.createRadialGradient(0, 0, 0, 0, 0, 150); g2.addColorStop(0, `rgba(${THEME["hz-warm"]},${0.34 * Math.min(1.4, warm)})`); g2.addColorStop(1, `rgba(${THEME["hz-warm"]},0)`);
-    x.fillStyle = g2; x.fillRect(-220, -220, 440, 440);
-  }
-  x.restore();
-  const sp = 7;
-  for (let gy = cy - 190; gy < cy + 40; gy += sp) for (let gx = cx - 360; gx < cx + 360; gx += sp) {
-    const dx = (gx - cx) / 360, dy = (gy - cy) / 190, d = dx * dx + dy * dy; if (d > 1) continue;
-    const r = Math.sqrt((gx - cx) ** 2 + ((gy - cy) * 2.6) ** 2);
-    const w = 0.5 + 0.5 * Math.sin(r * 0.06 - t * (1.4 + amp * 1.6));
-    const a = Math.pow(1 - d, 1.4) * (0.05 + 0.2 * w * (0.55 + amp * 0.6));
-    x.fillStyle = `rgba(${THEME.dot},${a * 1.3})`; x.fillRect(gx, gy, 1.3, 1.3);
-  }
-}
