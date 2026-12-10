@@ -114,6 +114,14 @@ d984714 Align smoke hook order and update recovery report
   - `E:\Kite-recovered\work\release\Kite-0.0.1-recovered.zip`（约 137 MB）
 - 验证：`work\release\package-smoke.png`，界面与成品 `shipped-smoke2.png` 一致，氛围雪点正常。
 
+## 2026-12-10 产品化第一步
+
+- 首次启动引导：`apps/desktop/src/Setup.tsx`，支持 DeepSeek 预设和自定义服务（baseUrl / 接口类型 / 模型名），key 走主进程 `safeStorage` 加密保存。
+- 真实数据：非 demo 模式从 `/api/models`、`/api/sessions`、`/api/dir` 读取模型、会话、目录；模型菜单和左栏不再只显示演示数据。
+- 视觉打磨：正文字号/对比度提升，思考链去掉随机字符解码和数字滚动，文件标签最多 4 个 + 溢出，窄窗口自动收起右栏/左栏，审批面板窄屏不再被裁切。
+- 季节：春夏秋不再只有零星粒子；桌宠世界跟着氛围模式切季节，增加花瓣/萤火/落叶、地面花草/落叶，冬天保留雪。
+- 最新提交：`fc1c451`、`56add9b`、`c060f46`。
+
 ## 防止再丢
 
 - 给 `E:\Kite-recovered` 加一个私有 GitHub/Gitee 远程仓库并 push。
