@@ -8,8 +8,18 @@
  * 每个事件都带 sessionId 和单调递增的 seq，前端断线重连时用 seq 补发。
  */
 
-/** 思考强度：前端的“低/中/高/极高”四档 */
-export type Effort = "low" | "medium" | "high" | "max";
+/** 思考强度四档：关 / 低 / 高 / 极高（与 DeepSeek 官方 thinking + reasoning_effort 对齐） */
+export type Effort = "off" | "low" | "high" | "max";
+
+/** 旧存档/旧配置兼容：旧 medium 等价新 high；不认识的值回落 high，不许崩 */
+export function normalizeEffort(v: unknown): Effort {
+  return v === "off" || v === "low" || v === "high" || v === "max" ? v : "high";
+}
+
+/** DeepSeek 已退役的旧模型名 → 现行官方 ID（chat/reasoner 都归 flash，思考靠强度档） */
+export function migrateModelId(model: string): string {
+  return model === "deepseek-chat" || model === "deepseek-reasoner" || model === "deepseek-v4-flash" ? "deepseek-flash" : model;
+}
 
 /** 权限模式：底栏显示的那个 */
 export type PermissionMode = "ask" | "auto-edit" | "full-auto";

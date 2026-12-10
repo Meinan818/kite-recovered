@@ -44,7 +44,7 @@
 cd kite/evals
 npm run eval -- --provider mock            # 回放参考解法，应 20/20
 npm run eval -- --provider mock-noop       # 只会说“做不到”的假模型，应 0/20
-NODE_USE_ENV_PROXY=1 DEEPSEEK_API_KEY=sk-... npm run eval -- --provider deepseek --model deepseek-chat
+NODE_USE_ENV_PROXY=1 DEEPSEEK_API_KEY=sk-... npm run eval -- --provider deepseek --model deepseek-flash
 npm run eval -- --provider mock --only retry-crlf,approval-deny --keep   # 只跑某几题并保留临时目录
 npm test          # 评测框架自身的测试
 npm run typecheck # 在 kite/ 下等价于 npx tsc -p evals

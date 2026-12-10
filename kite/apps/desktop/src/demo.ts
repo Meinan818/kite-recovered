@@ -64,8 +64,8 @@ export const BROWSER_FRAMES = 12;
  *  ctx = 左上“原子序数”（上下文长度），sym = 两字母符号，tag = 右上两字特性，desc = 底部说明。 */
 export interface ModelInfo { provider: string; model: string; name: string; sym: string; ctx: string; tag: string; desc: string; note: string }
 export const MODELS: ModelInfo[] = [
-  { provider: "deepseek", model: "deepseek-v4-pro", name: "DeepSeek V4 Pro", sym: "Ds", ctx: "128", tag: "思考", desc: "128k 上下文 · 深度思考 · 工具调用 · ¥2/百万 tok", note: "推理最强 · 128K" },
-  { provider: "deepseek", model: "deepseek-v4-flash", name: "DeepSeek V4 Flash", sym: "Df", ctx: "128", tag: "快", desc: "128k 上下文 · 快速 · 便宜", note: "更快更省 · 128K" },
+  { provider: "deepseek", model: "deepseek-flash", name: "DeepSeek V4.1 Flash", sym: "Df", ctx: "1M", tag: "快", desc: "1M 上下文 · 快速 · 便宜 · 默认", note: "更快更省 · 1M" },
+  { provider: "deepseek", model: "deepseek-v4-pro", name: "DeepSeek V4 Pro", sym: "Ds", ctx: "1M", tag: "思考", desc: "1M 上下文 · 深度思考 · 工具调用", note: "推理最强 · 1M" },
   { provider: "anthropic", model: "claude-sonnet", name: "Claude Sonnet", sym: "Cl", ctx: "200", tag: "思考", desc: "200k 上下文 · 擅长改大代码", note: "200K" },
   { provider: "openai", model: "gpt-5-codex", name: "GPT-5 Codex", sym: "Gp", ctx: "400", tag: "思考", desc: "400k 上下文 · 擅长长任务", note: "400K" },
   { provider: "google", model: "gemini-3-pro", name: "Gemini 3 Pro", sym: "Ge", ctx: "1M", tag: "长文", desc: "1M 上下文 · 擅长读整个仓库", note: "1M" },

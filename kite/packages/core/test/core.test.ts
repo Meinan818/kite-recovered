@@ -31,7 +31,7 @@ async function setup(rounds: StreamEvent[][]) {
   const kernel = new Kernel({ providers: { fake: provider } });
   const events: KiteEvent[] = [];
   kernel.subscribe((e) => events.push(e));
-  const { sessionId } = (await kernel.handle({ type: "session.create", cwd, model: { provider: "fake", model: "m" }, effort: "medium" }))!;
+  const { sessionId } = (await kernel.handle({ type: "session.create", cwd, model: { provider: "fake", model: "m" }, effort: "high" }))!;
   const types = () => events.map((e) => e.type);
   return { cwd, provider, kernel, events, sessionId, types };
 }

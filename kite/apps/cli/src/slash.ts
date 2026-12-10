@@ -10,8 +10,8 @@ export interface SlashInfo { name: string; desc: string }
 /** 所有命令（/help 和输入联想用） */
 export const COMMANDS: SlashInfo[] = [
   { name: "/help", desc: "查看所有命令" },
-  { name: "/model", desc: "切换模型，例如 /model deepseek/deepseek-reasoner；不带参数列出可选" },
-  { name: "/effort", desc: "思考强度：low | medium | high | max" },
+  { name: "/model", desc: "切换模型，例如 /model deepseek/deepseek-v4-pro；不带参数列出可选" },
+  { name: "/effort", desc: "思考强度：off（关）| low（低）| high（高，默认）| max（极高）" },
   { name: "/permission", desc: "权限：ask | auto-edit | full-auto" },
   { name: "/clear", desc: "清空屏幕上的历史（会话不变）" },
   { name: "/diff", desc: "显示/收起本次改动的 diff" },
@@ -47,7 +47,7 @@ export type SlashResult =
   /** 命令写错了：给用户看的提示 */
   | { type: "error"; text: string };
 
-const EFFORTS: Effort[] = ["low", "medium", "high", "max"];
+const EFFORTS: Effort[] = ["off", "low", "high", "max"];
 const PERMS: PermissionMode[] = ["ask", "auto-edit", "full-auto"];
 
 export function parseSlash(line: string, models: ModelRef[]): SlashResult {
@@ -70,7 +70,7 @@ export function parseSlash(line: string, models: ModelRef[]): SlashResult {
       return m ? { type: "set-model", model: m } : { type: "error", text: `没有这个模型：${arg}。输入 /model 看可选的` };
     }
     case "/effort": {
-      const e = EFFORTS.find((x) => x === arg);
+      const e = EFFORTS.find((x) => x === arg) ?? (arg === "medium" ? "high" as Effort : undefined); // 旧 medium 兼容
       return e ? { type: "set-effort", effort: e } : { type: "error", text: `思考强度可选：${EFFORTS.join(" | ")}` };
     }
     case "/permission": {

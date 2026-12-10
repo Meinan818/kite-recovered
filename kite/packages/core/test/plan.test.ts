@@ -22,7 +22,7 @@ test("update_plan：内核发 plan.updated（带步骤 id），计划工具免�
   ]) } });
   const events: KiteEvent[] = [];
   kernel.subscribe((e) => events.push(e));
-  const { sessionId } = (await kernel.handle({ type: "session.create", cwd, model: { provider: "fake", model: "m" }, effort: "medium" }))!;
+  const { sessionId } = (await kernel.handle({ type: "session.create", cwd, model: { provider: "fake", model: "m" }, effort: "high" }))!;
   await kernel.handle({ type: "message.send", sessionId, text: "修个 bug" });
   await kernel.idle(sessionId);
   const plan = events.find((e) => e.type === "plan.updated");
@@ -50,7 +50,7 @@ test("思考每写完一行，标题就变成这一行的浓缩", async () => {
   ]]) } });
   const titles: string[] = [];
   kernel.subscribe((e) => { if (e.type === "step.title") titles.push(e.title); });
-  const { sessionId } = (await kernel.handle({ type: "session.create", cwd, model: { provider: "fake", model: "m" }, effort: "medium" }))!;
+  const { sessionId } = (await kernel.handle({ type: "session.create", cwd, model: { provider: "fake", model: "m" }, effort: "high" }))!;
   await kernel.handle({ type: "message.send", sessionId, text: "hi" });
   await kernel.idle(sessionId);
   assert.deepEqual(titles, ["正在思考", "怀疑空缓存被直接解析"]);

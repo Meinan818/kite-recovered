@@ -62,9 +62,9 @@ test("每步终端、回答片段、思考片段带时刻；文件标签从标�
 
 test("换模型：记下切换时刻（首次设置不算）", () => {
   seq = 0;
-  let s = reduce(initial, ev({ type: "session.updated", cwd: ".", model: { provider: "deepseek", model: "a" }, effort: "medium", permission: "ask" }, 1));
+  let s = reduce(initial, ev({ type: "session.updated", cwd: ".", model: { provider: "deepseek", model: "a" }, effort: "high", permission: "ask" }, 1));
   assert.equal(s.modelAt, -9);
-  s = reduce(s, ev({ type: "session.updated", cwd: ".", model: { provider: "qwen", model: "b" }, effort: "medium", permission: "ask" }, 4));
+  s = reduce(s, ev({ type: "session.updated", cwd: ".", model: { provider: "qwen", model: "b" }, effort: "high", permission: "ask" }, 4));
   assert.equal(s.modelAt, 4);
 });
 

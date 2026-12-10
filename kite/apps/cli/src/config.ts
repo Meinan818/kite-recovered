@@ -3,10 +3,10 @@
  *
  * 配置文件 ~/.kite/config.json（可用 KITE_CONFIG 指到别处），例：
  * {
- *   "default": "deepseek/deepseek-chat",
+ *   "default": "deepseek/deepseek-flash",
  *   "providers": {
  *     "deepseek": { "preset": "deepseek", "apiKeyEnv": "DEEPSEEK_API_KEY",
- *                   "models": ["deepseek-chat", "deepseek-reasoner"] },
+ *                   "models": ["deepseek-flash", "deepseek-v4-pro"] },
  *     "my-relay": { "kind": "openai-chat", "baseUrl": "https://relay.example.com/v1",
  *                   "apiKey": "sk-...", "models": ["gpt-4.1"] }
  *   }
@@ -18,7 +18,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createProvider, PRESETS, type Provider, type ProviderKind } from "@kite/providers";
-import type { Effort, ModelRef, PermissionMode } from "@kite/protocol";
+import { migrateModelId, normalizeEffort, type Effort, type ModelRef, type PermissionMode } from "@kite/protocol";
 
 /** 配置文件里一个模型服务的写法 */
 export interface ProviderEntry {
@@ -60,10 +60,21 @@ export function loadConfigFile(path: string): ConfigFile | undefined {
 export function parseModelRef(s: string, models: ModelRef[]): ModelRef | undefined {
   const slash = s.indexOf("/");
   if (slash > 0) {
-    const ref = { provider: s.slice(0, slash), model: s.slice(slash + 1) };
+    const provider = s.slice(0, slash);
+    // 旧配置里的退役模型名读入时映射到现行 ID（不改写用户文件）
+    const model = provider.startsWith("deepseek") ? migrateModelId(s.slice(slash + 1)) : s.slice(slash + 1);
+    const ref = { provider, model };
     return models.some((m) => m.provider === ref.provider) ? ref : undefined;
   }
-  return models.find((m) => m.model === s);
+  return models.find((m) => m.model === s) ?? models.find((m) => m.model === migrateModelId(s));
+}
+
+/** DeepSeek 服务的模型清单迁移：旧名→flash，去重；原来有 reasoner 的补上 v4-pro 保留强模型选项 */
+export function migrateModels(models: string[]): string[] {
+  const hadReasoner = models.includes("deepseek-reasoner");
+  const out = [...new Set(models.map(migrateModelId))];
+  if (hadReasoner && !out.includes("deepseek-v4-pro")) out.push("deepseek-v4-pro");
+  return out;
 }
 
 function build(id: string, e: ProviderEntry, env: NodeJS.ProcessEnv): { provider: Provider; models: string[] } {
@@ -73,7 +84,9 @@ function build(id: string, e: ProviderEntry, env: NodeJS.ProcessEnv): { provider
   const baseUrl = e.baseUrl ?? preset?.baseUrl;
   if (!baseUrl) throw new Error(`服务 ${id}：需要 baseUrl 或 preset`);
   const apiKey = e.apiKey ?? (e.apiKeyEnv ? env[e.apiKeyEnv] : undefined) ?? "";
-  return { provider: createProvider({ id, kind, baseUrl, apiKey }), models: e.models?.length ? e.models : [] };
+  const raw = e.models?.length ? e.models : (preset ? ["deepseek-flash", "deepseek-v4-pro"] : []);
+  const models = (preset?.baseUrl.includes("api.deepseek.com") || id.startsWith("deepseek")) ? migrateModels(raw) : raw;
+  return { provider: createProvider({ id, kind, baseUrl, apiKey }), models };
 }
 
 /** 把配置文件（可能没有）+ 环境变量合成最终配置。env 里的 KITE_MODEL 优先于文件里的 default。 */
@@ -85,7 +98,7 @@ export function resolveConfig(file: ConfigFile | undefined, env: NodeJS.ProcessE
       ...(env.KITE_KIND ? { kind: env.KITE_KIND as ProviderKind } : {}),
       ...(env.KITE_BASE_URL ? { baseUrl: env.KITE_BASE_URL } : {}),
       apiKey: env.KITE_API_KEY ?? env.DEEPSEEK_API_KEY ?? "",
-      models: [env.KITE_MODEL ?? "deepseek-chat"],
+      models: [env.KITE_MODEL ?? "deepseek-flash"],
     },
   };
   const providers: Record<string, Provider> = {};
@@ -95,7 +108,7 @@ export function resolveConfig(file: ConfigFile | undefined, env: NodeJS.ProcessE
     providers[id] = b.provider;
     for (const m of b.models) models.push({ provider: id, model: m });
   }
-  if (!models.length) throw new Error("配置里没有任何模型：给每个服务写上 models，例如 \"models\": [\"deepseek-chat\"]");
+  if (!models.length) throw new Error("配置里没有任何模型：给每个服务写上 models，例如 \"models\": [\"deepseek-flash\"]");
   const want = env.KITE_MODEL ? parseModelRef(env.KITE_MODEL, models) : undefined;
   const fromFile = file?.default ? parseModelRef(file.default, models) : undefined;
   if (file?.default && !fromFile) throw new Error(`default 指向的模型 ${file.default} 不在 providers 里`);
@@ -114,7 +127,7 @@ export interface Args { demo: boolean; prompt?: string; effort: Effort; permissi
   /** --standalone：不连共享后台服务，用进程内私有内核 */ standalone?: boolean }
 
 export function parseArgs(argv: string[], cwd = process.cwd()): Args {
-  const a: Args = { demo: false, effort: "medium", cwd, help: false, continue: false, sessions: false };
+  const a: Args = { demo: false, effort: "high", cwd, help: false, continue: false, sessions: false };
   const rest: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const v = argv[i]!;
@@ -124,7 +137,7 @@ export function parseArgs(argv: string[], cwd = process.cwd()): Args {
     else if (v === "--resume") a.resume = argv[++i]!;
     else if (v === "--sessions") a.sessions = true;
     else if (v === "--standalone") a.standalone = true;
-    else if (v === "--effort") a.effort = argv[++i] as Effort;
+    else if (v === "--effort") a.effort = normalizeEffort(argv[++i]);
     else if (v === "--permission") a.permission = argv[++i] as PermissionMode;
     else if (v === "--cwd") a.cwd = argv[++i]!;
     else rest.push(v);
@@ -137,7 +150,7 @@ export const HELP = `Kite — 你自己的 coding agent
 
 用法：kite [选项] ["第一句话"]
   --demo                 演示模式（假模型，不联网）
-  --effort low|medium|high|max   思考强度（默认 medium）
+  --effort off|low|high|max   思考强度（默认 high；off=不思考最快）
   --permission ask|auto-edit|full-auto   权限模式（默认 ask）
   --cwd <目录>           工作目录（默认当前目录）
   -c, --continue         接着这个目录里最近的一次会话

@@ -13,7 +13,7 @@ import { drawScreen, toAnsiLines, makeChalk, phaseOf, type RecentSession, type S
 import { gatherProject, type ProjectInfo } from "./project.ts";
 import { FrameWriter, type FrameOut } from "./screen/writer.ts";
 
-const EFFORTS: Effort[] = ["low", "medium", "high", "max"];
+const EFFORTS: Effort[] = ["off", "low", "high", "max"];
 
 export interface AppProps {
   /** 进程内内核或共享后台服务的客户端（RemoteKernel），界面不区分 */

@@ -6,7 +6,7 @@
 import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ChatMessage } from "@kite/providers";
-import type { Effort, ModelRef, PermissionMode } from "@kite/protocol";
+import { migrateModelId, normalizeEffort, type Effort, type ModelRef, type PermissionMode } from "@kite/protocol";
 
 /** 一份可存盘、可恢复的会话快照 */
 export interface SessionSnapshot {
@@ -47,7 +47,9 @@ export class SessionStore {
   async load(id: string): Promise<SessionSnapshot | undefined> {
     try {
       const s = JSON.parse(await readFile(this.file(id), "utf8")) as SessionSnapshot;
-      return Array.isArray(s.messages) && s.id ? s : undefined;
+      if (!Array.isArray(s.messages) || !s.id) return undefined;
+      // 旧存档兼容：medium→high，退役模型名→flash（只在内存里映射，不改写存档文件）
+      return { ...s, effort: normalizeEffort(s.effort), model: s.model?.provider?.startsWith("deepseek") ? { ...s.model, model: migrateModelId(s.model.model) } : s.model };
     } catch { return undefined; }
   }
 

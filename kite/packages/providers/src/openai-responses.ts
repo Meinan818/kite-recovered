@@ -3,10 +3,11 @@
  * 要点：消息变成 input 数组；工具调用是 function_call 项，结果是 function_call_output 项；
  * 流事件按 output_index 区分。
  */
-import type { ChatMessage, ChatRequest, Provider, ProviderConfig, StreamEvent } from "./types.ts";
+import { normalizeEffort, type ChatMessage, type ChatRequest, type Provider, type ProviderConfig, type StreamEvent } from "./types.ts";
 import { joinUrl, parseArgs, postStream } from "./sse.ts";
 
-const EFFORT: Record<string, string> = { low: "low", medium: "medium", high: "high", max: "high" };
+// Responses 接口 effort 取值 none/low/medium/high/xhigh：off→none，max→xhigh（该接口无 max）
+const EFFORT: Record<string, string> = { off: "none", low: "low", high: "high", max: "xhigh" };
 
 export function toResponsesInput(messages: ChatMessage[]): { instructions: string; input: unknown[] } {
   const instructions = messages.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");
@@ -32,7 +33,7 @@ export function openAIResponses(cfg: ProviderConfig): Provider {
       if (instructions) body.instructions = instructions;
       if (req.tools?.length) body.tools = req.tools.map((t) => ({ type: "function", ...t }));
       if (req.maxTokens) body.max_output_tokens = req.maxTokens;
-      if (req.effort) body.reasoning = { effort: EFFORT[req.effort], summary: "auto" };
+      if (req.effort) body.reasoning = { effort: EFFORT[normalizeEffort(req.effort)], summary: "auto" };
 
       const sse = await postStream(joinUrl(cfg.baseUrl, "/responses"),
         { authorization: `Bearer ${cfg.apiKey}`, ...cfg.headers }, body, req.signal);

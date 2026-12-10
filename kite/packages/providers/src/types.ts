@@ -21,7 +21,12 @@ export type ChatMessage =
 /** 告诉模型有哪些工具可用（parameters 是 JSON Schema） */
 export interface ToolSpec { name: string; description: string; parameters: Record<string, unknown> }
 
-export type Effort = "low" | "medium" | "high" | "max";
+export type Effort = "off" | "low" | "high" | "max";
+
+/** 旧值兼容：medium → high；不认识回落 high */
+export function normalizeEffort(v: unknown): Effort {
+  return v === "off" || v === "low" || v === "high" || v === "max" ? v : "high";
+}
 
 export interface ChatRequest {
   model: string;

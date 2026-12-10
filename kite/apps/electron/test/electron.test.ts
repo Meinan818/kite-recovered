@@ -100,12 +100,12 @@ test("saveApiKey：密文落盘、明文不落盘；config 只记 apiKeyEnv，�
   fs.writeFileSync(configFile, JSON.stringify({ default: "relay/gpt", ui: { theme: "dark" }, providers: { relay: { baseUrl: "https://r.example/v1", apiKey: "old", models: ["gpt"] } } }));
   const env: NodeJS.ProcessEnv = {};
   const r = await saveApiKey({ configFile, home, env, cipher: fakeCipher() }, { key: "  sk-secret-123  " });
-  assert.deepEqual(r, { provider: "deepseek", model: "deepseek-chat" });
+  assert.deepEqual(r, { provider: "deepseek", model: "deepseek-flash" });
   const cfg = JSON.parse(fs.readFileSync(configFile, "utf8"));
   assert.equal(cfg.default, "relay/gpt"); // 原默认还有效，不改
   assert.deepEqual(cfg.ui, { theme: "dark" });
   assert.equal(cfg.providers.relay.apiKey, "old"); // 别的服务原样
-  assert.deepEqual(cfg.providers.deepseek, { apiKeyEnv: "KITE_SECRET_DEEPSEEK", models: ["deepseek-chat", "deepseek-reasoner"], preset: "deepseek" });
+  assert.deepEqual(cfg.providers.deepseek, { apiKeyEnv: "KITE_SECRET_DEEPSEEK", models: ["deepseek-flash", "deepseek-v4-pro"], preset: "deepseek" });
   for (const f of [configFile, secretsPath(home)]) assert.equal(fs.readFileSync(f, "utf8").includes("sk-secret-123"), false);
   assert.equal(env.KITE_SECRET_DEEPSEEK, "sk-secret-123");
   if (process.platform !== "win32") assert.equal(fs.statSync(secretsPath(home)).mode & 0o077, 0); // 仅本人可读
@@ -173,11 +173,11 @@ test("pickMaterial：Win11 22H2+ 用 acrylic，旧 Windows/Linux 不用，环境
 });
 
 test("rendererUrl / staticFile / proxyTarget / proxyHeaders", () => {
-  const u = new URL(rendererUrl({ cwd: "C:\\code\\blog", model: { provider: "deepseek", model: "deepseek-chat" }, setup: true, material: "acrylic", platform: "win32" }));
+  const u = new URL(rendererUrl({ cwd: "C:\\code\\blog", model: { provider: "deepseek", model: "deepseek-flash" }, setup: true, material: "acrylic", platform: "win32" }));
   assert.equal(`${u.protocol}//${u.host}${u.pathname}`, "app://kite/index.html");
   assert.equal(u.searchParams.get("server"), "app://kite");
   assert.equal(u.searchParams.get("cwd"), "C:\\code\\blog");
-  assert.equal(u.searchParams.get("model"), "deepseek-chat");
+  assert.equal(u.searchParams.get("model"), "deepseek-flash");
   assert.equal(u.searchParams.get("setup"), "1");
   assert.equal(u.searchParams.has("token"), false); // 令牌不进地址栏
   const d = rendererUrl({ demo: true, material: "none", platform: "linux", shim: false });

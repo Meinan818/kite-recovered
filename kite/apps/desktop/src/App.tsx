@@ -31,7 +31,7 @@ import { petAgentOf, petPulses, parsePrefs, effectiveMotion, PREFS_KEY, DEFAULT_
 import { THEME, WIN_INSET, SPRING, rimAngle, applyTheme, savedTheme, themeName, THEME_KEY, type ThemeName } from "./theme.ts";
 
 type Side = "left" | "right";
-const LEVELS: [string, string][] = [["低", "快速回答，少想一点"], ["中", "平衡速度和深度"], ["高", "多想几步，更稳"], ["极高", "全力思考，啃硬骨头"]];
+const LEVELS: [string, string][] = [["关", "不思考，最快最省钱"], ["低", "少想一点，快速回答"], ["高", "多想几步，更稳（默认）"], ["极高", "全力思考，啃硬骨头，慢且贵"]];
 const SLEEP_IDLE = 45; // 无操作多少秒后小猫睡着
 const sp = (dt: number, k: keyof typeof SPRING) => spr(dt, SPRING[k][0], SPRING[k][1]);
 const eio = (x: number) => (x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2); // 光带扫过用的缓入缓出（设计稿 eio）
@@ -86,7 +86,7 @@ export function App() {
   const ui = useRef<UI | null>(null);
   if (!ui.current) {
     const layout = DEMO ? DEFAULT_LAYOUT : parse(localStorage.getItem("kite.layout"));
-    const lv = EFFORT_ORDER.indexOf("medium");
+    const lv = EFFORT_ORDER.indexOf("high");
     ui.current = {
       layout, L: new Spring(layout.leftOpen ? layout.left : 0), R: new Spring(layout.rightOpen ? layout.right : 0), press: { left: -9, right: -9 },
       tab: 0, tabAt: -9, manualTab: false, pop: { open: false, at: -9, closeAt: -8, last: -9, changed: false }, level: { from: lv, to: lv, at: -9 },
@@ -155,7 +155,7 @@ export function App() {
   /* ---------- 连内核；?demo 时用模拟模型 ---------- */
   useEffect(() => {
     if (DEMO) {
-      demoEmit({ type: "session.updated", cwd: "~/projects/" + DEMO_WORKSPACE.project, model: { provider: "deepseek", model: "deepseek-v4-pro" }, effort: "medium", permission: "ask" });
+      demoEmit({ type: "session.updated", cwd: "~/projects/" + DEMO_WORKSPACE.project, model: { provider: "deepseek", model: "deepseek-flash" }, effort: "high", permission: "ask" });
       if (!REC && !params.has("idle")) { const id = setTimeout(() => sendText(DEMO_PROMPT), 1400); return () => clearTimeout(id); }
       return;
     }
@@ -173,7 +173,7 @@ export function App() {
     else {
       // 没指定会话：向内核新建一个（模型/目录可用 ?cwd= ?provider= ?model= 指定）
       const q = token ? `?token=${encodeURIComponent(token)}` : "";
-      void fetch(`${base}/api/command${q}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ type: "session.create", cwd: params.get("cwd") ?? ".", model: { provider: params.get("provider") ?? "deepseek", model: params.get("model") ?? "deepseek-v4-pro" }, effort: "medium" }) })
+      void fetch(`${base}/api/command${q}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ type: "session.create", cwd: params.get("cwd") ?? ".", model: { provider: params.get("provider") ?? "deepseek", model: params.get("model") ?? "deepseek-flash" }, effort: "high" }) })
         .then(async (r) => {
           const j = await r.json().catch(() => ({})) as { sessionId?: string; error?: string };
           if (!r.ok || !j.sessionId) throw new Error(j.error ?? `内核返回 ${r.status}`);

@@ -92,7 +92,7 @@ export async function runTask(task: Task, opts: RunOptions): Promise<TaskResult>
   });
 
   const t0 = Date.now();
-  const created = await kernel.handle({ type: "session.create", cwd, model: { provider: "evalp", model: opts.model }, effort: "medium" });
+  const created = await kernel.handle({ type: "session.create", cwd, model: { provider: "evalp", model: opts.model }, effort: "high" });
   sessionId = created!.sessionId;
   await kernel.handle({ type: "session.setPermission", sessionId, mode: task.permission ?? "full-auto" });
   await kernel.handle({ type: "message.send", sessionId, text: task.prompt });

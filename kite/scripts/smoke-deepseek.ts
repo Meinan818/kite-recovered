@@ -3,7 +3,7 @@ import { createProvider, collect, PRESETS } from "../packages/providers/src/inde
 const apiKey = process.env.DEEPSEEK_API_KEY ?? "";
 for (const [id, p] of Object.entries(PRESETS)) {
   try {
-    const r = await collect(createProvider({ id, ...p, apiKey }).stream({ model: process.env.KITE_MODEL ?? "deepseek-chat", messages: [{ role: "user", content: "只回复 ok" }], maxTokens: 20 }));
+    const r = await collect(createProvider({ id, ...p, apiKey }).stream({ model: process.env.KITE_MODEL ?? "deepseek-flash", messages: [{ role: "user", content: "只回复 ok" }], maxTokens: 20 }));
     console.log(id, "OK", JSON.stringify(r));
   } catch (e) { console.log(id, "FAIL", (e as Error).message); }
 }

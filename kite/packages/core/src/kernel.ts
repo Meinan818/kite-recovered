@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import type { ImagePart, Provider } from "@kite/providers";
 import { readImages } from "./images.ts";
 import { createDefaultRegistry, type ToolRegistry } from "@kite/tools";
-import type { Command, KiteEvent } from "@kite/protocol";
+import { migrateModelId, normalizeEffort, type Command, type KiteEvent, type ModelRef } from "@kite/protocol";
 import { runTurn, type Draft } from "./agent.ts";
 import { newSession, type Session } from "./session.ts";
 import { titleOf, type SessionSnapshot } from "./store.ts";
@@ -26,6 +26,8 @@ export interface KernelOptions {
   /** 是否给主会话 spawn_agent / wait_agent 两个工具（后台子 agent），默认 true */
   subagents?: boolean;
 }
+
+const migrateRef = (m: ModelRef): ModelRef => m.provider.startsWith("deepseek") ? { ...m, model: migrateModelId(m.model) } : m;
 
 export type Listener = (e: KiteEvent) => void;
 
@@ -80,7 +82,7 @@ export class Kernel implements KernelLike {
   async handle(cmd: Command): Promise<{ sessionId: string } | undefined> {
     if (cmd.type === "session.create") {
       const id = randomUUID();
-      const s = newSession(id, cmd.cwd, cmd.model, cmd.effort);
+      const s = newSession(id, cmd.cwd, migrateRef(cmd.model), normalizeEffort(cmd.effort));
       this.sessions.set(id, s);
       this.emitSettings(s);
       return { sessionId: id };
@@ -115,8 +117,8 @@ export class Kernel implements KernelLike {
         p.resolve(cmd.allow);
         return;
       }
-      case "session.setModel": s.model = cmd.model; this.emitSettings(s); return;
-      case "session.setEffort": s.effort = cmd.effort; this.emitSettings(s); return;
+      case "session.setModel": s.model = migrateRef(cmd.model); this.emitSettings(s); return;
+      case "session.setEffort": s.effort = normalizeEffort(cmd.effort); this.emitSettings(s); return;
       case "session.setPermission": s.permission = cmd.mode; this.emitSettings(s); return;
       case "changes.revert": {
         const n = await s.changes.revert(cmd.path);
@@ -150,7 +152,7 @@ export class Kernel implements KernelLike {
   restore(snap: SessionSnapshot): { sessionId: string; existed?: boolean } {
     if (this.sessions.has(snap.id)) return { sessionId: snap.id, existed: true };
     {
-      const s = newSession(snap.id, snap.cwd, snap.model, snap.effort);
+      const s = newSession(snap.id, snap.cwd, migrateRef(snap.model), normalizeEffort(snap.effort));
       s.permission = snap.permission;
       s.messages = structuredClone(snap.messages);
       this.sessions.set(s.id, s);

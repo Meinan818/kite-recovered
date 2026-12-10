@@ -1,10 +1,10 @@
 /**
  * 评测命令行入口
  *   node --experimental-strip-types src/cli.ts --provider mock
- *   NODE_USE_ENV_PROXY=1 DEEPSEEK_API_KEY=... node --experimental-strip-types src/cli.ts --provider deepseek --model deepseek-chat
+ *   NODE_USE_ENV_PROXY=1 DEEPSEEK_API_KEY=... node --experimental-strip-types src/cli.ts --provider deepseek --model deepseek-flash
  * 参数：
  *   --provider mock | mock-noop | deepseek | deepseek-anthropic   模型服务（默认 mock）
- *   --model <名字>          模型名（默认 KITE_MODEL 或 deepseek-chat）
+ *   --model <名字>          模型名（默认 KITE_MODEL 或 deepseek-flash）
  *   --only a,b              只跑这些题（id，逗号分隔）
  *   --timeout <秒>          单题超时（默认 180）
  *   --keep                  保留每题的临时目录（调试用）
@@ -25,7 +25,7 @@ export interface CliArgs { provider: string; model: string; only?: string[]; tim
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env): CliArgs {
-  const a: CliArgs = { provider: "mock", model: env.KITE_MODEL ?? "deepseek-chat", timeoutSec: 180, keep: false, out: path.join(HERE, "..", "results") };
+  const a: CliArgs = { provider: "mock", model: env.KITE_MODEL ?? "deepseek-flash", timeoutSec: 180, keep: false, out: path.join(HERE, "..", "results") };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i]!;
     const v = () => { const x = argv[++i]; if (x === undefined) throw new Error(`${k} 缺少参数值`); return x; };

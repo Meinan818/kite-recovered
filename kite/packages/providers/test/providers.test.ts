@@ -6,7 +6,7 @@ import { mockServer } from "./mock-server.ts";
 const history: ChatMessage[] = [
   { role: "system", content: "你是 Kite" },
   { role: "user", content: "读一下 a.ts" },
-  { role: "assistant", content: "", toolCalls: [{ id: "c1", name: "read_file", args: { path: "a.ts" } }] },
+  { role: "assistant", content: "", reasoning: "先想想再读", toolCalls: [{ id: "c1", name: "read_file", args: { path: "a.ts" } }] },
   { role: "tool", callId: "c1", content: "export const a = 1" },
 ];
 const tools = [{ name: "read_file", description: "读文件", parameters: { type: "object", properties: { path: { type: "string" } } } }];
@@ -35,6 +35,8 @@ test("openai-chat：思考、文字、分片工具调用、用量（DeepSeek 风
   assert.equal(req.body.messages[3].tool_call_id, "c1");
   assert.equal(req.body.tools[0].function.name, "read_file");
   assert.equal(req.body.reasoning_effort, "high");
+  assert.equal(req.body.messages[2].reasoning_content, "先想想再读"); // 历史思考回传
+  assert.equal(req.body.thinking, undefined); // 中转/本地地址不发官方 thinking 字段
 });
 
 test("anthropic：system 拆出、tool_result 放进 user、流式工具调用", async () => {
@@ -76,7 +78,7 @@ test("openai-responses：input 转换、function_call、用量", async () => {
     { event: "response.completed", data: { type: "response.completed", response: { usage: { input_tokens: 9, output_tokens: 3, input_tokens_details: { cached_tokens: 4 } } } } },
   ] }));
   const p = createProvider({ id: "oa", kind: "openai-responses", baseUrl: s.url, apiKey: "k3" });
-  const r = await collect(p.stream({ model: "gpt-x", messages: history, tools, effort: "medium" }));
+  const r = await collect(p.stream({ model: "gpt-x", messages: history, tools, effort: "high" }));
   await s.close();
   assert.equal(r.reasoning, "先看");
   assert.equal(r.text, "行");
@@ -104,4 +106,48 @@ test("SSE 解析：跨分片、CRLF、注释心跳、多行 data", async () => {
   const got = [];
   for await (const m of readSse(body)) got.push(m);
   assert.deepEqual(got, [{ event: "a", data: "1\n2" }, { event: undefined, data: "x" }]);
+});
+
+test("思考强度四档：官方 DeepSeek 发 thinking 开关 + reasoning_effort 原值", async () => {
+  const bodies: any[] = [];
+  const orig = globalThis.fetch;
+  globalThis.fetch = (async (_u: any, init: any) => {
+    bodies.push(JSON.parse(init.body));
+    return new Response('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', { status: 200, headers: { "content-type": "text/event-stream" } });
+  }) as any;
+  try {
+    const p = createProvider({ id: "ds", kind: "openai-chat", baseUrl: "https://api.deepseek.com", apiKey: "k" });
+    for (const effort of ["off", "low", "high", "max"] as const)
+      await collect(p.stream({ model: "deepseek-flash", messages: history, tools, effort }));
+  } finally { globalThis.fetch = orig; }
+  assert.deepEqual(bodies.map((b) => [b.thinking?.type, b.reasoning_effort]), [
+    ["disabled", undefined], ["enabled", "low"], ["enabled", "high"], ["enabled", "max"],
+  ]);
+});
+
+test("思考强度：中转站只发 reasoning_effort，off 不发；anthropic off 无 thinking；responses off=none/max=xhigh", async () => {
+  const s = await mockServer(() => ({ events: [{ data: { choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] } }, "[DONE]"] }));
+  const relay = createProvider({ id: "r", kind: "openai-chat", baseUrl: s.url, apiKey: "k" });
+  await collect(relay.stream({ model: "m", messages: history, effort: "off" }));
+  await collect(relay.stream({ model: "m", messages: history, effort: "max" }));
+  await s.close();
+  assert.equal(s.requests[0]!.body.thinking, undefined);
+  assert.equal(s.requests[0]!.body.reasoning_effort, undefined);
+  assert.equal(s.requests[1]!.body.reasoning_effort, "max");
+
+  const a = await mockServer(() => ({ events: [{ event: "message_stop", data: { type: "message_stop" } }] }));
+  const anth = createProvider({ id: "a", kind: "anthropic", baseUrl: a.url, apiKey: "k" });
+  await collect(anth.stream({ model: "m", messages: history, effort: "off" }));
+  await collect(anth.stream({ model: "m", messages: history, effort: "max", maxTokens: 40000 }));
+  await a.close();
+  assert.equal(a.requests[0]!.body.thinking, undefined);
+  assert.equal(a.requests[1]!.body.thinking.budget_tokens, 32000);
+
+  const r = await mockServer(() => ({ events: [{ event: "response.completed", data: { type: "response.completed", response: {} } }] }));
+  const resp = createProvider({ id: "o", kind: "openai-responses", baseUrl: r.url, apiKey: "k" });
+  await collect(resp.stream({ model: "m", messages: history, effort: "off" }));
+  await collect(resp.stream({ model: "m", messages: history, effort: "max" }));
+  await r.close();
+  assert.equal(r.requests[0]!.body.reasoning.effort, "none");
+  assert.equal(r.requests[1]!.body.reasoning.effort, "xhigh");
 });

@@ -12,7 +12,7 @@ export const TOKENS = {
   del: "#e07a7a",
 } as const;
 
-export type EffortLevel = "low" | "medium" | "high" | "max";
-export const EFFORT_ORDER: readonly EffortLevel[] = ["low", "medium", "high", "max"];
-export const EFFORT_LABEL: Record<EffortLevel, string> = { low: "低", medium: "中", high: "高", max: "极高" };
-export const EFFORT_DESC: Record<EffortLevel, string> = { low: "快速回答", medium: "平衡速度和深度", high: "多想几步，更稳", max: "全力思考，啃硬骨头" };
+export type EffortLevel = "off" | "low" | "high" | "max";
+export const EFFORT_ORDER: readonly EffortLevel[] = ["off", "low", "high", "max"];
+export const EFFORT_LABEL: Record<EffortLevel, string> = { off: "关", low: "低", high: "高", max: "极高" };
+export const EFFORT_DESC: Record<EffortLevel, string> = { off: "不思考，最快最省钱", low: "少想一点，快速回答", high: "多想几步，更稳（默认）", max: "全力思考，啃硬骨头" };

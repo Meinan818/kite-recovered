@@ -183,7 +183,7 @@ export function Setup({ onClose }: { onClose: () => void }) {
               </button>
             </div>
             <div className="setup-note">
-              DeepSeek 会自动使用 <code>deepseek-chat</code> / <code>deepseek-reasoner</code>；自定义服务需要填接口地址和模型名。
+              DeepSeek 会自动使用 <code>deepseek-flash</code>（快）/ <code>deepseek-v4-pro</code>（强）；自定义服务需要填接口地址和模型名。
             </div>
           </>
         )}

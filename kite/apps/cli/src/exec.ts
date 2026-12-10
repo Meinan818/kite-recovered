@@ -5,12 +5,12 @@
  * 默认连本机共享后台服务（会话在服务里，其他终端/桌面能看到）；--standalone 用进程内私有内核。
  */
 import type { KernelLike } from "@kite/core";
-import type { KiteEvent, ModelRef, Effort, PermissionMode } from "@kite/protocol";
+import { normalizeEffort, type KiteEvent, type ModelRef, type Effort, type PermissionMode } from "@kite/protocol";
 
 export interface ExecArgs { prompt: string; json: boolean; effort: Effort; permission: PermissionMode; cwd: string; model?: string; demo: boolean; standalone: boolean }
 
 export function parseExecArgs(argv: string[], cwd = process.cwd()): ExecArgs {
-  const a: ExecArgs = { prompt: "", json: false, effort: "medium", permission: "auto-edit", cwd, demo: false, standalone: false };
+  const a: ExecArgs = { prompt: "", json: false, effort: "high", permission: "auto-edit", cwd, demo: false, standalone: false };
   const rest: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i]!;
@@ -19,7 +19,7 @@ export function parseExecArgs(argv: string[], cwd = process.cwd()): ExecArgs {
     else if (k === "--demo") a.demo = true;
     else if (k === "--standalone") a.standalone = true;
     else if (k === "--full-auto") a.permission = "full-auto";
-    else if (k === "--effort") a.effort = v() as Effort;
+    else if (k === "--effort") a.effort = normalizeEffort(v());
     else if (k === "--permission") a.permission = v() as PermissionMode;
     else if (k === "--cwd") a.cwd = v();
     else if (k === "-m" || k === "--model") a.model = v();

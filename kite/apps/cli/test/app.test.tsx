@@ -15,7 +15,7 @@ const until = async (get: () => string | undefined, re: RegExp, ms = 15000) => {
 test("整套流程：输入 → 计划/探索 → 审批 → 改文件词级 diff → 命令输出 → 回答 → 完成汇总条", async () => {
   const cwd = await makeDemoProject();
   const kernel = new Kernel({ providers: { demo: demoProvider(30) } });
-  const app = render(<App kernel={kernel} cwd={cwd} model={{ provider: "demo", model: "kite-demo" }} effort="medium" permission="auto-edit" cols={100} rows={60} />);
+  const app = render(<App kernel={kernel} cwd={cwd} model={{ provider: "demo", model: "kite-demo" }} effort="high" permission="auto-edit" cols={100} rows={60} />);
   await until(() => app.lastFrame(), /KITE/);
   await until(() => app.lastFrame(), /描述你想做的事/);
   app.stdin.write("登录页闪退");
@@ -41,7 +41,7 @@ test("整套流程：输入 → 计划/探索 → 审批 → 改文件词级 dif
 test("ctrl+b 收起侧栏、ctrl+t 计划面板、ctrl+o 展开详情；窄终端自动收起侧栏", async () => {
   const cwd = await makeDemoProject();
   const kernel = new Kernel({ providers: { demo: demoProvider(30) } });
-  const app = render(<App kernel={kernel} cwd={cwd} model={{ provider: "demo", model: "kite-demo" }} effort="medium" permission="full-auto" cols={150} rows={44} />);
+  const app = render(<App kernel={kernel} cwd={cwd} model={{ provider: "demo", model: "kite-demo" }} effort="high" permission="full-auto" cols={150} rows={44} />);
   try {
     await until(() => app.lastFrame(), /描述你想做的事/);
     app.stdin.write("修一下"); await new Promise((r) => setTimeout(r, 60)); app.stdin.write("\r");
@@ -60,12 +60,12 @@ test("ctrl+b 收起侧栏、ctrl+t 计划面板、ctrl+o 展开详情；窄终�
 
 test("Tab 呼出思考强度，方向键切到极高", async () => {
   const kernel = new Kernel({ providers: { demo: demoProvider(30) } });
-  const app = render(<App kernel={kernel} cwd="/tmp" model={{ provider: "demo", model: "m" }} effort="medium" />);
+  const app = render(<App kernel={kernel} cwd="/tmp" model={{ provider: "demo", model: "m" }} effort="high" />);
   try {
-  await until(() => app.lastFrame(), /中/);
+  await until(() => app.lastFrame(), /思考.*高/);
   app.stdin.write("\t");
   await until(() => app.lastFrame(), /思考强度/);
-  app.stdin.write("\u001B[C"); app.stdin.write("\u001B[C");
+  app.stdin.write("\u001B[C");
   await until(() => app.lastFrame(), /全力思考/);
   } finally { app.unmount(); }
 });
@@ -73,7 +73,7 @@ test("Tab 呼出思考强度，方向键切到极高", async () => {
 test("斜杠命令：/model 列出、/effort 切换、/clear 清屏、联想 + Tab 补全", async () => {
   const kernel = new Kernel({ providers: { demo: demoProvider(30) } });
   const models = [{ provider: "demo", model: "m1" }, { provider: "demo", model: "m2" }];
-  const app = render(<App kernel={kernel} cwd="/tmp" model={models[0]!} models={models} effort="medium" />);
+  const app = render(<App kernel={kernel} cwd="/tmp" model={models[0]!} models={models} effort="high" />);
   try {
     await until(() => app.lastFrame(), /KITE/);
     app.stdin.write("/ef");
@@ -109,7 +109,7 @@ test("@引用文件 + 会话自动存盘 + 恢复：模型收到文件内容，�
   } };
   const model = { provider: "echo", model: "m" };
   const k1 = new Kernel({ providers: { echo } as never });
-  const a1 = render(<App kernel={k1} cwd={cwd} model={model} effort="medium" store={store} />);
+  const a1 = render(<App kernel={k1} cwd={cwd} model={model} effort="high" store={store} />);
   try {
     await until(() => a1.lastFrame(), /KITE/);
     a1.stdin.write("看 @no");
@@ -126,7 +126,7 @@ test("@引用文件 + 会话自动存盘 + 恢复：模型收到文件内容，�
   assert.ok(snap, "应该已存盘");
 
   const k2 = new Kernel({ providers: { echo } as never });
-  const a2 = render(<App kernel={k2} cwd={cwd} model={model} effort="medium" store={store} resume={snap!} />);
+  const a2 = render(<App kernel={k2} cwd={cwd} model={model} effort="high" store={store} resume={snap!} />);
   try {
     await until(() => a2.lastFrame(), /已恢复上次会话（1 轮对话）/);
     assert.match(a2.lastFrame()!, /收到/);

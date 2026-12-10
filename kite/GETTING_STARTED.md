@@ -11,10 +11,10 @@
 ## 3. 填 DeepSeek key
 新建文件 `C:\Users\你的用户名\.kite\config.json`，内容（`models` 不能省，省了启动会报“配置里没有任何模型”）：
     {
-      "default": "deepseek/deepseek-chat",
+      "default": "deepseek/deepseek-flash",
       "providers": {
         "deepseek": { "preset": "deepseek", "apiKeyEnv": "DEEPSEEK_API_KEY",
-                      "models": ["deepseek-chat", "deepseek-reasoner"] }
+                      "models": ["deepseek-flash", "deepseek-v4-pro"] }
       }
     }
 然后在 PowerShell 里设置 key（只对当前窗口有效）：

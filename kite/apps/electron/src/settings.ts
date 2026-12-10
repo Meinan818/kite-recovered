@@ -25,10 +25,18 @@ export interface ConfigFile { default?: string; providers?: Record<string, Provi
 
 interface SecretsFile { version: 1; entries: Record<string, { enc: string }> }
 
+/** DeepSeek 退役旧名读入时映射（不改写用户文件）；原来有 reasoner 的补 v4-pro */
+export function migrateModels(models: string[]): string[] {
+  const had = models.includes("deepseek-reasoner");
+  const out = [...new Set(models.map((m) => m === "deepseek-chat" || m === "deepseek-reasoner" || m === "deepseek-v4-flash" ? "deepseek-flash" : m))];
+  if (had && !out.includes("deepseek-v4-pro")) out.push("deepseek-v4-pro");
+  return out;
+}
+
 /** 内置预设的默认模型（用户在引导里只填 key 时用） */
 export const PRESET_MODELS: Record<string, string[]> = {
-  deepseek: ["deepseek-chat", "deepseek-reasoner"],
-  "deepseek-anthropic": ["deepseek-chat", "deepseek-reasoner"],
+  deepseek: ["deepseek-flash", "deepseek-v4-pro"],
+  "deepseek-anthropic": ["deepseek-flash", "deepseek-v4-pro"],
 };
 
 /** 服务名 → 环境变量名，例 my-relay → KITE_SECRET_MY_RELAY */
@@ -85,12 +93,12 @@ export async function setupStatus(o: { configFile: string; home: string; env: No
   if (!cfg?.providers || !Object.keys(cfg.providers).length) {
     // 没有配置文件：终端版会退回环境变量 KITE_API_KEY / DEEPSEEK_API_KEY
     const envKey = !!(o.env.KITE_API_KEY || o.env.DEEPSEEK_API_KEY);
-    return { needsSetup: !envKey, providers: envKey ? [{ id: o.env.KITE_PROVIDER ?? "deepseek", hasKey: true, models: [o.env.KITE_MODEL ?? "deepseek-chat"], stored: false }] : [], canStoreSecrets };
+    return { needsSetup: !envKey, providers: envKey ? [{ id: o.env.KITE_PROVIDER ?? "deepseek", hasKey: true, models: migrateModels([o.env.KITE_MODEL ?? "deepseek-flash"]), stored: false }] : [], canStoreSecrets };
   }
   const providers = Object.entries(cfg.providers).map(([id, e]): ProviderStatus => ({
     id,
     hasKey: !!(e.apiKey || (e.apiKeyEnv && o.env[e.apiKeyEnv]) || isLocalUrl(e.baseUrl)),
-    models: Array.isArray(e.models) ? e.models : [],
+    models: Array.isArray(e.models) ? (id.startsWith("deepseek") || e.preset?.startsWith("deepseek") ? migrateModels(e.models) : e.models) : [],
     stored: stored.has(id),
   }));
   return { needsSetup: !providers.some((p) => p.hasKey && p.models.length > 0), providers, canStoreSecrets };
@@ -128,8 +136,9 @@ export async function saveApiKey(o: { configFile: string; home: string; env: Nod
   const cfg: ConfigFile = readJson<ConfigFile>(o.configFile) ?? {};
   const providers = { ...(cfg.providers ?? {}) };
   const old = providers[provider] ?? {};
-  const models = input.models?.filter((m) => m.trim()).map((m) => m.trim())
+  const picked = input.models?.filter((m) => m.trim()).map((m) => m.trim())
     ?? (old.models?.length ? old.models : preset ? PRESET_MODELS[preset] : undefined);
+  const models = picked && (preset?.startsWith("deepseek") || provider.startsWith("deepseek")) ? migrateModels(picked) : picked;
   if (!models?.length) throw new Error("请至少填一个模型名");
   const envName = secretEnvName(provider);
   const next: ProviderEntry = { ...old, apiKeyEnv: envName, models };
@@ -142,7 +151,8 @@ export async function saveApiKey(o: { configFile: string; home: string; env: Nod
   const sec = readSecrets(o.home);
   sec.entries[provider] = { enc: (await o.cipher.encrypt(key)).toString("base64") };
   writeJsonAtomic(secretsPath(o.home), sec);
-  const def = cfg.default && Object.keys(providers).some((p) => cfg.default!.startsWith(p + "/")) ? cfg.default : `${provider}/${models[0]}`;
+  const oldDef = cfg.default?.replace(/\/deepseek-(chat|reasoner|v4-flash)$/, "/deepseek-flash");
+  const def = oldDef && Object.keys(providers).some((p) => oldDef.startsWith(p + "/")) ? oldDef : `${provider}/${models[0]}`;
   writeJsonAtomic(o.configFile, { ...cfg, default: def, providers });
   o.env[envName] = key; // 本进程立刻可用
   return { provider, model: models[0]! };

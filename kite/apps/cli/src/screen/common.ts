@@ -39,8 +39,8 @@ export function grad(g: Grid, x: number, y: number, text: string, a: string, b: 
   return x;
 }
 
-export const EFFORT_IDX: Record<Effort, number> = { low: 0, medium: 1, high: 2, max: 3 };
-export const EFFORT_NAME = ["低", "中", "高", "极高"];
+export const EFFORT_IDX: Record<Effort, number> = { off: 0, low: 1, high: 2, max: 3 };
+export const EFFORT_NAME = ["关", "低", "高", "极高"];
 /** ▁▃▅▇ 四根小柱，极高档变橙 */
 export function effortBars(effort: Effort): Seg[] {
   const level = EFFORT_IDX[effort];

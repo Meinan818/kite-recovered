@@ -5,7 +5,7 @@
  * v2 新增：计划（plan）、命令实时输出（out）、输出速度流水（flow，画速度图用）、
  * 本回合工具调用计数（turn）、回合完成汇总条（done 条目）、带行号的 diff。
  */
-import type { KiteEvent, StepKind, FileChange, ModelRef, Effort, PermissionMode, PlanItem } from "@kite/protocol";
+import { normalizeEffort, type KiteEvent, StepKind, FileChange, ModelRef, Effort, PermissionMode, PlanItem } from "@kite/protocol";
 
 export interface DiffLine {
   t: "+" | "-" | " " | "@";
@@ -92,7 +92,7 @@ export interface UiState {
 }
 
 export const initialState = (cwd: string): UiState => ({
-  cwd, effort: "medium", permission: "ask", entries: [], busy: false, changes: [], lastSeq: 0, plan: [], flow: [], tpsHist: [],
+  cwd, effort: "high", permission: "ask", entries: [], busy: false, changes: [], lastSeq: 0, plan: [], flow: [], tpsHist: [],
 });
 
 /** 文字 → 估算 token（中文约 0.7 个/字，其他约 4 字符 1 个）。只用于速度图和状态行，不是计费口径 */
@@ -282,7 +282,7 @@ export function reduce(s: UiState, e: KiteEvent): UiState {
   s = { ...s, lastSeq: e.seq };
   switch (e.type) {
     case "session.updated":
-      return { ...s, sessionId: e.sessionId, cwd: e.cwd, model: e.model, effort: e.effort, permission: e.permission };
+      return { ...s, sessionId: e.sessionId, cwd: e.cwd, model: e.model, effort: normalizeEffort(e.effort), permission: e.permission };
     case "notice":
       return { ...s, entries: [...s.entries, { kind: "notice", level: e.level, text: e.text }] };
     case "turn.started":

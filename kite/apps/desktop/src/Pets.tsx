@@ -28,7 +28,7 @@ export function Pets({ busy, joy }: { busy: boolean; joy: number }) {
 }
 
 /** 思考强度像素阶梯能量条：低→极高。 */
-export function EffortBar({ level }: { level: "low" | "medium" | "high" | "max" }) {
-  const n = { low: 1, medium: 2, high: 3, max: 4 }[level];
+export function EffortBar({ level }: { level: "off" | "low" | "high" | "max" }) {
+  const n = { off: 0, low: 1, high: 3, max: 4 }[level];
   return <span className="effort" title={"思考强度：" + level}>{[1, 2, 3, 4].map((i) => <b key={i} className={i <= n ? "on" : ""} style={{ height: 4 + i * 3 }} />)}</span>;
 }

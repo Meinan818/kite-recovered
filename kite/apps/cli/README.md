@@ -34,9 +34,9 @@ ctrl+b 收起/放回侧栏（终端窄于 110 列自动收起）· ctrl+t 计划
 
 ## 配置文件 ~/.kite/config.json
 ```json
-{ "default": "deepseek/deepseek-chat",
+{ "default": "deepseek/deepseek-flash",
   "providers": {
-    "deepseek": { "preset": "deepseek", "apiKeyEnv": "DEEPSEEK_API_KEY", "models": ["deepseek-chat", "deepseek-reasoner"] },
+    "deepseek": { "preset": "deepseek", "apiKeyEnv": "DEEPSEEK_API_KEY", "models": ["deepseek-flash", "deepseek-v4-pro"] },
     "my-relay": { "kind": "openai-chat", "baseUrl": "https://relay.example.com/v1", "apiKey": "sk-...", "models": ["gpt-4.1"] } } }
 ```
 没有这个文件时读环境变量。`KITE_CONFIG` 可指到别的路径。

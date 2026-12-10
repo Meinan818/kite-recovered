@@ -3,10 +3,11 @@
  * 要点：工具调用参数是分片流过来的，按 index 累加，流结束再统一吐出。
  * DeepSeek 的思考原文在 delta.reasoning_content 里。
  */
-import type { ChatMessage, ChatRequest, Provider, ProviderConfig, StreamEvent } from "./types.ts";
+import { normalizeEffort, type ChatMessage, type ChatRequest, type Provider, type ProviderConfig, type StreamEvent } from "./types.ts";
 import { joinUrl, parseArgs, postStream } from "./sse.ts";
 
-const EFFORT: Record<string, string> = { low: "low", medium: "medium", high: "high", max: "high" };
+
+function safeHost(u: string): string { try { return new URL(u).hostname; } catch { return ""; } }
 
 export function toOpenAIMessages(messages: ChatMessage[]): unknown[] {
   return messages.map((m) => {
@@ -15,6 +16,8 @@ export function toOpenAIMessages(messages: ChatMessage[]): unknown[] {
         return {
           role: "assistant",
           content: m.content || null,
+          // 带 tools 多轮时历史思考必须回传（DeepSeek 官方要求），有才带
+          ...(m.reasoning ? { reasoning_content: m.reasoning } : {}),
           ...(m.toolCalls?.length ? {
             tool_calls: m.toolCalls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: JSON.stringify(c.args) } })),
           } : {}),
@@ -44,7 +47,13 @@ export function openAIChat(cfg: ProviderConfig): Provider {
       };
       if (req.tools?.length) body.tools = req.tools.map((t) => ({ type: "function", function: t }));
       if (req.maxTokens) body.max_tokens = req.maxTokens;
-      if (req.effort) body.reasoning_effort = EFFORT[req.effort];
+      if (req.effort) {
+        const effort = normalizeEffort(req.effort);
+        // thinking 开关是 DeepSeek 官方字段，只对官方地址发；中转站只发 reasoning_effort，off 时不发（避免不认识的字段报错）
+        const official = /(^|\.)api\.deepseek\.com$/i.test(safeHost(cfg.baseUrl));
+        if (official) body.thinking = { type: effort === "off" ? "disabled" : "enabled" };
+        if (effort !== "off") body.reasoning_effort = effort;
+      }
 
       const sse = await postStream(joinUrl(cfg.baseUrl, "/chat/completions"),
         { authorization: `Bearer ${cfg.apiKey}`, ...cfg.headers }, body, req.signal);

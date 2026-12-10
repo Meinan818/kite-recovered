@@ -3,7 +3,7 @@
  * 做法同 Codex / OpenCode 的前端：事件只追加，界面状态由 reducer 推出，重连补发也安全（按 seq 去重）。
  * 每个动作可带 t（界面时钟，秒）：动画全部“由时间算样子”，所以要记下每件事发生的时刻。
  */
-import type { KiteEvent, StepKind, Effort, PermissionMode, ModelRef, FileChange, PlanItem } from "@kite/protocol";
+import { normalizeEffort, type KiteEvent, StepKind, Effort, PermissionMode, ModelRef, FileChange, PlanItem } from "@kite/protocol";
 
 /** 带时刻的一段（标题、思考原文、终端输出、回答片段都按段出现） */
 export interface Stamped { text: string; at: number }
@@ -52,7 +52,7 @@ export interface State {
   notice?: { level: "info" | "error"; text: string; at: number };
   usage?: { tps: number; cache: number; used: number; limit: number };
 }
-export const initial: State = { lastSeq: 0, cwd: "", modelAt: -9, effort: "medium", permission: "ask", turns: [], busy: false, alwaysAllow: [], changes: [], changesAt: 0, terminal: "", termLines: [] };
+export const initial: State = { lastSeq: 0, cwd: "", modelAt: -9, effort: "high", permission: "ask", turns: [], busy: false, alwaysAllow: [], changes: [], changesAt: 0, terminal: "", termLines: [] };
 
 export type Action =
   | { type: "event"; e: KiteEvent; t?: number }
@@ -113,7 +113,7 @@ export function reduce(s: State, a: Action): State {
   switch (e.type) {
     case "session.updated": {
       const changed = !s.model || s.model.model !== e.model.model || s.model.provider !== e.model.provider;
-      return { ...s, cwd: e.cwd, model: e.model, modelAt: changed && s.model ? t : s.modelAt, effort: e.effort, permission: e.permission };
+      return { ...s, cwd: e.cwd, model: e.model, modelAt: changed && s.model ? t : s.modelAt, effort: normalizeEffort(e.effort), permission: e.permission };
     }
     case "notice": {
       const s2 = { ...s, notice: { level: e.level, text: e.text, at: t } };
