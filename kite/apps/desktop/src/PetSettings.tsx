@@ -3,6 +3,7 @@ import type { CSSProperties } from "react";
 import { CRAB_TOP, CRAB_MID, CRAB_LEG, PET_PAL, type Motion } from "@kite/assets";
 import { Canvas, Rim, Sheen } from "./ui.tsx";
 import type { PetPrefs } from "./pets.ts";
+import type { AmbientSetting } from "./ambient.ts";
 
 const ICON = [...CRAB_TOP.n, ...CRAB_MID, ...CRAB_LEG.n];
 export function drawCrabIcon(x: CanvasRenderingContext2D) {
@@ -24,6 +25,7 @@ export function PetSettingsPop({ prefs, sysReduced, onChange, style, ang }: { pr
       <div className="prow">显示桌宠<button className={"tog" + (prefs.pets ? " on" : "")} onClick={() => set({ pets: !prefs.pets })} aria-pressed={prefs.pets}><i /></button></div>
       <div className="prow">迷你蟹<Seg items={[[0, "0"], [1, "1"], [2, "2"], [3, "3"]]} value={prefs.minis} onPick={(v) => set({ minis: v })} /></div>
       <div className="prow">动效<Seg<Motion> items={[["full", "完整"], ["reduced", "减少"], ["off", "静止"]]} value={motion} onPick={(v) => set({ motion: v })} /></div>
+      <div className="prow">氛围<Seg<AmbientSetting> items={[["auto", "自动"], ["stardust", "星"], ["winter", "冬"], ["spring", "春"], ["summer", "夏"], ["autumn", "秋"], ["off", "关"]]} value={prefs.ambient} onPick={(v) => set({ ambient: v })} /></div>
       <div className="prow">季节天气<Seg items={[[1, "跟随日期"], [0, "关闭"]]} value={prefs.weather ? 1 : 0} onPick={(v) => set({ weather: !!v })} /></div>
       <div className="prow">摆件与昼夜<Seg items={[[1, "跟随系统"], [0, "关闭"]]} value={prefs.props ? 1 : 0} onPick={(v) => set({ props: !!v })} /></div>
       <div className="note">

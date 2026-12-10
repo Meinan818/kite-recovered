@@ -50,8 +50,9 @@ export const PetStage = memo(function PetStage({ width, fade, agent, errors, don
   const AC = amb.current;
   const wr = useRef<PetWorld | null>(null);
   if (!wr.current) {
+    const mode0 = AMBIENT_Q ?? ambientFor(settings.ambient);
     const w = new PetWorld({
-      width: SW, seed: DEMO ? 20261210 : (Date.now() & 0xffffff), settings, season: SEASON_Q ?? seasonFor(new Date()),
+      width: SW, seed: DEMO ? 20261210 : (Date.now() & 0xffffff), settings: { ...settings, weather: mode0 === "winter" }, season: SEASON_Q ?? (mode0 === "winter" ? "snow" : "none"),
       hour: HOUR_Q ?? (DEMO ? 15.5 : hourOf(new Date())), memory: DEMO ? { kiteStar: params.has("kitestar") } : parseMemory(localStorage.getItem(MEMORY_KEY)),
     });
     wr.current = w;
@@ -147,9 +148,10 @@ export const PetStage = memo(function PetStage({ width, fade, agent, errors, don
   useEffect(() => { if (errors > pulses.current.errors) w.pulse("error"); pulses.current.errors = errors; }, [errors]);
   useEffect(() => { if (done > pulses.current.done) { w.pulse("done"); AC.f.done(); } pulses.current.done = done; }, [done]);
   useEffect(() => {
-    w.setSettings(settings);
-    AC.f.setMotion(settings.motion);
     const mode = AMBIENT_Q ?? ambientFor(settings.ambient);
+    w.setSettings({ ...settings, weather: mode === "winter" });
+    if (!SEASON_Q) w.setSeason(mode === "winter" ? "snow" : "none");
+    AC.f.setMotion(settings.motion);
     if (mode !== AC.mode) { AC.mode = mode; AC.f.setMode(mode); }
     AC.dirty = true;
     draw();
