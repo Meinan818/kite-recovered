@@ -131,7 +131,7 @@ test("MCP connectMcpServers：真调用、url 不支持明说、坏配置人话�
   const fake = fileURLToPath(new URL("./fake-mcp.mjs", import.meta.url));
   const results = await connectMcpServers({
     fake: { command: process.execPath, args: [fake], env: { FOO: "bar" } },
-    remote: { url: "https://mcp.example.com/sse" },
+    remote: { url: "http://127.0.0.1:1/sse", timeoutMs: 500 },
     broken: { command: "/nonexistent-kite-mcp" },
     nocmd: {} as any,
     badargs: { command: "node", args: [42] as any },
@@ -143,7 +143,7 @@ test("MCP connectMcpServers：真调用、url 不支持明说、坏配置人话�
     const r = await reg.execute("mcp__fake__echo", { text: "yo" }, { cwd: "." });
     assert.equal(r.content, "echo:yo");
     assert.equal(by.remote!.ok, false);
-    assert.match(by.remote!.error!, /只支持 stdio/);
+    assert.match(by.remote!.error!, /MCP|fetch|超时|连不上|请求/);
     assert.match(by.broken!.error!, /找不到命令/);
     assert.match(by.nocmd!.error!, /缺少 command/);
     assert.match(by.badargs!.error!, /args 必须是字符串数组/);

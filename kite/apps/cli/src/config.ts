@@ -39,6 +39,8 @@ export interface McpServerEntry {
   args?: string[];
   env?: Record<string, string>;
   url?: string;
+  headers?: Record<string, string>;
+  token?: string;
   [k: string]: unknown;
 }
 
@@ -98,11 +100,20 @@ export function parseMcpServers(raw: unknown): { servers: Record<string, McpServ
       || Object.values(e.env as Record<string, unknown>).some((x) => typeof x !== "string"))) {
       errors.push(`MCP 服务 ${name}：env 应是字符串键值对象，已跳过`); continue;
     }
+    if (e.headers !== undefined && (!e.headers || typeof e.headers !== "object" || Array.isArray(e.headers)
+      || Object.values(e.headers as Record<string, unknown>).some((x) => typeof x !== "string"))) {
+      errors.push(`MCP 服务 ${name}：headers 应是字符串键值对象，已跳过`); continue;
+    }
+    if (e.token !== undefined && typeof e.token !== "string") {
+      errors.push(`MCP 服务 ${name}：token 应是字符串，已跳过`); continue;
+    }
     servers[name] = {
       ...(command ? { command } : {}),
       ...(Array.isArray(e.args) && e.args.length ? { args: e.args as string[] } : {}),
       ...(e.env && Object.keys(e.env as object).length ? { env: e.env as Record<string, string> } : {}),
       ...(url ? { url } : {}),
+      ...(e.headers && Object.keys(e.headers as object).length ? { headers: e.headers as Record<string, string> } : {}),
+      ...(typeof e.token === "string" && e.token ? { token: e.token } : {}),
     };
   }
   return { servers, errors };

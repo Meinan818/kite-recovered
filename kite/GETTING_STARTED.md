@@ -46,6 +46,16 @@ $env:DEEPSEEK_API_KEY=<redacted>
 ## 后台子 agent
 让 Kite 干大活时，它可以自己派“子 agent”在后台并行查资料或做小改动（只读探索 / 通用两种），你会看到“↗ 派出子 agent…”和“↙ 子 agent…完成”两行提示；需要改文件的子 agent 照样会先问你。按 Esc 中断时会连它们一起停下。
 
+## MCP 工具
+在 `~/.kite/config.json` 的 `mcpServers` 里加服务，重启 `kite` 后工具会以 `mcp__服务名__工具名` 出现：
+```json
+"mcpServers": {
+  "本地": { "command": "npx", "args": ["-y", "某-mcp-server"] },
+  "远程": { "url": "https://example.com/mcp", "token": "你的 bearer token" }
+}
+```
+远程地址走 Streamable HTTP（支持 JSON 和 SSE 响应）；需要自定义请求头就写 `"headers": {"X-...": "..."}`。`kite mcp` 可以看每个服务连没连上。
+
 ## 遇到问题
 截图发给我就行。
 

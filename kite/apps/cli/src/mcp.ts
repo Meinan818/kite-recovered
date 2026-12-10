@@ -104,7 +104,7 @@ export async function wireMcp(
   const connect = opts.connect ?? (async (cfg, reg) => {
     const fn = toolFn("connectMcpServers");
     if (fn) return (fn as (c: unknown, r: unknown) => Promise<unknown>)(cfg, reg);
-    // 契约导出还没落地：退回已有的批量注册（只支持 stdio command；url 型明说不支持）
+    // 契约导出还没落地：退回已有的批量注册（这里只拼 stdio；远程 url 需要新版工具层）
     const stdio: Record<string, { command: string; args?: string[]; env?: Record<string, string> }> = {};
     const errors: Record<string, string> = {};
     for (const [n, e] of Object.entries(cfg)) {
