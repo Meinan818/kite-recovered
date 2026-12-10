@@ -12,6 +12,7 @@
  * full-access：除灾难清单外一律 allow（用户已明确放行，灾难清单不放行）。
  */
 import path from "node:path";
+import os from "node:os";
 
 export type SandboxMode = "read-only" | "workspace-write" | "full-access";
 export interface SandboxVerdict { action: "allow" | "ask" | "deny"; reason?: string }
@@ -71,7 +72,8 @@ function isOutsidePath(token: string, cwd: string): boolean {
   const win = /^[a-z]:[\\/]/i.test(t);
   const abs = win || t.startsWith("/") || t.startsWith("~/") || t === "~" || /^\$(?:home|env:userprofile)/i.test(t);
   if (!abs && !t.startsWith("../") && t !== ".." && !t.startsWith("..\\")) return false;
-  const expanded = t.replace(/^~(?=\/|$)/, process.env.HOME ?? "~").replace(/^\$home/i, process.env.HOME ?? "$HOME");
+  const home = process.env.HOME ?? os.homedir();
+  const expanded = t.replace(/^~(?=\/|$)/, home).replace(/^\$home/i, home);
   const resolved = win ? expanded.toLowerCase() : path.resolve(cwd, expanded);
   const root = win ? cwd.toLowerCase() : path.resolve(cwd);
   if (resolved === root || resolved.startsWith(root + (win ? "\\" : path.sep))) return false;

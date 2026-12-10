@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import {
   checkCommandSandbox, DISASTER_COMMANDS, createDefaultRegistry, ToolRegistry,
   connectMcpServers, discoverSkills, readSkill,
@@ -66,9 +67,9 @@ test("exec 会话：启动/增量 poll/输入/退出码/stop/上限/清理", asy
   try {
     assert.equal(reg.get("exec_start")!.risk, "exec");
     assert.equal(reg.get("exec_poll")!.risk, "read");
-    // 长驻进程：先打一行，等输入再打一行后退出
-    const script = `process.stdout.write("ready\\n");process.stdin.once("data",d=>{process.stdout.write("got:"+d);process.exit(3)})`;
-    const start = await reg.execute("exec_start", { command: `node -e '${script}'` }, { cwd, sessionId: "s1" });
+    // 长驻进程：先打一行，等输入再打一行后退出（cmd.exe 只认双引号，内层用单引号）
+    const script = `process.stdout.write('ready\\n');process.stdin.once('data',d=>{process.stdout.write('got:'+d);process.exit(3)})`;
+    const start = await reg.execute("exec_start", { command: `node -e "${script}"` }, { cwd, sessionId: "s1" });
     const id = start.content.match(/exec-\d+/)![0];
     const p1 = await reg.execute("exec_poll", { id, wait_ms: 5000 }, { cwd });
     assert.match(p1.content, /ready/);
@@ -88,16 +89,23 @@ test("exec 会话：启动/增量 poll/输入/退出码/stop/上限/清理", asy
     assert.equal((await reg.execute("exec_poll", { id: "exec-9999" }, { cwd })).isError, true);
 
     // stop 杀长驻进程
-    const s2 = await reg.execute("exec_start", { command: "node -e 'setInterval(()=>{},1000)'" }, { cwd, sessionId: "s1" });
+    const s2 = await reg.execute("exec_start", { command: `node -e "setInterval(()=>{},1000)"` }, { cwd, sessionId: "s1" });
     const id2 = s2.content.match(/exec-\d+/)![0];
     const stopped = await reg.execute("exec_stop", { id: id2 }, { cwd });
     assert.match(stopped.content, /已被终止/);
-  } finally { closeAllExecSessions(); fs.rmSync(cwd, { recursive: true, force: true }); }
+  } finally {
+    closeAllExecSessions();
+    // Windows 上 taskkill 异步杀进程，目录句柄要等子进程退出才释放；立即删会 EBUSY
+    for (let i = 0; ; i++) {
+      try { fs.rmSync(cwd, { recursive: true, force: true }); break; }
+      catch (e) { if (i >= 40) throw e; await new Promise((r) => setTimeout(r, 250)); }
+    }
+  }
 
   // 管理器级：会话数上限 + 缓冲上限 + 按 owner 清理
   const mgr = new ExecSessionManager({ maxSessions: 2, maxBuffer: 100, maxLifetimeMs: 60_000 });
-  const a = mgr.start("node -e 'process.stdout.write(\"x\".repeat(5000));setInterval(()=>{},1000)'", os.tmpdir(), "owner-a");
-  mgr.start("node -e 'setInterval(()=>{},1000)'", os.tmpdir(), "owner-b");
+  const a = mgr.start(`node -e "process.stdout.write('x'.repeat(5000));setInterval(()=>{},1000)"`, os.tmpdir(), "owner-a");
+  mgr.start(`node -e "setInterval(()=>{},1000)"`, os.tmpdir(), "owner-b");
   assert.throws(() => mgr.start("ls", os.tmpdir()), /上限/);
   await new Promise((r) => setTimeout(r, 800));
   const polled = await mgr.poll(a.id);
@@ -111,7 +119,7 @@ test("exec 会话：启动/增量 poll/输入/退出码/stop/上限/清理", asy
 
 test("exec 会话：最长存活超时自动终止", async () => {
   const mgr = new ExecSessionManager({ maxLifetimeMs: 300 });
-  const s = mgr.start("node -e 'setInterval(()=>{},1000)'", os.tmpdir());
+  const s = mgr.start(`node -e "setInterval(()=>{},1000)"`, os.tmpdir());
   await new Promise((r) => setTimeout(r, 900));
   const { info } = await mgr.poll(s.id);
   assert.equal(info.status, "timeout");
@@ -120,7 +128,7 @@ test("exec 会话：最长存活超时自动终止", async () => {
 
 test("MCP connectMcpServers：真调用、url 不支持明说、坏配置人话不拖垮其余", async () => {
   const reg = new ToolRegistry();
-  const fake = new URL("./fake-mcp.mjs", import.meta.url).pathname;
+  const fake = fileURLToPath(new URL("./fake-mcp.mjs", import.meta.url));
   const results = await connectMcpServers({
     fake: { command: process.execPath, args: [fake], env: { FOO: "bar" } },
     remote: { url: "https://mcp.example.com/sse" },
@@ -170,6 +178,7 @@ function gitRepo(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kite-wt-"));
   const g = (...a: string[]) => execFileSync("git", a, { cwd: dir, encoding: "utf8" });
   g("init", "-q"); g("config", "user.email", "t@t.t"); g("config", "user.name", "t");
+  g("config", "core.autocrlf", "false"); // Windows 默认 checkout 转 CRLF，会让换行断言失败
   fs.writeFileSync(path.join(dir, "a.txt"), "base\n");
   g("add", "."); g("commit", "-qm", "base");
   return dir;
