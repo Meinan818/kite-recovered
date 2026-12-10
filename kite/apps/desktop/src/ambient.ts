@@ -56,6 +56,7 @@ export class AmbientField {
   avoid: Array<{ x0: number; y0: number; x1: number; y1: number }> = [];
   snow: any = null;
   rng;
+  beams = new Map<string, HTMLCanvasElement>();
   path = [];
   pathLen = 0;
   constructor(i = 20261210) {
@@ -359,6 +360,7 @@ export class AmbientField {
     const u = this.W,
       f = this.H;
     i.clearRect(0, 0, u, f);
+    this.drawAurora(i);
     this.drawSeasonProps(i);
     if (this.mode === "off" && !this.snow) return;
     const d = this.light,
@@ -629,109 +631,221 @@ export class AmbientField {
         i.stroke()),
       i.restore());
   }
+  /**
+   * 冬天：雪线和飘雪统一由氛围层绘制（像素舞台只保留宠物/雪人），
+   * 这样雪面不会和像素舞台的雪线重叠成两层、也不会左右错位。
+   */
   drawSnow(i, c, u, f) {
-    const d = c.depth,
-      g = c.rim1 - c.rim0;
-    if (g < 4) return;
-    const X = (x) => c.ox + x * 2,
-      M = c.oy,
-      p = (x) => {
-        const S = Math.round(x);
-        return (
-          (((d[S - 2] ?? 0) +
-            2 * (d[S - 1] ?? 0) +
-            3 * (d[S] ?? 0) +
-            2 * (d[S + 1] ?? 0) +
-            (d[S + 2] ?? 0)) /
-            9) *
-          1.15 *
-          Math.min(1, (x - c.rim0) / 9, (c.rim1 - x) / 9)
-        );
-      },
-      b = [];
-    for (let x = c.rim0; x <= c.rim1; x += 1.5)
-      b.push([X(x), M - Math.max(0, p(x))]);
-    const A = () => {
-      i.moveTo(b[0][0], b[0][1]);
-      for (let x = 1; x < b.length - 1; x++) {
-        const S = b[x],
-          _ = b[x + 1];
-        i.quadraticCurveTo(S[0], S[1], (S[0] + _[0]) / 2, (S[1] + _[1]) / 2);
-      }
-      i.lineTo(b[b.length - 1][0], b[b.length - 1][1]);
+    const d = c.depth, t = c.t;
+    if (!d || d.length < 8) return;
+    const b = this.box, M = b.y + 0.5, L = b.x, R = b.x + b.w;
+    // 用像素舞台同一套 world 坐标采样雪面高度；到输入框圆角两端自然收薄
+    const sample = (x) => {
+      const wx = (x - c.ox) / 2;
+      const s = Math.round(clamp(wx, c.rim0, c.rim1));
+      const h = ((d[s - 1] ?? 0) + 2 * (d[s] ?? 0) + (d[s + 1] ?? 0)) / 4;
+      const edge = Math.min(1, (x - L) / 18, (R - x) / 18);
+      return Math.max(0, h * edge);
     };
-    i.globalCompositeOperation = "source-over";
-    const y = i.createLinearGradient(0, M - 4, 0, M + 0.5);
-    if (
-      (y.addColorStop(0, `rgba(${u},${f ? 0.98 : 0.8})`),
-      y.addColorStop(1, `rgba(${u},${f ? 0.75 : 0.32})`),
-      (i.fillStyle = y),
-      i.beginPath(),
-      A(),
-      i.lineTo(b[b.length - 1][0], M + 0.5),
-      i.lineTo(b[0][0], M + 0.5),
-      i.closePath(),
-      i.fill(),
-      (i.lineWidth = 0.7),
-      (i.strokeStyle = f ? "rgba(118,122,134,.32)" : `rgba(${u},.95)`),
-      i.beginPath(),
-      A(),
-      i.stroke(),
-      this.motion === "full")
-    )
-      for (let x = 0; x < 9; x++) {
-        const S = c.rim0 + ((x * 0.618 + 0.13) % 1) * g,
-          _ = x * 2.4,
-          m = Math.max(0, Math.sin(this.t * 0.7 + _)) ** 18;
-        if (m > 0.03) {
-          const Z = X(S),
-            D = M - Math.max(0, p(S)) + 0.4;
-          this.cross(
-            i,
-            Z,
-            D,
-            2 + 3.5 * m,
-            m * (f ? 0.5 : 0.85),
-            f ? "150,154,166" : "255,255,255",
-          );
-        }
+    const pts = [];
+    const step = Math.max(4, b.w / 90);
+    for (let x = L; x <= R + 0.1; x += step) pts.push([x, M - sample(x)]);
+    const trace = () => {
+      i.moveTo(pts[0][0], pts[0][1]);
+      for (let j = 1; j < pts.length - 1; j++) {
+        const a = pts[j], q = pts[j + 1];
+        i.quadraticCurveTo(a[0], a[1], (a[0] + q[0]) / 2, (a[1] + q[1]) / 2);
       }
+      i.lineTo(pts[pts.length - 1][0], pts[pts.length - 1][1]);
+    };
+    i.save();
+    i.globalCompositeOperation = "source-over";
+    // 雪堆主体：上白下淡蓝，底部带一点冷影
+    const fill = i.createLinearGradient(0, M - 10, 0, M + 2);
+    fill.addColorStop(0, f ? "rgba(255,255,255,.92)" : "rgba(248,250,255,.98)");
+    fill.addColorStop(0.55, f ? "rgba(228,234,245,.82)" : "rgba(236,242,255,.9)");
+    fill.addColorStop(1, f ? "rgba(206,214,230,.35)" : "rgba(210,222,245,.45)");
+    i.fillStyle = fill;
+    i.beginPath();
+    trace();
+    i.lineTo(pts[pts.length - 1][0], M + 1.5);
+    i.lineTo(pts[0][0], M + 1.5);
+    i.closePath();
+    i.fill();
+    // 顶面高光：一条细亮线，跟着雪面起伏
+    i.lineWidth = 0.9;
+    i.strokeStyle = f ? "rgba(160,168,182,.35)" : "rgba(255,255,255,.95)";
+    i.beginPath();
+    trace();
+    i.stroke();
+    // 雪面下的冷影，让雪堆从输入框上浮起来
+    i.lineWidth = 2.2;
+    i.strokeStyle = f ? "rgba(120,128,146,.10)" : "rgba(80,110,170,.10)";
+    i.beginPath();
+    for (let j = 0; j < pts.length; j++) {
+      const [x, y] = pts[j];
+      j ? i.lineTo(x, y + 2.2) : i.moveTo(x, y + 2.2);
+    }
+    i.stroke();
+    // 雪面闪光
+    if (this.motion === "full") {
+      i.globalCompositeOperation = "lighter";
+      for (let k = 0; k < 14; k++) {
+        const x = L + ((k * 0.618 + 0.11) % 1) * b.w;
+        const tw = Math.max(0, Math.sin(t * 0.9 + k * 2.4)) ** 16;
+        if (tw < 0.04) continue;
+        const y = M - sample(x) + 0.3;
+        this.cross(i, x, y, 1.5 + 3.2 * tw, tw * (f ? 0.35 : 0.7), f ? "150,156,170" : "255,255,255");
+      }
+    }
+    // 飘雪：世界坐标与像素舞台一致，落点正好在雪面上
+    i.globalCompositeOperation = "lighter";
     for (const x of c.flakes) {
-      const S = X(x.x),
-        _ = c.oy + (x.y - 117) * 2,
-        m =
-          clamp(x.y / 22) *
-          clamp((117 - x.y) / 6) *
-          (0.55 + x.a * 0.5) *
-          smoothstep(this.topY(), this.topY() + 90, _);
+      const sx = c.ox + x.x * 2;
+      const sy = M + (x.y - 117) * 2;
+      const g = M - sample(sx);
+      const m = clamp(x.y / 22) * clamp((117 - x.y) / 6) * (0.55 + x.a * 0.5) *
+        smoothstep(this.topY(), this.topY() + 90, sy) * clamp((g - sy + 2) / 10);
       if (m < 0.02) continue;
-      const Z = x.sz === 2 ? 4.6 : 3.4,
-        D = c.t * 0.5 * (x.ph > 3.14 ? 1 : -1) + x.ph;
-      (i.save(),
-        i.translate(S, _),
-        i.rotate(D),
-        (i.strokeStyle = f
-          ? `rgba(120,124,136,${(m * 0.75).toFixed(3)})`
-          : `rgba(${u},${(m * 0.92).toFixed(3)})`),
-        (i.lineWidth = 0.65),
-        (i.lineCap = "round"),
-        i.beginPath());
+      const z = x.sz === 2 ? 4.6 : 3.4;
+      const rot = t * 0.5 * (x.ph > 3.14 ? 1 : -1) + x.ph;
+      i.save();
+      i.translate(sx, sy);
+      i.rotate(rot);
+      i.strokeStyle = f ? `rgba(120,124,136,${(m * 0.75).toFixed(3)})` : `rgba(${u},${(m * 0.92).toFixed(3)})`;
+      i.lineWidth = 0.65;
+      i.lineCap = "round";
+      i.beginPath();
       for (let J = 0; J < 6; J++) {
-        const lt = Math.cos((J * Math.PI) / 3),
-          P = Math.sin((J * Math.PI) / 3);
-        (i.moveTo(0, 0), i.lineTo(lt * Z, P * Z));
-        const $ = Z * 0.55,
-          Q = lt * $,
-          K = P * $,
-          W = Z * 0.32;
+        const lt = Math.cos((J * Math.PI) / 3), P = Math.sin((J * Math.PI) / 3);
+        i.moveTo(0, 0);
+        i.lineTo(lt * z, P * z);
+        const $ = z * 0.55, Q = lt * $, K = P * $, W = z * 0.32;
         for (const Nt of [-1, 1]) {
           const jt = (J * Math.PI) / 3 + Nt * 0.7;
-          (i.moveTo(Q, K),
-            i.lineTo(Q + Math.cos(jt) * W, K + Math.sin(jt) * W));
+          i.moveTo(Q, K);
+          i.lineTo(Q + Math.cos(jt) * W, K + Math.sin(jt) * W);
         }
       }
-      (i.stroke(), i.restore());
+      i.stroke();
+      i.restore();
     }
+    i.restore();
+  }
+
+  /** 反重力光：柔光束 + 输入框地平面辉光 + 上沿高光 + 光尘 */
+  drawAurora(i) {
+    if (this.mode === "off") return;
+    const b = this.box, t = this.motion === "off" ? 0 : this.t;
+    const cx = b.x + b.w / 2;
+    const m = this.mouse.in ? clamp((this.mouse.x - cx) / Math.max(1, b.w), -0.6, 0.6) : 0;
+    const k = clamp(this.busyK), breathe = 0.72 + 0.28 * Math.sin(t * 0.42);
+    const pal = this.mode === "winter" ? ["164,196,255", "255,184,140", "228,240,255"]
+      : this.mode === "spring" ? ["255,176,206", "255,214,178", "255,238,248"]
+      : this.mode === "summer" ? ["255,206,120", "176,232,150", "255,246,214"]
+      : this.mode === "autumn" ? ["255,168,96", "226,126,78", "255,226,190"]
+      : ["140,164,255", "224,130,95", "236,242,255"];
+    const [cool, warm, core] = pal;
+    const A = (v) => (this.light ? v * 0.5 : v) * (this.fade ? 0.5 : 1);
+    i.save();
+    i.globalCompositeOperation = "lighter";
+    // 1. 柔光束：预渲染的软边贴图，避免出现硬三角形
+    const top = Math.max(-240, b.y - 330);
+    const h = b.y - top + 30;
+    const sway = Math.sin(t * 0.14) * 26 + m * 60;
+    const bw = b.w * 1.12;
+    i.globalAlpha = A(0.30 + 0.16 * k);
+    i.drawImage(this.beam(warm), cx - bw / 2 + sway, top, bw, h);
+    i.globalAlpha = A(0.18 + 0.10 * k);
+    i.drawImage(this.beam(cool), cx - bw * 0.42 - sway * 0.5, top + 10, bw * 0.84, h * 0.96);
+    i.globalAlpha = A(0.16 + 0.10 * k);
+    i.drawImage(this.beam(core), cx - bw * 0.09 + sway * 0.8, top + h * 0.28, bw * 0.18, h * 0.72);
+    i.globalAlpha = 1;
+    // 2. 地平线：输入框上沿的一圈暖光
+    const gx = cx + m * 50, gy = b.y + 8;
+    const glow = i.createRadialGradient(gx, gy, 2, gx, gy, Math.max(120, b.w * 0.6));
+    glow.addColorStop(0, `rgba(${warm},${A(0.22 + 0.10 * k)})`);
+    glow.addColorStop(0.4, `rgba(${warm},${A(0.07 + 0.03 * k)})`);
+    glow.addColorStop(1, `rgba(${warm},0)`);
+    i.save();
+    i.translate(gx, gy);
+    i.scale(1, 0.32);
+    i.translate(-gx, -gy);
+    i.fillStyle = glow;
+    i.fillRect(gx - b.w, gy - b.w, b.w * 2, b.w * 2);
+    i.restore();
+    // 3. 上沿高光：中间偏白，两端冷暖收束
+    const rim = i.createLinearGradient(b.x, 0, b.x + b.w, 0);
+    rim.addColorStop(0, `rgba(${warm},0)`);
+    rim.addColorStop(0.18, `rgba(${warm},${A(0.30)})`);
+    rim.addColorStop(0.5, `rgba(255,255,255,${A(0.55 * breathe)})`);
+    rim.addColorStop(0.82, `rgba(${cool},${A(0.30)})`);
+    rim.addColorStop(1, `rgba(${cool},0)`);
+    i.fillStyle = rim;
+    i.fillRect(b.x + 2, b.y - 1.2, b.w - 4, 1.1);
+    // 4. 流动高光：沿上沿慢慢扫过的一点亮
+    const sweep = Math.sin(t * 0.22) * 0.5 + 0.5;
+    const hx = b.x + 24 + sweep * (b.w - 48);
+    const hg = i.createRadialGradient(hx, b.y, 0, hx, b.y, Math.max(60, b.w * 0.16));
+    hg.addColorStop(0, `rgba(255,255,255,${A(0.24 + 0.08 * k)})`);
+    hg.addColorStop(1, "rgba(255,255,255,0)");
+    i.fillStyle = hg;
+    i.fillRect(hx - b.w * 0.18, b.y - 26, b.w * 0.36, 28);
+    // 5. 光尘：贴着光束向上飘
+    for (let n = 0; n < 16; n++) {
+      const px = cx + Math.sin(n * 13.1 + t * 0.08) * b.w * (0.10 + (n % 5) * 0.06) + m * 40;
+      const lift = (t * (4 + (n % 3) * 2) + n * 41) % 210;
+      const py = b.y - 10 - lift;
+      const a = Math.sin((lift / 210) * Math.PI) * (0.14 + (n % 4) * 0.035) * (0.6 + 0.4 * k);
+      if (a <= 0.01) continue;
+      i.fillStyle = `rgba(${n % 3 === 0 ? warm : core},${A(a)})`;
+      i.fillRect(px, py, 1.3, 1.3);
+      if (n % 4 === 0) {
+        i.fillStyle = `rgba(${core},${A(a * 0.18)})`;
+        i.fillRect(px - 1.5, py - 1.5, 4.3, 4.3);
+      }
+    }
+    i.restore();
+    // 6. 欢迎语下面不盖光，保证标题清晰
+    if (this.avoid.length) {
+      i.save();
+      i.globalCompositeOperation = "destination-out";
+      for (const r of this.avoid) {
+        const g = i.createLinearGradient(0, r.y0 - 14, 0, r.y1 + 14);
+        g.addColorStop(0, "rgba(0,0,0,0)");
+        g.addColorStop(0.28, "rgba(0,0,0,.9)");
+        g.addColorStop(0.72, "rgba(0,0,0,.9)");
+        g.addColorStop(1, "rgba(0,0,0,0)");
+        i.fillStyle = g;
+        i.fillRect(r.x0 - 26, r.y0 - 14, r.x1 - r.x0 + 52, r.y1 - r.y0 + 28);
+      }
+      i.restore();
+    }
+  }
+
+  /** 预渲染柔光束贴图（软边 + 亮核 + 上淡下亮） */
+  beam(rgb) {
+    let c = this.beams.get(rgb);
+    if (c) return c;
+    c = document.createElement("canvas");
+    c.width = 192; c.height = 512;
+    const g = c.getContext("2d");
+    const [r, gg, b] = rgb.split(",").map(Number);
+    const img = g.createImageData(192, 512);
+    for (let y = 0; y < 512; y++) {
+      const v = y / 511;
+      const vert = Math.pow(v, 1.35) * (1 - Math.pow(v, 10));
+      for (let x = 0; x < 192; x++) {
+        const u = (x / 191) * 2 - 1;
+        const edge = Math.exp(-u * u * 7) * (0.42 + 0.58 * Math.exp(-u * u * 34));
+        const a = Math.max(0, Math.min(1, edge * vert));
+        const q = (y * 192 + x) * 4;
+        img.data[q] = r; img.data[q + 1] = gg; img.data[q + 2] = b; img.data[q + 3] = Math.round(a * 255);
+      }
+    }
+    g.putImageData(img, 0, 0);
+    this.beams.set(rgb, c);
+    return c;
   }
   rrect(i, c, u, f, d, g) {
     ((g = Math.min(g, d / 2, f / 2)),

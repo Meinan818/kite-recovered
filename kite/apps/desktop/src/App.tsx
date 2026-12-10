@@ -545,8 +545,8 @@ export function App() {
         {/* ---------- 标题栏（融合版：只在对话列上方；Logo 在左栏顶部，没有搜索框；右边主题 / 右栏 / 窗口按钮） ---------- */}
         <header className="title">
           {lk < 0.98 && <button className="ib" style={{ opacity: 1 - lk, transform: pressS("left"), marginLeft: -8 }} onClick={() => toggleSide("left", false)} title="展开左栏 Ctrl+B"><Icon name="sideL" color="currentColor" /></button>}
-          <span className="crumb">{project}</span><span className="sep">/</span>
-          <b className="crumb cur" style={{ opacity: titleIn, filter: titleIn < 1 ? `blur(${(1 - titleIn) * 4}px)` : undefined }}>{title}</b>
+          <button className="crumb crumb-btn" onClick={() => openSide("left")} title="打开项目 / 会话侧栏">{project}</button><span className="sep">/</span>
+          <button className="crumb cur crumb-btn" onClick={() => openSide("left")} title="打开会话侧栏" style={{ opacity: titleIn, filter: titleIn < 1 ? `blur(${(1 - titleIn) * 4}px)` : undefined }}>{title}</button>
           {busy && <span className="status run"><i style={{ opacity: 0.55 + 0.45 * Math.sin(t * 6) }} />{s.approval ? "等你批准" : "运行中"} <b>{runFor.toFixed(1)}s</b></span>}
           {!busy && doneFade > 0 && last?.finishedAt !== undefined && <span className="status ok" style={{ opacity: doneFade }}><Icon name="checkCircle" size={12} color={THEME.t3} />完成 · {(last.finishedAt - (last.userAt ?? 0)).toFixed(1)}s</span>}
           <span className="grow" />

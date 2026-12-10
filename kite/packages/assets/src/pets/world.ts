@@ -83,6 +83,8 @@ export interface WorldInit { width: number; seed?: number; settings?: Partial<Pe
 export class PetWorld {
   t = 0; rng: () => number; L: StageLayout; acc = 0; wind = 0; rateMul = 1;
   flakes: Flake[] = []; parts: Part[] = []; depth: Float32Array; caps: Record<string, Cap> = {};
+  /** 由氛围层统一画雪（雪线 + 飘雪）时，像素舞台只保留宠物/雪人，避免两层雪错位 */
+  ambientSnow = false;
   sm = { x: 70, base: 0, head: 0, face: false, ball: null as null | { x: number; r: number; rot: number } };
   files = { a: 0, b: 0 }; kb = { vis: 0 };
   agent: PetAgent = "idle"; set: PetSettings; season: Season; hour: number; night = 0; shim = 0;

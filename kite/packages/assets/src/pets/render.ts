@@ -77,7 +77,7 @@ export function renderPets(w: PetWorld, ctx: PetCtx, PR: PetTokens) {
 
   /* ---------- 上沿积雪：连续的一层，顶上一排更亮；两端顺着圆角收薄 ---------- */
   const snowy = w.season === "snow" && w.set.weather;
-  if (snowy) for (let x = L.RIM0; x <= L.RIM1; x++) {
+  if (snowy && !w.ambientSnow) for (let x = L.RIM0; x <= L.RIM1; x++) {
     const sm = (w.depth[x - 1]! + 2 * w.depth[x]! + w.depth[x + 1]!) / 4; const d = sm * Math.min(1, (x - L.RIM0) / 6, (L.RIM1 - x) / 6); if (d < 0.35) continue;
     const k = Math.max(1, Math.round(d)); px(x, GY - k, alpha(PR.snow, 0.6), 1, k); px(x, GY - k, alpha(PR.snow, 0.85), 1, 1);
   }
@@ -101,7 +101,7 @@ export function renderPets(w: PetWorld, ctx: PetCtx, PR: PetTokens) {
   }
 
   /* ---------- 天气 ---------- */
-  for (const f of w.flakes) {
+  if (!w.ambientSnow) for (const f of w.flakes) {
     const fade = clamp(f.y / 26) * f.a;
     if (f.kind === "snow") { if (f.sz === 2) { const a2 = alpha(PR.snow, fade * 0.45); px(f.x, f.y, alpha(PR.snow, fade)); px(f.x - 1, f.y, a2); px(f.x + 1, f.y, a2); px(f.x, f.y - 1, a2); px(f.x, f.y + 1, a2); } else px(f.x, f.y, alpha(PR.snow, fade)); }
     else if (f.kind === "rain") px(f.x, f.y, alpha(PR.rain, fade * 0.6), 1, 3);
