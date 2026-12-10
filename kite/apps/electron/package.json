@@ -20,5 +20,8 @@
   "devDependencies": {
     "electron": "^45.7.0",
     "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "electronVersion": "45.7.0"
   }
 }
