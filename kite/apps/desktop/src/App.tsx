@@ -15,12 +15,13 @@ import { EFFORT_ORDER } from "@kite/assets";
 import { reduce, initial, type State } from "./store.ts";
 import { DEFAULT_LAYOUT, LIMITS, clamp as clampW, parse, type Layout } from "./layout.ts";
 import { connect } from "./client.ts";
-import { demoScript, DEMO_PROMPT, DEMO_WORKSPACE, MODELS, modelName, type Timed, type DemoRun } from "./demo.ts";
+import { demoScript, DEMO_PROMPT, DEMO_WORKSPACE, MODELS, modelName, type ModelInfo, type Timed, type DemoRun } from "./demo.ts";
 import { now, setVirtual } from "./clock.ts";
 import { Spring, eo, lerp, prog, spr, clamp } from "./anim.ts";
 import { Icon, Canvas, Rich, Rim, Sheen, prettyModel, PERMISSION_LABEL, basename } from "./ui.tsx";
 import { drawMeter, drawMini, drawLogo, drawCursor, drawVial, drawHorizon } from "./pixels.ts";
 import { TurnView } from "./Thread.tsx";
+import { Setup } from "./Setup.tsx";
 import { Panel, type TabIx } from "./Panel.tsx";
 import { Palette, type PalItem, type PalState } from "./Palette.tsx";
 import { PetStage } from "./PetStage.tsx";
@@ -66,6 +67,10 @@ export function App() {
   const [s, dispatch] = useReducer(reduce, initial);
   const [, force] = useReducer((x: number) => x + 1, 0);
   const [text, setText] = useState("");
+  const [setupOpen, setSetupOpen] = useState(() => !DEMO && !!window.kite && params.get("setup") === "1");
+  const [modelList, setModelList] = useState<{ provider: string; model: string }[] | null>(null);
+  const [realSessions, setRealSessions] = useState<{ id: string; title: string; cwd: string; savedAt?: number }[]>([]);
+  const [realTree, setRealTree] = useState<string[]>([]);
   const api = useRef<ReturnType<typeof connect> | null>(null);
   const sid = useRef("");
   const sRef = useRef<State>(s); sRef.current = s;
@@ -92,6 +97,17 @@ export function App() {
     };
   }
   const u = ui.current;
+  /** 真实模型清单：demo 用内置展示表；真实模式从 /api/models 取，再补上展示信息 */
+  const models: ModelInfo[] = useMemo(() => {
+    if (DEMO) return MODELS;
+    const list = modelList ?? [];
+    return list.map((m) => {
+      const known = MODELS.find((x) => x.provider === m.provider && x.model === m.model) ?? MODELS.find((x) => x.model === m.model);
+      return known
+        ? { ...known, ...m }
+        : { provider: m.provider, model: m.model, name: prettyModel(m.model), sym: m.model.slice(0, 2).toUpperCase(), ctx: "", tag: "", desc: m.model, note: m.model };
+    });
+  }, [modelList]);
   // 桌宠设置（存 localStorage kite.pets；动效默认跟随系统“减少动态效果”）
   const [petPrefs, setPetPrefs] = useState<PetPrefs>(() => (DEMO ? { ...DEFAULT_PREFS } : parsePrefs(localStorage.getItem(PREFS_KEY))));
   const [sysReduced, setSysReduced] = useState(() => matchMedia("(prefers-reduced-motion: reduce)").matches);
@@ -156,6 +172,32 @@ export function App() {
     }
     return () => { closed = true; api.current?.close(); };
   }, []);
+
+  // 真实模式：模型清单 / 会话列表 / 目录
+  useEffect(() => {
+    if (DEMO) return;
+    const base = params.get("server") ?? "http://127.0.0.1:7777";
+    const token = params.get("token");
+    const q = token ? `?token=${encodeURIComponent(token)}` : "";
+    fetch(`${base}/api/models${q}`)
+      .then((r) => r.json())
+      .then((j: { models?: { provider: string; model: string }[] }) => setModelList(j.models ?? []))
+      .catch(() => setModelList([]));
+    fetch(`${base}/api/sessions${q}`)
+      .then((r) => r.json())
+      .then((j: { sessions?: { id: string; title: string; cwd: string; savedAt?: number }[] }) => setRealSessions(j.sessions ?? []))
+      .catch(() => {});
+  }, []);
+  useEffect(() => {
+    if (DEMO || !s.cwd) return;
+    const base = params.get("server") ?? "http://127.0.0.1:7777";
+    const token = params.get("token");
+    const q = token ? `&token=${encodeURIComponent(token)}` : "";
+    fetch(`${base}/api/dir?path=${encodeURIComponent(s.cwd)}${q}`)
+      .then((r) => r.json())
+      .then((j: { entries?: { name: string; dir: boolean }[] }) => setRealTree((j.entries ?? []).map((e) => e.dir ? e.name + "/" : e.name)))
+      .catch(() => {});
+  }, [s.cwd]);
 
   const send = (c: Command) => { if (api.current) void api.current.send(c); };
   const sendText = (raw: string) => {
@@ -229,12 +271,12 @@ export function App() {
   const closePop = () => { if (u.pop.open) { u.pop.open = false; u.pop.closeAt = now(); } };
 
   /* ---------- 模型：周期表（4×2 格；1–8 / 方向键挑格子，回车确认；鼠标悬停 = 挑，点击 = 确认） ---------- */
-  const curModelIx = () => Math.max(0, MODELS.findIndex((m) => m.model === sRef.current.model?.model));
-  const openMenu = () => { const at = now(); act(); closePop(); const i = curModelIx(); u.menu = { ...u.menu, open: true, at, closeAt: -9, sel: i, selAt: at, hv: -1 }; };
+  const curModelIx = () => Math.max(0, models.findIndex((m) => m.model === sRef.current.model?.model));
+  const openMenu = () => { if (!models.length) { toast("还没有可用模型，请先在设置里配置"); return; } const at = now(); act(); closePop(); const i = curModelIx(); u.menu = { ...u.menu, open: true, at, closeAt: -9, sel: i, selAt: at, hv: -1 }; };
   const closeMenu = () => { if (u.menu.open) { u.menu.open = false; u.menu.closeAt = now(); } };
-  const moveMenu = (i: number) => { u.menu.sel = (i + MODELS.length) % MODELS.length; u.menu.hv = u.menu.sel; u.menu.selAt = now(); };
+  const moveMenu = (i: number) => { const n = models.length; if (!n) return; u.menu.sel = (i + n) % n; u.menu.hv = u.menu.sel; u.menu.selAt = now(); };
   const pickModel = (i: number) => {
-    const m = MODELS[i]!; closeMenu(); act();
+    const m = models[i]; if (!m) return; closeMenu(); act();
     if (m.model === sRef.current.model?.model) return;
     if (DEMO) { const c = sRef.current; demoEmit({ type: "session.updated", cwd: c.cwd, model: { provider: m.provider, model: m.model }, effort: c.effort, permission: c.permission }); }
     else send({ type: "session.setModel", sessionId: sid.current, model: { provider: m.provider, model: m.model } });
@@ -282,7 +324,8 @@ export function App() {
       if (mod && key === "j") { e.preventDefault(); toggleSide("right", true); return; }
       if (mod && key === "n") { e.preventDefault(); ta.current?.focus(); return; }
       if (u.menu.open) {
-        const n = MODELS.length, col = 4;
+        const n = models.length, col = 4;
+        if (!n) return;
         if (/^[1-8]$/.test(e.key) && Number(e.key) <= n) { e.preventDefault(); moveMenu(Number(e.key) - 1); return; }
         if (e.key === "ArrowRight" || (e.key === "Tab" && !e.shiftKey)) { e.preventDefault(); moveMenu(u.menu.sel + 1); return; }
         if (e.key === "ArrowLeft" || (e.key === "Tab" && e.shiftKey)) { e.preventDefault(); moveMenu(u.menu.sel - 1); return; }
@@ -444,8 +487,10 @@ export function App() {
   // 轻提示
   const tv = u.toast ? Math.min(sp(t - u.toast.at, "ui"), 1 - prog(t, u.toast.at + 1.5, 0.3)) : 0;
 
-  const sessions = DEMO ? DEMO_WORKSPACE.sessions : [];
-  const tree = DEMO ? DEMO_WORKSPACE.tree : [];
+  const sessions = DEMO
+    ? DEMO_WORKSPACE.sessions
+    : realSessions.map((x) => ({ name: x.title || "未命名会话", meta: x.savedAt ? new Date(x.savedAt).toLocaleDateString() : "", state: "idle" as const }));
+  const tree = DEMO ? DEMO_WORKSPACE.tree : realTree;
   const ph = s.approval ? "回车允许 · Esc 拒绝 · 也可以输入补充说明" : busy ? "Kite 正在干活… 可以随时补充要求" : done ? "提出后续要求…" : "描述你想做的事，@ 引用文件，/ 调用命令";
 
   // 命令面板的条目
@@ -574,14 +619,14 @@ export function App() {
             )}
 
             {/* 模型：周期表（4×2 格，单色；当前模型符号橙 + 橙色 rim；挑中的格子加深、放大 4%、白色 rim） */}
-            {ms > 0.001 && (() => {
-              const S = sp(t - u.menu.at, "bouncy"), cur = curModelIx(), hv = u.menu.hv, foot = MODELS[hv >= 0 ? hv : cur]!;
+            {ms > 0.001 && models.length > 0 && (() => {
+              const S = sp(t - u.menu.at, "bouncy"), cur = curModelIx(), hv = u.menu.hv, foot = models[hv >= 0 ? hv : cur] ?? models[0]!;
               return (
                 <div className="mpop" data-pet-zone style={{ ...popAt, opacity: ms, transform: `translateY(${(1 - S) * 10 * dir}px) scale(${lerp(0.94, 1, S) - eo(mout) * 0.03})`, filter: ms < 1 ? `blur(${(1 - ms) * 5}px)` : undefined }}>
                   <Rim a={ang + 60} /><Sheen />
-                  <div className="hd"><span>选择模型</span><span>1–{MODELS.length} · 回车确认</span></div>
+                  <div className="hd"><span>选择模型</span><span>1–{models.length} · 回车确认</span></div>
                   <div className="grid">
-                    {MODELS.map((m, i) => {
+                    {models.map((m, i) => {
                       const ts = sp(t - u.menu.at - 0.03 - i * 0.025, "ui"), on = i === cur, hov = i === hv;
                       return (
                         <button key={m.model} className={"el" + (hov ? " hv" : "") + (on ? " on" : "")} style={{ opacity: clamp(ts), transform: `translateY(${(1 - ts) * 8}px) scale(${lerp(0.9, 1, ts) + (hov ? 0.04 : 0)})` }}
@@ -690,6 +735,7 @@ export function App() {
         <div id="ripple" style={{ opacity: rip ? (1 - rip) * 0.8 : 0, transform: `translate(${u.cur.x}px,${u.cur.y}px) scale(${0.4 + (rip ?? 0)})` }} />
         <Canvas className="gcur" w={cursorKind === "resize" ? 22 : 18} h={24} draw={(x) => drawCursor(x, cursorKind)} style={{ opacity: cursorV, transform: `translate(${u.cur.x - (cursorKind === "resize" ? 11 : 0)}px,${u.cur.y - (cursorKind === "resize" ? 8 : 0)}px)` }} />
       </>}
+      {setupOpen && <Setup onClose={() => setSetupOpen(false)} />}
     </>
   );
 }
