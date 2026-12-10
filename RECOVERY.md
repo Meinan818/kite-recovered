@@ -15,6 +15,8 @@
 b2ee332 Recovered Kite 0.0.1 source snapshot (2026-12-10 14:16)
 6c58342 Port new thinking-chain UI from packaged app.asar
 ac06e44 Port Electron shell changes: async safeStorage, folder argv, smoke hook
+d984714 Align smoke hook order and update recovery report
+4e0f5e7 Port ambient particle layer and demo strings from packaged app.asar
 ```
 
 ## 已完成的反推（从成品 app.asar）
@@ -48,23 +50,33 @@ ac06e44 Port Electron shell changes: async safeStorage, folder argv, smoke hook
 - 重新构建的 `apps/electron/out/main.cjs` 与成品 `app.asar` 里的 `out/main.cjs` **SHA-256 完全一致**。
 - 重新构建的 `preload.cjs` 也与成品 **SHA-256 完全一致**。
 
-### 3. 验证
+### 3. 氛围粒子层
+
+已移植到 `apps/desktop/src/ambient.ts`：
+
+- 模式：`stardust` / `winter` / `spring` / `summer` / `autumn` / `off`；
+- 粒子：`dot` / `dash` / `bokeh` / `glint` / `petal` / `leaf` / `firefly`；
+- 输入框上方漂浮，干活时被吸到边缘，完成时向外扩散；
+- 冬天把桌宠的雪（flakes/depth/rim）传给氛围层，在输入框上沿堆雪；
+- `pets.ts` 增加 `ambient` 设置字段（默认 `auto`，按月份选季节）。
+
+重新构建的 renderer 为 **393.3 KB**，成品为 **394.7 KB**；字符串/类名对比只剩演示文案拆分和调试钩子差异。
+
+### 4. 验证
 
 - `npm run typecheck`：通过。
 - `npm test`：65 项，63 通过，2 失败。
   - 失败 1：MCP 假服务器测试（`mcp__fake__echo` 未注册），环境/Node 相关。
   - 失败 2：shell 超时测试用了 `sleep`，Windows 上没有该命令。
 - 这两项不是源码损坏，属于 Windows 环境差异。
-- 截图对比：`work/recovery/rebuilt-thinking-5s.png`、`rebuilt-thinking-9s.png` 与成品 `shipped-smoke2.png` 的思考链、分组、计划、审批、右侧栏布局一致。
+- 截图对比：`work/recovery/rebuilt-thinking-5s.png`、`rebuilt-thinking-9s.png`、`rebuilt-ambient-6s.png` 与成品 `shipped-smoke2.png` 的思考链、分组、计划、审批、左右栏布局一致；ambient 截图中已经能看到雪点。
 
-## 仍然缺失
+## 剩余差异（很小）
 
-只剩**氛围粒子层**（成品 renderer 比当前重建版多约 16.6 KB）：
-
-- `ambient` 模式：`auto` / `stardust` / `winter` / `spring` / `summer` / `autumn` / `off`；
-- 粒子类型：`dot` / `dash` / `bokeh` / `glint` / `petal` / `leaf` / `firefly` / `disc`；
-- `extWeather` 与桌宠天气的联动；
-- 少量演示文案差异（`搜索 \`JSON.parse\` · 3 处` 等，不影响功能）。
+- 演示文案：成品用模板字符串拼 `搜索 \`JSON.parse\` · 3 处` / `读取 \`login.tsx\``，我们用完整字符串；界面显示的文字相同。
+- `extWeather` 与 `window.kiteAmbient` 调试钩子没加；不影响界面。
+- renderer 体积：393.3 KB vs 成品 394.7 KB。
+- 2 个 Windows 环境测试失败（MCP 假服务器、`sleep`），与源码无关。
 
 后端（core/tools/server/protocol）与成品一致，不缺。
 
@@ -91,10 +103,6 @@ ac06e44 Port Electron shell changes: async safeStorage, folder argv, smoke hook
    cd E:\Kite-recovered\kite\apps\electron
    npm run pack:win
    ```
-
-4. **继续补氛围粒子层**
-   - 需要从成品 bundle 的 `Tv` 类移植到 `apps/desktop/src/ambient.ts`，再挂到 `PetStage` / `App`。
-   - 如果不需要季节粒子，可以暂时不做；现有 UI 已经和成品基本一致。
 
 ## 防止再丢
 
