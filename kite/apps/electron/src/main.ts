@@ -1,0 +1,261 @@
+/**
+ * Kite 桌面版主进程（Electron）。
+ * 1. 找本机共享后台服务，没有就在本进程里起一个（service.ts），和终端 kite 共享会话；
+ * 2. 用 app://kite 加载 apps/desktop 的生产构建，界面请求 /api/* 由这里转给内核服务并带令牌（令牌不进界面）；
+ * 3. 无边框窗口 + Windows 11 acrylic 毛玻璃（不支持时用不透明底色），记住窗口大小位置，单实例；
+ * 4. 首次启动引导的接口：查配置状态、用 safeStorage 加密存 API key（settings.ts）。
+ * 运行参数：--demo（或 KITE_DEMO=1）只看演示界面、不起服务；KITE_MATERIAL=acrylic|mica|none 强制材质；
+ *           KITE_NO_SHIM=1 关掉对桌面端的临时样式适配；KITE_DEVTOOLS=1 允许 F12 开开发者工具。
+ */
+import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, safeStorage, screen, session, shell, type IpcMainEvent, type IpcMainInvokeEvent } from "electron";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { ensureService, startLocalService, discoverIn, type ServiceHandle } from "./service.ts";
+import { loadSecretsIntoEnv, saveApiKey, removeApiKey, setupStatus, type Cipher, type SaveKeyInput } from "./settings.ts";
+import { loadWindowState, saveWindowState, fitToDisplays, MIN_SIZE, type WindowState } from "./window-state.ts";
+import { APP_ORIGIN, APP_SCHEME, IPC, MIME, pickMaterial, proxyHeaders, proxyTarget, rendererUrl, staticFile, type WindowAction } from "./shell.ts";
+import { shimCss } from "./shim.ts";
+
+const DEMO = process.argv.includes("--demo") || process.env.KITE_DEMO === "1";
+const HOME = process.env.KITE_HOME ?? path.join(os.homedir(), ".kite");
+const CONFIG = process.env.KITE_CONFIG ?? path.join(os.homedir(), ".kite", "config.json");
+const RENDERER = path.join(__dirname, "renderer");
+const MATERIAL = process.platform === "darwin" ? "none" : pickMaterial(process.platform, os.release(), process.env);
+const SHIM = process.env.KITE_NO_SHIM !== "1";
+const DEVTOOLS = !app.isPackaged || process.env.KITE_DEVTOOLS === "1";
+/** 深色底色（与 apps/desktop 深色主题 bg 接近），毛玻璃不可用时用 */
+const BG = "#0c0c0f";
+
+/** 解析配置用的私有环境变量：含解密出的 key，不写回 process.env，免得漏给 agent 跑的命令 */
+const secretEnv: NodeJS.ProcessEnv = { ...process.env };
+const cipher: Cipher = {
+  available: () => safeStorage.isEncryptionAvailable(),
+  encrypt: (s) => safeStorage.encryptString(s),
+  decrypt: (b) => safeStorage.decryptString(b),
+};
+
+let svc: ServiceHandle | undefined;
+let win: BrowserWindow | undefined;
+let model: { provider: string; model: string } | undefined;
+let restarting: Promise<ServiceHandle> | undefined;
+
+/* ---------- 日志：双击运行看不到控制台，出错写文件 ---------- */
+const LOG = path.join(HOME, "logs", "desktop.log");
+function log(...a: unknown[]): void {
+  const line = `[${new Date().toISOString()}] ${a.map((x) => (x instanceof Error ? x.stack ?? x.message : typeof x === "string" ? x : JSON.stringify(x))).join(" ")}\n`;
+  try { fs.mkdirSync(path.dirname(LOG), { recursive: true }); fs.appendFileSync(LOG, line); } catch { /* 忽略 */ }
+  if (!app.isPackaged) process.stderr.write(line);
+}
+process.on("uncaughtException", (e) => log("未捕获异常", e));
+process.on("unhandledRejection", (e) => log("未处理的 Promise 拒绝", e));
+
+/* ---------- 小偏好：上次的工作目录 ---------- */
+const PREFS = () => path.join(app.getPath("userData"), "prefs.json");
+function readPrefs(): { lastCwd?: string } { try { return JSON.parse(fs.readFileSync(PREFS(), "utf8")); } catch { return {}; } }
+function writePrefs(p: { lastCwd?: string }): void { try { fs.mkdirSync(path.dirname(PREFS()), { recursive: true }); fs.writeFileSync(PREFS(), JSON.stringify(p)); } catch { /* 忽略 */ } }
+function currentCwd(): string { const c = readPrefs().lastCwd; return c && fs.existsSync(c) ? c : os.homedir(); }
+
+/* ---------- 单实例 ---------- */
+if (!app.requestSingleInstanceLock()) { app.quit(); }
+else {
+  app.on("second-instance", () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
+  protocol.registerSchemesAsPrivileged([{ scheme: APP_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true, codeCache: true } }]);
+  if (process.platform === "win32") app.setAppUserModelId("dev.kite.desktop");
+  app.whenReady().then(boot).catch((e) => { log("启动失败", e); dialog.showErrorBox("Kite 启动失败", `${e instanceof Error ? e.message : e}\n\n详细日志：${LOG}`); app.exit(1); });
+}
+
+async function startService(port?: number): Promise<ServiceHandle> {
+  const h = await ensureService({
+    discover: () => discoverIn(HOME),
+    startLocal: () => startLocalService({ home: HOME, configFile: CONFIG, env: secretEnv, ...(port ? { port } : {}) }),
+  });
+  log(h.owned ? `已在桌面端进程内启动共享服务 ${h.baseUrl}` : `已连上现成的共享服务 ${h.baseUrl}（pid ${h.info.pid}）`);
+  if (h.configError) log("配置有误：", h.configError);
+  model = h.model ?? await firstModel(h);
+  return h;
+}
+
+/** 连上别人起的服务时，从它那里要模型清单 */
+async function firstModel(h: ServiceHandle): Promise<{ provider: string; model: string } | undefined> {
+  try {
+    const r = await fetch(`${h.baseUrl}/api/models`, { headers: { authorization: `Bearer ${h.info.token}` }, signal: AbortSignal.timeout(2000) });
+    const j = await r.json() as { models?: { provider: string; model: string }[] };
+    return j.models?.[0];
+  } catch { return undefined; }
+}
+
+async function boot(): Promise<void> {
+  if (process.platform !== "darwin") Menu.setApplicationMenu(null);
+  const r = loadSecretsIntoEnv({ home: HOME, env: secretEnv, cipher });
+  if (r.failed.length) log("这些服务的 key 解不开（换了电脑或 Windows 账户？），需要重新填写：", r.failed.join(", "));
+  registerProtocol();
+  lockDownSession();
+  registerIpc();
+  if (!DEMO) svc = await startService();
+  createWindow();
+  app.on("activate", () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });
+}
+
+/* ---------- app://kite：静态文件 + /api 同源代理 ---------- */
+function registerProtocol(): void {
+  protocol.handle(APP_SCHEME, async (req) => {
+    const u = new URL(req.url);
+    if (u.host !== "kite") return new Response("not found", { status: 404 });
+    if (u.pathname.startsWith("/api/")) {
+      if (!svc) return Response.json({ error: "内核服务未启动" }, { status: 503 });
+      const body = req.method === "GET" || req.method === "HEAD" ? undefined : await req.arrayBuffer();
+      const forward = (s: ServiceHandle) => fetch(proxyTarget(req.url, s.baseUrl)!, { method: req.method, headers: proxyHeaders(req.headers, s.info.token), ...(body ? { body } : {}) });
+      try {
+        let r: Response;
+        try { r = await forward(svc); }
+        catch (e) {
+          // 连的是终端起的服务、它被关掉了：重新找/起一个再试一次
+          if (svc.owned) throw e;
+          log("共享服务断开，重新连接", e);
+          svc = await (restarting ??= startService().finally(() => { restarting = undefined; }));
+          r = await forward(svc);
+        }
+        const h = new Headers();
+        for (const k of ["content-type", "cache-control"]) { const v = r.headers.get(k); if (v) h.set(k, v); }
+        return new Response(r.body, { status: r.status, headers: h });
+      } catch (e) {
+        log("转发到内核失败", u.pathname, e);
+        return Response.json({ error: "连不上内核服务" }, { status: 502 });
+      }
+    }
+    const file = staticFile(RENDERER, req.url);
+    if (!file) return new Response("forbidden", { status: 403 });
+    try {
+      const data = await fs.promises.readFile(file);
+      return new Response(data, { headers: { "content-type": MIME[path.extname(file).toLowerCase()] ?? "application/octet-stream" } });
+    } catch { return new Response("not found", { status: 404 }); }
+  });
+}
+
+/** 界面只许待在 app://kite；外链交给系统浏览器；摄像头/麦克风等权限一律拒绝 */
+function lockDownSession(): void {
+  session.defaultSession.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
+  app.on("web-contents-created", (_e, wc) => {
+    wc.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) void shell.openExternal(url); return { action: "deny" }; });
+    wc.on("will-navigate", (ev, url) => { if (!url.startsWith(APP_ORIGIN + "/")) { ev.preventDefault(); if (/^https?:\/\//.test(url)) void shell.openExternal(url); } });
+    wc.on("will-attach-webview", (ev) => ev.preventDefault());
+  });
+}
+
+/* ---------- 窗口 ---------- */
+function createWindow(): void {
+  const stateFile = path.join(app.getPath("userData"), "window-state.json");
+  const saved = fitToDisplays(loadWindowState(stateFile), screen.getAllDisplays().map((d) => d.workArea));
+  const mac = process.platform === "darwin";
+  const w = new BrowserWindow({
+    ...(saved.x !== undefined && saved.y !== undefined ? { x: saved.x, y: saved.y } : {}),
+    width: saved.width, height: saved.height, minWidth: MIN_SIZE.width, minHeight: MIN_SIZE.height,
+    show: false, title: "Kite",
+    frame: mac, // mac 保留系统框架但隐藏标题栏（红绿灯）；Windows/Linux 无边框
+    ...(mac ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 16, y: 16 }, vibrancy: "under-window" as const, visualEffectState: "active" as const, backgroundColor: "#00000000" } : {}),
+    ...(!mac && MATERIAL !== "none" ? { backgroundMaterial: MATERIAL, backgroundColor: "#00000000" } : {}),
+    ...(!mac && MATERIAL === "none" ? { backgroundColor: BG } : {}),
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true, spellcheck: false,
+      devTools: DEVTOOLS,
+    },
+  });
+  win = w;
+  if (saved.maximized) w.maximize();
+
+  // 记住窗口：拖动/缩放停下 400ms 后存一次，关闭时再存一次
+  let timer: NodeJS.Timeout | undefined;
+  const snapshot = (): WindowState => { const b = w.getNormalBounds(); return { x: b.x, y: b.y, width: b.width, height: b.height, maximized: w.isMaximized() }; };
+  const persist = () => { clearTimeout(timer); timer = setTimeout(() => saveWindowState(stateFile, snapshot()), 400); };
+  w.on("resize", persist); w.on("move", persist);
+  w.on("close", () => { clearTimeout(timer); saveWindowState(stateFile, snapshot()); });
+  const pushState = () => { if (!w.isDestroyed()) w.webContents.send(IPC.windowState, { maximized: w.isMaximized(), focused: w.isFocused() }); };
+  for (const ev of ["maximize", "unmaximize", "focus", "blur", "enter-full-screen", "leave-full-screen"] as const) w.on(ev as "maximize", pushState);
+
+  w.webContents.on("dom-ready", () => { if (SHIM) void w.webContents.insertCSS(shimCss(process.platform)); });
+  w.webContents.on("before-input-event", (ev, input) => {
+    if (DEVTOOLS && input.type === "keyDown" && (input.key === "F12" || (input.control && input.shift && input.key.toLowerCase() === "i"))) { w.webContents.toggleDevTools(); ev.preventDefault(); }
+  });
+  w.webContents.on("render-process-gone", (_e, d) => log("界面进程退出", d));
+  w.once("ready-to-show", () => w.show());
+  w.on("closed", () => { if (win === w) win = undefined; });
+  void w.loadURL(currentUrl());
+}
+
+function currentUrl(): string {
+  const st = DEMO ? undefined : setupStatus({ configFile: CONFIG, home: HOME, env: secretEnv, cipher });
+  return rendererUrl({
+    demo: DEMO, cwd: currentCwd(), ...(model ? { model } : {}), setup: !!st?.needsSetup,
+    material: MATERIAL, platform: process.platform, shim: SHIM,
+  });
+}
+
+/* ---------- IPC（只认 app://kite 来的请求） ---------- */
+function trusted(e: IpcMainInvokeEvent | IpcMainEvent): boolean {
+  return (e.senderFrame?.url ?? "").startsWith(APP_ORIGIN + "/");
+}
+
+function registerIpc(): void {
+  ipcMain.handle(IPC.info, (e) => {
+    if (!trusted(e)) throw new Error("forbidden");
+    return {
+      version: app.getVersion(), platform: process.platform, material: MATERIAL, demo: DEMO, server: APP_ORIGIN,
+      ...(svc ? { direct: { url: svc.baseUrl, token: svc.info.token, owned: svc.owned } } : {}),
+      cwd: currentCwd(), ...(model ? { model } : {}), ...(svc?.configError ? { configError: svc.configError } : {}),
+    };
+  });
+  ipcMain.handle(IPC.setupStatus, (e) => {
+    if (!trusted(e)) throw new Error("forbidden");
+    return setupStatus({ configFile: CONFIG, home: HOME, env: secretEnv, cipher });
+  });
+  ipcMain.handle(IPC.saveApiKey, async (e, input: SaveKeyInput) => {
+    if (!trusted(e)) throw new Error("forbidden");
+    try {
+      const saved = saveApiKey({ configFile: CONFIG, home: HOME, env: secretEnv, cipher }, input);
+      let reloaded = false;
+      if (svc?.owned) { // 自己起的服务：换上新配置重启，端口尽量不变
+        const port = svc.info.port;
+        await svc.stop();
+        svc = await startService(port);
+        reloaded = true;
+        setTimeout(() => win?.loadURL(currentUrl()), 50);
+      }
+      log(`已保存服务 ${saved.provider} 的 key${reloaded ? "，内核已重启" : "（共享服务由终端启动，需重启它才生效）"}`);
+      return { ok: true, ...saved, reloaded };
+    } catch (err) { return { ok: false, error: err instanceof Error ? err.message : String(err) }; }
+  });
+  ipcMain.handle(IPC.removeApiKey, (e, provider: string) => {
+    if (!trusted(e)) throw new Error("forbidden");
+    return removeApiKey({ home: HOME, env: secretEnv }, String(provider));
+  });
+  ipcMain.handle(IPC.pickFolder, async (e) => {
+    if (!trusted(e) || !win) return null;
+    const r = await dialog.showOpenDialog(win, { properties: ["openDirectory"], defaultPath: currentCwd(), title: "选择项目文件夹" });
+    const dir = r.canceled ? undefined : r.filePaths[0];
+    if (!dir) return null;
+    writePrefs({ ...readPrefs(), lastCwd: dir });
+    return dir;
+  });
+  ipcMain.on(IPC.window, (e, a: WindowAction) => {
+    if (!trusted(e)) return;
+    const w = BrowserWindow.fromWebContents(e.sender);
+    if (!w) return;
+    if (a === "minimize") w.minimize();
+    else if (a === "maximize") w.maximize();
+    else if (a === "toggle-maximize") { if (w.isMaximized()) w.unmaximize(); else w.maximize(); }
+    else if (a === "close") w.close();
+  });
+}
+
+/* ---------- 退出：自己起的服务要关掉并清锁文件 ---------- */
+let quitting = false;
+app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
+app.on("will-quit", (ev) => {
+  if (quitting || !svc?.owned) return;
+  ev.preventDefault(); quitting = true;
+  const s = svc;
+  void Promise.race([s.stop(), new Promise((r) => setTimeout(r, 2000))]).finally(() => app.quit());
+});
+

@@ -1,0 +1,53 @@
+/**
+ * 桌宠接线（纯函数，可测）：会话状态 → 宠物跟随的 agent 状态 / 一次性事件计数；设置与小纪念的本地存取。
+ * 世界本身在 @kite/assets（PetWorld），画在 PetStage.tsx。
+ */
+import type { PetAgent, PetMemory, PetSettings, Motion } from "@kite/assets";
+import type { State } from "./store.ts";
+
+/** 会话状态 → 宠物状态：等审批 > 当前步骤类型（思考/读改/跑命令）> 待机 */
+export function petAgentOf(s: State): PetAgent {
+  if (s.approval) return "approval";
+  if (!s.busy) return "idle";
+  const last = s.turns[s.turns.length - 1];
+  const step = last ? [...last.steps].reverse().find((x) => !x.done && !x.plan) : undefined;
+  if (!step) return "thinking";
+  if (step.kind === "run") return "run";
+  if (step.kind === "read" || step.kind === "search" || step.kind === "edit") return "edit";
+  return "thinking";
+}
+
+/** 出错次数（失败的步骤 + 以出错结束的回合；用户自己拒绝审批导致的“失败”不算）、完成次数。数字变了就发一次 pulse */
+export function petPulses(s: State): { errors: number; done: number } {
+  let errors = 0, done = 0;
+  const deny = s.approvalDone && !s.approvalDone.allow ? s.approvalDone.doneAt : undefined;
+  for (const t of s.turns) {
+    for (const x of t.steps) if (x.done && !x.ok && !(deny !== undefined && x.finishedAt !== undefined && Math.abs(x.finishedAt - deny) < 1)) errors++;
+    if (t.finished && t.reason === "error") errors++;
+    if (t.finished && t.reason === "done") done++;
+  }
+  return { errors, done };
+}
+
+/** 设置（存 localStorage kite.pets）：motion = auto 时跟随系统“减少动态效果” */
+export interface PetPrefs extends Omit<PetSettings, "motion"> { motion: Motion | "auto" }
+export const DEFAULT_PREFS: PetPrefs = { pets: true, minis: 3, motion: "auto", weather: true, props: true };
+export const PREFS_KEY = "kite.pets", MEMORY_KEY = "kite.pets.memory";
+
+export function parsePrefs(raw: string | null): PetPrefs {
+  try {
+    const o = JSON.parse(raw ?? "{}") as Partial<PetPrefs>;
+    return {
+      pets: typeof o.pets === "boolean" ? o.pets : true,
+      minis: typeof o.minis === "number" ? Math.max(0, Math.min(3, Math.round(o.minis))) : 3,
+      motion: o.motion === "full" || o.motion === "reduced" || o.motion === "off" ? o.motion : "auto",
+      weather: typeof o.weather === "boolean" ? o.weather : true,
+      props: typeof o.props === "boolean" ? o.props : true,
+    };
+  } catch { return { ...DEFAULT_PREFS }; }
+}
+export const effectiveMotion = (m: PetPrefs["motion"], systemReduced: boolean): Motion => (m === "auto" ? (systemReduced ? "reduced" : "full") : m);
+export function parseMemory(raw: string | null): PetMemory {
+  try { const o = JSON.parse(raw ?? "{}") as Partial<PetMemory>; return { kiteStar: !!o.kiteStar, snowman: typeof o.snowman === "string" ? o.snowman : undefined }; }
+  catch { return { kiteStar: false }; }
+}

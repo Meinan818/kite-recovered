@@ -1,0 +1,143 @@
+/**
+ * 前端状态：把内核事件流“折叠”成界面要画的数据。纯函数，便于测试。
+ * 做法同 Codex / OpenCode 的前端：事件只追加，界面状态由 reducer 推出，重连补发也安全（按 seq 去重）。
+ * 每个动作可带 t（界面时钟，秒）：动画全部“由时间算样子”，所以要记下每件事发生的时刻。
+ */
+import type { KiteEvent, StepKind, Effort, PermissionMode, ModelRef, FileChange, PlanItem } from "@kite/protocol";
+
+/** 带时刻的一段（标题、思考原文、终端输出、回答片段都按段出现） */
+export interface Stamped { text: string; at: number }
+export interface Step {
+  id: string; kind: StepKind; title: string; thought: string; done: boolean; ok: boolean;
+  summary?: string; durationMs?: number; stats?: { added: number; removed: number };
+  startedAt: number; finishedAt?: number;
+  /** 进行中标题的历史：用来做“旧标题虚化离开、新标题浮现”的变形，也用来抽出读过的文件名 */
+  titles: Stamped[];
+  /** 思考原文按句拆开，每句记下第一次出现的时刻 */
+  thoughtLines: Stamped[];
+  /** 思考原文的原始流式片段与到达时刻（逐词由虚到实用） */
+  thoughtParts: Stamped[];
+  /** 这一步自己的终端输出（命令步骤的预览只看最后两行） */
+  term: Stamped[];
+  /** 这一步是 update_plan：不单独画一行，收进计划块 */
+  plan?: boolean;
+}
+/** 计划：since[i] = 第 i 项状态最近一次变化的时刻（打勾动画用） */
+export interface Plan { stepId: string; items: PlanItem[]; at: number; firstAt: number; since: number[] }
+export interface Turn {
+  id: string; user?: string; steps: Step[]; answer: string; finished: boolean;
+  /** 回答的每个流式片段和它到达的时刻：逐字淡入用 */
+  answerParts: Stamped[];
+  plan?: Plan;
+  userAt?: number; answerAt?: number; answerLastAt?: number; finishedAt?: number; reason?: "done" | "interrupted" | "error";
+}
+export interface Approval { id: string; description: string; command?: string; at: number }
+export interface State {
+  lastSeq: number; cwd: string; model?: ModelRef; modelAt: number; effort: Effort; permission: PermissionMode;
+  turns: Turn[]; busy: boolean;
+  /** 等用户拍板的审批 */
+  approval?: Approval;
+  /** 刚处理完的审批（用来做面板收回、螃蟹放下钳子的动画） */
+  approvalDone?: Approval & { allow: boolean; always: boolean; doneAt: number };
+  /** 本会话“总是允许”过的命令 */
+  alwaysAllow: string[];
+  changes: FileChange[]; changesAt: number; terminal: string; termLines: Stamped[];
+  browser?: { url: string; image: string; at: number };
+  notice?: { level: "info" | "error"; text: string; at: number };
+  usage?: { tps: number; cache: number; used: number; limit: number };
+}
+export const initial: State = { lastSeq: 0, cwd: "", modelAt: -9, effort: "medium", permission: "ask", turns: [], busy: false, alwaysAllow: [], changes: [], changesAt: 0, terminal: "", termLines: [] };
+
+export type Action =
+  | { type: "event"; e: KiteEvent; t?: number }
+  | { type: "user"; text: string; t?: number }
+  /** 用户在审批面板上做了选择（乐观更新：先收起面板，指令同时发给内核） */
+  | { type: "approval.reply"; allow: boolean; always?: boolean; t?: number };
+
+const lastTurn = (s: State) => s.turns[s.turns.length - 1];
+function patchTurn(s: State, f: (t: Turn) => Turn): State {
+  const t = lastTurn(s); if (!t) return s;
+  return { ...s, turns: [...s.turns.slice(0, -1), f(t)] };
+}
+const patchStep = (s: State, id: string, f: (x: Step) => Step) =>
+  patchTurn(s, (t) => ({ ...t, steps: t.steps.map((x) => (x.id === id ? f(x) : x)) }));
+
+/** 句末：遇到这些字符，下一段思考另起一行 */
+const SENT_END = /[。！？!?\n]$/;
+/** 把流式文本追加进按行记时的列表：上一行没说完就接着写，说完了就新起一行 */
+export function appendLines(lines: Stamped[], text: string, at: number, split: "sentence" | "newline", max = 60): Stamped[] {
+  const out = lines.slice();
+  for (const ch of text) {
+    const last = out[out.length - 1];
+    const closed = !last || (split === "sentence" ? SENT_END.test(last.text) : last.text.endsWith("\n"));
+    if (closed) { if (ch === "\n" && split === "sentence") continue; out.push({ text: ch, at }); }
+    else out[out.length - 1] = { ...last, text: last.text + ch };
+  }
+  return out.slice(-max);
+}
+
+const newTurn = (id: string, t: number, user?: string): Turn => ({ id, user, steps: [], answer: "", answerParts: [], finished: false, userAt: t });
+
+export function reduce(s: State, a: Action): State {
+  const t = a.t ?? 0;
+  if (a.type === "user") return { ...s, turns: [...s.turns, newTurn("u" + s.turns.length, t, a.text)] };
+  if (a.type === "approval.reply") {
+    if (!s.approval) return s;
+    const ap = s.approval, always = !!a.always && a.allow;
+    return { ...s, approval: undefined, approvalDone: { ...ap, allow: a.allow, always, doneAt: t }, alwaysAllow: always && ap.command ? [...s.alwaysAllow, ap.command] : s.alwaysAllow };
+  }
+  const e = a.e;
+  if (e.seq <= s.lastSeq) return s; // 重连补发的重复事件
+  s = { ...s, lastSeq: e.seq };
+  switch (e.type) {
+    case "session.updated": {
+      const changed = !s.model || s.model.model !== e.model.model || s.model.provider !== e.model.provider;
+      return { ...s, cwd: e.cwd, model: e.model, modelAt: changed && s.model ? t : s.modelAt, effort: e.effort, permission: e.permission };
+    }
+    case "notice": return { ...s, notice: { level: e.level, text: e.text, at: t } };
+    case "turn.started": {
+      const last = lastTurn(s);
+      // 紧跟着用户消息的那个回合沿用同一块；否则（别的前端发起的）新开一块
+      if (last && !last.finished && last.steps.length === 0 && !last.answer) return { ...s, busy: true, turns: [...s.turns.slice(0, -1), { ...last, id: e.turnId }] };
+      return { ...s, busy: true, turns: [...s.turns, newTurn(e.turnId, t)] };
+    }
+    case "step.started": return patchTurn(s, (x) => ({ ...x, steps: [...x.steps, { id: e.stepId, kind: e.kind, title: "", thought: "", done: false, ok: true, startedAt: t, titles: [], thoughtLines: [], thoughtParts: [], term: [] }] }));
+    case "step.title": return patchStep(s, e.stepId, (x) => (x.title === e.title ? x : { ...x, title: e.title, titles: [...x.titles, { text: e.title, at: t }].slice(-12) }));
+    case "step.thought.delta": return patchStep(s, e.stepId, (x) => ({ ...x, thought: (x.thought + e.text).slice(-1200), thoughtLines: appendLines(x.thoughtLines, e.text, t, "sentence"), thoughtParts: [...x.thoughtParts, { text: e.text, at: t }].slice(-400) }));
+    case "step.finished": return patchStep(s, e.stepId, (x) => ({ ...x, done: true, ok: e.ok, summary: e.summary, durationMs: e.durationMs, stats: e.stats, finishedAt: t }));
+    case "answer.delta": return patchTurn(s, (x) => ({ ...x, answer: x.answer + e.text, answerParts: [...x.answerParts, { text: e.text, at: t }], answerAt: x.answerAt ?? t, answerLastAt: t }));
+    case "plan.updated": {
+      // 计划：同一回合只保留最新一版，但记住第一次出现的时刻（计划块的位置和入场动画）
+      const s2 = patchStep(s, e.stepId, (x) => ({ ...x, plan: true }));
+      return patchTurn(s2, (x) => {
+        const old = x.plan;
+        const since = e.items.map((it, i) => (old && old.items[i]?.text === it.text && old.items[i]?.status === it.status ? old.since[i]! : t));
+        return { ...x, plan: { stepId: old?.stepId ?? e.stepId, items: e.items, at: t, firstAt: old?.firstAt ?? t, since } };
+      });
+    }
+    case "approval.request": return { ...s, approval: { id: e.approvalId, description: e.description, command: e.command, at: t } };
+    case "changes.updated": return { ...s, changes: e.files, changesAt: t };
+    case "browser.frame": return { ...s, browser: { url: e.url, image: e.imageBase64, at: s.browser?.at ?? t } };
+    case "terminal.output": {
+      const s2 = { ...s, terminal: (s.terminal + e.chunk).slice(-20000), termLines: appendLines(s.termLines, e.chunk, t, "newline", 400) };
+      return patchStep(s2, e.stepId, (x) => ({ ...x, term: appendLines(x.term, e.chunk, t, "newline", 40) }));
+    }
+    case "usage": return { ...s, usage: { tps: e.tokensPerSecond, cache: e.cacheHitRate, used: e.contextUsed, limit: e.contextLimit } };
+    case "turn.finished": {
+      const ap = s.approval;
+      return { ...patchTurn(s, (x) => ({ ...x, finished: true, finishedAt: t, reason: e.reason })), busy: false, approval: undefined, approvalDone: ap ? { ...ap, allow: false, always: false, doneAt: t } : s.approvalDone };
+    }
+    default: return s;
+  }
+}
+
+/** 从步骤标题里抽出被引用的文件名（`login.tsx` 这种），读文件预览用；保持出现顺序、去重 */
+export function stepFiles(step: Step): (Stamped & { query: boolean })[] {
+  const out: (Stamped & { query: boolean })[] = []; const seen = new Set<string>();
+  for (const x of step.titles) {
+    const m = /`([^`]+)`/.exec(x.text);
+    if (!m || seen.has(m[1]!)) continue;
+    seen.add(m[1]!); out.push({ text: m[1]!, at: x.at, query: /^(搜索|查找|grep|search)/i.test(x.text) });
+  }
+  return out;
+}

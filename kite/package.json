@@ -1,0 +1,19 @@
+{
+  "name": "kite",
+  "private": true,
+  "type": "module",
+  "version": "0.0.1",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "test": "node --test --experimental-strip-types packages/*/test/*.test.ts && node --import tsx --test apps/*/test/*.test.ts*",
+    "typecheck": "tsc -p packages/assets && tsc -p packages/protocol && tsc -p packages/providers && tsc -p packages/tools && tsc -p packages/core && tsc -p packages/server && tsc -p apps/cli && tsc -p apps/desktop && tsc -p apps/electron"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "typescript": "^5.9.3"
+  }
+}

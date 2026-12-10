@@ -1,0 +1,88 @@
+/**
+ * 斜杠命令：输入框里以 / 开头的一行。纯函数，不碰界面，便于测试。
+ * 解析结果是“要做什么”，由 app.tsx 去执行；新增命令 = 在 COMMANDS 里加一行 + 在 parseSlash 里加一个分支。
+ */
+import type { Effort, ModelRef, PermissionMode } from "@kite/protocol";
+import { parseModelRef } from "./config.ts";
+
+export interface SlashInfo { name: string; desc: string }
+
+/** 所有命令（/help 和输入联想用） */
+export const COMMANDS: SlashInfo[] = [
+  { name: "/help", desc: "查看所有命令" },
+  { name: "/model", desc: "切换模型，例如 /model deepseek/deepseek-reasoner；不带参数列出可选" },
+  { name: "/effort", desc: "思考强度：low | medium | high | max" },
+  { name: "/permission", desc: "权限：ask | auto-edit | full-auto" },
+  { name: "/clear", desc: "清空屏幕上的历史（会话不变）" },
+  { name: "/diff", desc: "显示/收起本次改动的 diff" },
+  { name: "/undo", desc: "撤销本次所有改动" },
+  { name: "/commit", desc: "提交本次改动，例如 /commit 修复登录" },
+  { name: "/review", desc: "代码审查：检查当前未提交的改动，找 bug 与风险；可附重点，例如 /review 关注并发" },
+  { name: "/init", desc: "生成 AGENTS.md（项目说明，供之后每次会话读取）" },
+  { name: "/exit", desc: "退出" },
+];
+
+export const REVIEW_PROMPT = [
+  "请对当前工作区未提交的改动做一次代码审查（先运行 git status 和 git diff，必要时读相关文件）。",
+  "只报告真正的问题：bug、边界情况、安全风险、遗漏的测试；按严重程度排序，每条给出文件:行号、原因和建议改法。",
+  "不要改动任何文件；没有问题就直说“没发现问题”。",
+].join("\n");
+
+export const INIT_PROMPT = "请阅读本项目（目录结构、构建/测试命令、代码风格），在根目录生成 AGENTS.md：项目简介、常用命令、目录说明、约定与注意事项，保持简短。若已存在则只补充缺漏。";
+
+export type SlashResult =
+  | { type: "not-slash" }
+  | { type: "help" }
+  | { type: "list-models" }
+  | { type: "set-model"; model: ModelRef }
+  | { type: "set-effort"; effort: Effort }
+  | { type: "set-permission"; mode: PermissionMode }
+  | { type: "clear" }
+  | { type: "toggle-diff" }
+  | { type: "undo" }
+  | { type: "commit"; message?: string }
+  | { type: "exit" }
+  /** 把一段预置提示当作用户消息发出去（/review、/init） */
+  | { type: "prompt"; text: string }
+  /** 命令写错了：给用户看的提示 */
+  | { type: "error"; text: string };
+
+const EFFORTS: Effort[] = ["low", "medium", "high", "max"];
+const PERMS: PermissionMode[] = ["ask", "auto-edit", "full-auto"];
+
+export function parseSlash(line: string, models: ModelRef[]): SlashResult {
+  const text = line.trim();
+  if (!text.startsWith("/")) return { type: "not-slash" };
+  const [name = "", ...rest] = text.split(/\s+/);
+  const arg = rest.join(" ");
+  switch (name) {
+    case "/help": case "/?": return { type: "help" };
+    case "/exit": case "/quit": return { type: "exit" };
+    case "/clear": return { type: "clear" };
+    case "/diff": return { type: "toggle-diff" };
+    case "/undo": return { type: "undo" };
+    case "/review": return { type: "prompt", text: REVIEW_PROMPT + (arg ? `\n\n额外关注：${arg}` : "") };
+    case "/init": return { type: "prompt", text: INIT_PROMPT };
+    case "/commit": return arg ? { type: "commit", message: arg } : { type: "commit" };
+    case "/model": {
+      if (!arg) return { type: "list-models" };
+      const m = parseModelRef(arg, models);
+      return m ? { type: "set-model", model: m } : { type: "error", text: `没有这个模型：${arg}。输入 /model 看可选的` };
+    }
+    case "/effort": {
+      const e = EFFORTS.find((x) => x === arg);
+      return e ? { type: "set-effort", effort: e } : { type: "error", text: `思考强度可选：${EFFORTS.join(" | ")}` };
+    }
+    case "/permission": {
+      const m = PERMS.find((x) => x === arg);
+      return m ? { type: "set-permission", mode: m } : { type: "error", text: `权限可选：${PERMS.join(" | ")}` };
+    }
+    default: return { type: "error", text: `不认识的命令 ${name}，输入 /help 查看` };
+  }
+}
+
+/** 输入框里敲到一半时的联想：只匹配命令名那一段 */
+export function suggest(input: string): SlashInfo[] {
+  if (!input.startsWith("/") || input.includes(" ")) return [];
+  return COMMANDS.filter((c) => c.name.startsWith(input.toLowerCase()));
+}

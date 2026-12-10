@@ -1,0 +1,63 @@
+/**
+ * preload：在 contextIsolation + sandbox 下，只把几个白名单函数挂到 window.kite 上，
+ * 界面拿不到 Node、拿不到 ipcRenderer 本体。令牌默认不给界面（界面走 app://kite/api 同源代理，
+ * 主进程负责带令牌）；直连地址+令牌只在确实需要时通过 info() 取。
+ */
+import { contextBridge, ipcRenderer } from "electron";
+import { IPC, type WindowAction } from "./ipc.ts";
+import type { SaveKeyInput, SetupStatus } from "./settings.ts";
+
+export interface KiteInfo {
+  version: string;
+  platform: string;
+  material: string;
+  demo: boolean;
+  /** 界面应使用的服务地址（同源代理，不需要令牌） */
+  server: string;
+  /** 内核服务真实地址和令牌（给需要直连的功能，比如以后的手机配对） */
+  direct?: { url: string; token: string; owned: boolean };
+  cwd: string;
+  model?: { provider: string; model: string };
+  configError?: string;
+}
+
+const api = {
+  info: (): Promise<KiteInfo> => ipcRenderer.invoke(IPC.info),
+  setup: {
+    /** 有没有配好模型；needsSetup=true 时界面显示“填 API key”引导 */
+    status: (): Promise<SetupStatus> => ipcRenderer.invoke(IPC.setupStatus),
+    /** 加密保存 key 并重启内核服务；成功后界面会自动重新加载 */
+    saveApiKey: (input: SaveKeyInput): Promise<{ ok: true; provider: string; model: string; reloaded: boolean } | { ok: false; error: string }> =>
+      ipcRenderer.invoke(IPC.saveApiKey, input),
+    removeApiKey: (provider: string): Promise<boolean> => ipcRenderer.invoke(IPC.removeApiKey, provider),
+  },
+  /** 选工作目录（系统对话框），取消返回 null */
+  pickFolder: (): Promise<string | null> => ipcRenderer.invoke(IPC.pickFolder),
+  window: {
+    minimize: () => ipcRenderer.send(IPC.window, "minimize" satisfies WindowAction),
+    toggleMaximize: () => ipcRenderer.send(IPC.window, "toggle-maximize" satisfies WindowAction),
+    close: () => ipcRenderer.send(IPC.window, "close" satisfies WindowAction),
+    /** 最大化/聚焦变化时回调，返回取消订阅函数 */
+    onState: (cb: (s: { maximized: boolean; focused: boolean }) => void) => {
+      const h = (_e: unknown, s: { maximized: boolean; focused: boolean }) => cb(s);
+      ipcRenderer.on(IPC.windowState, h);
+      return () => { ipcRenderer.off(IPC.windowState, h); };
+    },
+  },
+};
+
+contextBridge.exposeInMainWorld("kite", api);
+
+/* —— 临时：把桌面端标题栏上三个外观按钮接到真窗口（桌面端改用 window.kite.window 后删掉）—— */
+const q = new URLSearchParams(location.search);
+const mark = () => document.documentElement?.classList.add("kite-electron", `kite-mat-${q.get("material") ?? "none"}`, `kite-os-${q.get("platform") ?? ""}`);
+mark(); document.addEventListener("DOMContentLoaded", mark);
+if (q.get("shim") !== "0") {
+  document.addEventListener("click", (ev) => {
+    const el = (ev.target as Element | null)?.closest?.(".title > span.ib");
+    if (!el || el.closest("[data-kite-window]")) return; // 桌面端自己接了就不管
+    const all = Array.from(document.querySelectorAll(".title > span.ib"));
+    const i = all.indexOf(el) - (all.length - 3);
+    if (i === 0) api.window.minimize(); else if (i === 1) api.window.toggleMaximize(); else if (i === 2) api.window.close();
+  }, true);
+}

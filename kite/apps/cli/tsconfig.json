@@ -1,0 +1,1 @@
+{ "extends": "../../tsconfig.base.json", "compilerOptions": { "noEmit": true, "allowImportingTsExtensions": true, "composite": false, "declaration": false, "types": ["node"], "jsx": "react-jsx", "lib": ["ES2023"] }, "include": ["src", "test"] }

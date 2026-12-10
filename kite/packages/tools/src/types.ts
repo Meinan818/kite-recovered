@@ -1,0 +1,42 @@
+/**
+ * 工具的统一形状。内核只认这里：名字、给模型看的参数说明、风险等级、执行函数。
+ * 新增工具 = 写一个满足 Tool 的对象，再 registry.register(它)，别处都不用改。
+ */
+
+/** 风险等级：内核据此决定要不要弹审批。read 免审；write 在“每次询问”模式下要审；exec 同理且更谨慎。 */
+export type Risk = "read" | "write" | "exec";
+
+/** 工具执行时拿到的环境 */
+export interface ToolContext {
+  /** 工作目录（所有相对路径以它为根，文件工具不允许跳出它） */
+  cwd: string;
+  /** 中止信号：用户按了中断 */
+  signal?: AbortSignal;
+  /** 调用它的会话 id（内核提供；需要知道“是谁在调”的工具用，例如 spawn_agent） */
+  sessionId?: string;
+  /** 流式输出（运行命令时，终端标签实时显示用） */
+  onOutput?: (chunk: string) => void;
+}
+
+/** 工具执行结果：content 回给模型；其余给前端画界面用 */
+export interface ToolResult {
+  content: string;
+  isError?: boolean;
+  /** 一行总结，前端“步骤完成”那行文字，例如“读取了 src/a.ts（120 行）” */
+  summary?: string;
+  /** 文件改动（写/改文件时给出，内核据此更新“改动”标签） */
+  change?: { path: string; added: number; removed: number; diff: string };
+}
+
+export interface Tool<A = any> {
+  name: string;
+  description: string;
+  /** JSON Schema，直接发给模型 */
+  parameters: Record<string, unknown>;
+  risk: Risk;
+  /** 前端“进行中”那行的标题，例如“正在读取 src/a.ts” */
+  title(args: A): string;
+  /** 给审批弹窗看的说明（可选，默认用 title） */
+  describeForApproval?(args: A): string;
+  run(args: A, ctx: ToolContext): Promise<ToolResult>;
+}

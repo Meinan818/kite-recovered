@@ -1,0 +1,638 @@
+/* Kite 桌面端样式（v5）。
+   黑白玻璃 + 唯一点缀橙。表面层级、阴影、圆角、缓动全部来自 src/theme.ts（applyTheme 写入 :root），这里不写死第二份。
+   深度做法（Rauno《Designing Depth》）：越近的面越亮、阴影越大越软，并且上沿有 1px 内高光；
+   玻璃做法（Raycast）：模糊 + 提饱和 + 细亮边 + 极淡颗粒。动效只动 transform / opacity / filter。 */
+@font-face { font-family: "Inter"; src: url("./fonts/inter-latin.woff2") format("woff2"); font-weight: 100 900; font-display: block; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+2074, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "JetBrains Mono"; src: url("./fonts/jetbrains-mono-latin.woff2") format("woff2"); font-weight: 100 800; font-display: block; unicode-range: U+0000-00FF, U+2000-206F, U+2212; }
+
+* { box-sizing: border-box; margin: 0; padding: 0 }
+html, body, #root { width: 100%; height: 100%; overflow: hidden; background: var(--bg); font-family: var(--sans); color: var(--t1); -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; font-feature-settings: "cv11", "ss03"; }
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+input { font: inherit; color: inherit; background: none; border: 0; outline: 0; }
+code, .mono { font-family: var(--mono); }
+::selection { background: rgba(224, 130, 95, .32); }
+.grow { flex: 1 }
+.mute { color: var(--t3) }
+.add { color: var(--add) } .del { color: var(--del) }
+.n { font: 12px var(--mono); font-variant-numeric: tabular-nums; }
+.n.mute { color: var(--t3) }
+.d { color: var(--t4); margin: 0 5px }
+
+/* ---------- 背景：三团极淡光晕缓慢漂移 + 细颗粒，给玻璃一点东西可透 ---------- */
+.aura { position: absolute; border-radius: 50%; filter: blur(130px); opacity: .5; pointer-events: none; will-change: transform }
+#a1 { width: 760px; height: 520px; left: -140px; top: -280px; background: #272237 }
+#a2 { width: 640px; height: 540px; right: -180px; bottom: -300px; background: #43251a }
+#a3 { width: 520px; height: 420px; left: 34%; top: 66%; background: #1a1d26; opacity: .45 }
+.grain { position: absolute; inset: 0; pointer-events: none; opacity: .05; mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>"); }
+
+/* ---------- 窗口：玻璃 + 顶部高光 + 渐变描边 ---------- */
+.win { position: absolute; inset: 22px 28px; border-radius: var(--r-xl); background: var(--glass); border: 1px solid var(--line);
+  backdrop-filter: var(--blur-hi); -webkit-backdrop-filter: var(--blur-hi);
+  box-shadow: 0 50px 140px rgba(0,0,0,.62), 0 16px 40px rgba(0,0,0,.38), var(--hi-1);
+  display: grid; grid-template-rows: 48px 1fr; overflow: hidden; isolation: isolate }
+.win::before { content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1px; pointer-events: none; z-index: 3;
+  background: linear-gradient(165deg, rgba(var(--fg),.16), rgba(var(--fg),.025) 28%, rgba(var(--fg),0) 60%, rgba(var(--fg),.04));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; }
+.win::after { content: ""; position: absolute; left: 12%; right: 12%; top: 0; height: 1px; pointer-events: none; background: linear-gradient(90deg, transparent, rgba(var(--fg),.2), transparent); }
+
+.kbd { display: inline-flex; align-items: center; font: 10.5px var(--mono); color: var(--t3); border: 1px solid var(--line); border-bottom-color: rgba(var(--fg),.03); border-radius: 5px; padding: 1px 5px; background: var(--s1); white-space: nowrap; line-height: 15px }
+
+/* ---------- 标题栏 ---------- */
+.title { position: relative; grid-column: 1/-1; display: flex; align-items: center; gap: 9px; padding: 0 12px; font-size: 13px; color: var(--t2); white-space: nowrap; min-width: 0; z-index: 2 }
+.title::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 1px; background: linear-gradient(90deg, transparent, var(--line) 12%, var(--line) 88%, transparent) }
+.title .brand { display: flex; align-items: center; gap: 8px; color: var(--t1); font-weight: 600; letter-spacing: .2px; margin-left: 2px }
+.title .sep { color: var(--t4) }
+.crumb { display: flex; align-items: center; gap: 6px; color: var(--t3) }
+.crumb.cur { color: var(--t1); font-weight: 500 }
+.crumb.br { font: 11.5px var(--mono); color: var(--t2); padding: 3px 8px; border-radius: 7px; background: var(--s1); box-shadow: var(--hi-1) }
+.crumb .dirty { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 6px rgba(224,130,95,.8) }
+.status { display: flex; align-items: center; gap: 6px; margin-left: 6px; font-size: 11.5px; padding: 3px 10px 3px 9px; border-radius: 999px; color: var(--t2) }
+.status b { font: 500 11px var(--mono); color: var(--t1); font-variant-numeric: tabular-nums }
+.status.run { background: rgba(224,130,95,.08); box-shadow: inset 0 0 0 1px rgba(224,130,95,.2); color: #eaa98d }
+.status.run i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px rgba(224,130,95,.9) }
+.status.ok { background: var(--s1); box-shadow: inset 0 0 0 1px var(--line); color: var(--t2) }
+.search { position: absolute; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; width: 320px; height: 30px; padding: 0 6px 0 11px; border-radius: 10px; background: rgba(0,0,0,.22); color: var(--t3); font-size: 12px;
+  box-shadow: inset 0 1px 2px rgba(0,0,0,.35), inset 0 0 0 1px var(--line), 0 1px 0 rgba(var(--fg),.03); flex: none; transition: box-shadow .2s var(--ease-out), color .2s }
+.search:hover { color: var(--t2); box-shadow: inset 0 1px 2px rgba(0,0,0,.35), inset 0 0 0 1px var(--line-2), 0 1px 0 rgba(var(--fg),.03) }
+.search.on { color: var(--t1); box-shadow: inset 0 0 0 1px rgba(224,130,95,.35), 0 0 0 3px rgba(224,130,95,.08) }
+.search .kbd { margin-left: auto }
+.tbtn { width: 28px; height: 28px; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: #6e6e77; flex: none; transition: background .15s }
+.tbtn:hover { background: var(--s2) }
+.tbtn.on { background: var(--s2); box-shadow: var(--hi-1) }
+.wcs { display: flex; align-items: center; gap: 16px; margin: 0 6px 0 10px; padding-left: 14px; border-left: 1px solid var(--line); height: 18px }
+
+/* ---------- 左栏：退后一层（更暗、更低对比），只有选中项亮 ---------- */
+.side { overflow: hidden; background: rgba(0,0,0,.16); white-space: nowrap; min-width: 0; position: relative }
+.side::after { content: ""; position: absolute; top: 0; bottom: 0; right: 0; width: 1px; background: linear-gradient(transparent, var(--line) 20%, var(--line) 80%, transparent) }
+.sidein { width: 232px; min-width: 212px; height: 100%; padding: 14px 10px 10px; display: flex; flex-direction: column; gap: 1px; font-size: 13px }
+.newbtn { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 8px 0 10px; border-radius: 10px; background: var(--s1); color: var(--t2); margin-bottom: 14px; box-shadow: var(--sh-1); transition: background .15s, color .15s }
+.newbtn:hover { background: var(--s2); color: var(--t1) }
+.newbtn .kbd { margin-left: auto }
+.grp { display: flex; align-items: center; font-size: 11px; color: var(--t4); padding: 12px 10px 6px; letter-spacing: .4px; font-weight: 500 }
+.grp .cnt { margin-left: auto; font: 10.5px var(--mono); color: var(--t4) }
+.item { display: grid; grid-template-columns: 6px 1fr auto; column-gap: 10px; row-gap: 1px; align-items: center; padding: 7px 10px; border-radius: 9px; color: var(--t3); position: relative; cursor: default; transition: background .15s, color .15s }
+.item:hover { background: var(--s1); color: var(--t2) }
+.item.on { background: var(--s2); color: var(--t1); box-shadow: var(--sh-1) }
+.item .nm { overflow: hidden; text-overflow: ellipsis }
+.item .meta { font-size: 11px; color: var(--t4) }
+.item.on .meta { color: var(--t3) }
+.item .sub { grid-column: 2/4; font: 11px var(--mono); color: var(--t3); overflow: hidden; text-overflow: ellipsis }
+.item.proj { grid-template-columns: 13px 1fr auto; height: 32px; padding: 0 10px }
+.dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--t4) }
+.dot.live { background: var(--accent); box-shadow: 0 0 8px rgba(224,130,95,.8) }
+.dot.rev { background: #8a8a93 }
+.sfoot { display: flex; align-items: center; gap: 6px; height: 34px; padding: 0 4px 0 10px; font: 11px var(--mono); color: var(--t3); border-top: 1px solid var(--line); margin: 6px -10px -10px; padding-left: 20px; padding-right: 12px }
+.sfoot b { font-weight: 500; color: var(--t2) }
+.sfoot .mdl { font-family: var(--sans); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis }
+.ib { width: 24px; height: 24px; border-radius: 7px; display: flex; align-items: center; justify-content: center } .ib:hover { background: var(--s2) }
+
+/* ---------- 中间对话 ---------- */
+.chat { position: relative; overflow: hidden; min-width: 0 }
+.welcome { position: absolute; left: 50%; width: var(--cw, 640px); text-align: center; pointer-events: none; will-change: transform, filter }
+.welcome h1 { font-size: 38px; font-weight: 500; letter-spacing: -.6px; background: linear-gradient(180deg, #fafafa 25%, #8d8d96); -webkit-background-clip: text; background-clip: text; color: transparent }
+.welcome p { margin-top: 12px; color: var(--t3); font-size: 12.5px; display: flex; gap: 6px; justify-content: center; align-items: center }
+.welcome p .d { margin: 0 3px }
+.wchips { position: absolute; left: 50%; display: flex; gap: 8px; justify-content: center; white-space: nowrap }
+.wchip { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px; border-radius: 999px; font-size: 12.5px; color: var(--t2); background: var(--s1); box-shadow: inset 0 0 0 1px var(--line), var(--hi-1); transition: background .2s, color .2s, transform .25s var(--ease-spring) }
+.wchip:hover { background: var(--s2); color: var(--t1); transform: translateY(-1px) }
+
+.scroll { position: absolute; inset: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; scrollbar-color: rgba(var(--fg),.08) transparent;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 22px, #000 calc(100% - var(--dockH, 150px) - 70px), transparent calc(100% - var(--dockH, 150px) - 10px)); mask-image: linear-gradient(to bottom, transparent 0, #000 22px, #000 calc(100% - var(--dockH, 150px) - 70px), transparent calc(100% - var(--dockH, 150px) - 10px)) }
+.thread { margin: 0 auto; padding: 28px 0 calc(var(--dockH, 150px) + 110px); display: flex; flex-direction: column; gap: 34px }
+.turn { display: flex; flex-direction: column }
+.umsg { margin-left: auto; width: max-content; max-width: 520px; padding: 11px 15px; border-radius: 16px 16px 5px 16px; background: var(--s3); font-size: 14px; line-height: 1.6; box-shadow: var(--sh-1); transform-origin: 100% 100%; white-space: pre-wrap }
+
+/* 收拢后的一行：“已处理 N 秒 · N 步 ›” */
+.fold { align-self: flex-start; display: flex; align-items: center; gap: 4px; margin-top: 18px; height: 28px; padding: 0 10px 0 6px; border-radius: 8px; font-size: 12.5px; color: var(--t3); transition: background .15s, color .15s }
+.fold:hover { background: var(--s1); color: var(--t2) }
+.fold b { font: 500 12px var(--mono); color: var(--t2); margin: 0 2px }
+.fold .d { margin: 0 4px }
+.fold .fic { display: flex; margin-right: 4px }
+.fold svg:last-child { margin-left: 6px }
+
+/* 思考链时间线：图标一列，轨道串起来，完成一段亮一段 */
+.actsw { margin-top: 10px }
+.acts { position: relative; padding-top: 10px; display: flex; flex-direction: column; gap: 14px }
+.stepw { position: relative; display: flex; flex-direction: column }
+.rail { position: absolute; left: 11px; top: 27px; bottom: -13px; width: 1px; background: rgba(var(--fg),.06); overflow: hidden }
+.rail .lit { position: absolute; inset: 0; transform-origin: top; background: linear-gradient(rgba(255,255,255,.32), rgba(var(--fg),.14)) }
+.rail .drop { position: absolute; left: -1px; width: 3px; height: 14px; margin-top: -7px; border-radius: 2px; background: linear-gradient(transparent, var(--accent), transparent); box-shadow: 0 0 8px rgba(224,130,95,.8) }
+.act { position: relative; display: flex; align-items: center; gap: 12px; font-size: 13.5px; color: var(--t2); height: 22px; white-space: nowrap }
+.act.click { cursor: pointer } .act.click:hover .atx { color: var(--t1) }
+.act .ic { position: relative; width: 22px; height: 22px; flex: none; display: flex; align-items: center; justify-content: center; border-radius: 7px; background: #141417; box-shadow: 0 0 0 3px #111114, inset 0 0 0 1px rgba(var(--fg),.05) }
+.act.live .ic { background: #1c1c21; box-shadow: 0 0 0 3px #111114, inset 0 0 0 1px rgba(var(--fg),.1), 0 0 18px rgba(224,130,95,.25) }
+.act .ic .ring { position: absolute; left: -4px; top: -4px; pointer-events: none }
+.act code { font: 12px var(--mono); color: var(--t2); background: var(--s2); border-radius: 5px; padding: 2px 6px }
+.act.live code { color: inherit; background: var(--s3) }
+.atx.live { position: relative; overflow: visible }
+.atx .ghost { position: absolute; left: 0; top: 0; white-space: nowrap; pointer-events: none }
+.atx { display: inline-block; white-space: pre; will-change: transform, filter; overflow: hidden; text-overflow: ellipsis; min-width: 0; line-height: 22px }
+.atx .chev { display: inline-block !important; vertical-align: -1px; margin-left: 8px; transition: transform .25s var(--ease-spring) }
+.atx.open .chev { transform: rotate(90deg) }
+.act .tm { margin-left: auto; padding-left: 12px; font: 11px var(--mono); color: var(--t4); font-variant-numeric: tabular-nums }
+.act.live .tm { color: var(--t2) }
+.act.bad .atx { color: #c99a9a }
+.pv { margin-left: 34px }
+.pv:empty { display: none }
+.thought { position: relative; overflow: hidden; margin-top: 6px; padding-left: 12px; font-size: 12.5px; line-height: 21px; color: var(--t3); box-shadow: inset 1px 0 0 rgba(var(--fg),.07);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 26%, #000 100%); mask-image: linear-gradient(to bottom, transparent 0, #000 26%, #000 100%) }
+.thought.full { -webkit-mask-image: none; mask-image: none; padding: 2px 0 4px 12px; white-space: normal }
+.thought .thin > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.thought.full > div { margin-bottom: 2px }
+.fch { display: inline-block; white-space: pre; will-change: opacity, filter }
+.shim { background: linear-gradient(90deg, var(--t3) 0%, var(--t1) 50%, var(--t3) 100%); background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; color: transparent }
+.shim code { color: transparent !important; -webkit-background-clip: text; background-clip: text; background-image: inherit; background-size: inherit; background-position: inherit; box-shadow: inset 0 0 0 100px rgba(var(--fg),.05) }
+/* 读文件：文件小标签 */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px }
+.chip { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px 0 6px; border-radius: 6px; font: 11.5px var(--mono); color: var(--t3); background: var(--s1); box-shadow: inset 0 0 0 1px var(--line); transform-origin: 0 50% }
+.chip.on { color: var(--t1); background: var(--s2); box-shadow: inset 0 0 0 1px var(--line-2), 0 0 12px rgba(var(--fg),.05) }
+/* 浏览器：缩略图 */
+.bthumb { display: inline-flex; flex-direction: column; margin-top: 8px; border-radius: 10px; overflow: hidden; background: var(--s1); box-shadow: var(--sh-1), inset 0 0 0 1px var(--line); transform-origin: 0 0 }
+.bimg { position: relative; width: 196px; height: 112px; overflow: hidden; background: #111 }
+.bimg img { width: 100%; height: 100%; object-fit: cover; object-position: center 30%; display: block; opacity: .92 }
+.bimg .scan { position: absolute; left: 0; right: 0; top: -30%; height: 30%; background: linear-gradient(transparent, rgba(224,130,95,.16), transparent) }
+.burl { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; font: 10.5px var(--mono); color: var(--t3) }
+/* 编辑：+N −M */
+.eprev { display: flex; flex-direction: column; gap: 4px; margin-top: 8px }
+.erow { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--t3) }
+.erow .fn { font: 12px var(--mono); color: var(--t2) }
+/* 命令：终端最后两行 */
+.tprev { margin-top: 8px; max-width: 460px; height: 50px; padding: 5px 10px; border-radius: 9px; background: rgba(0,0,0,.28); box-shadow: inset 0 1px 3px rgba(0,0,0,.4), inset 0 0 0 1px var(--line); overflow: hidden; font: 11.5px/20px var(--mono); color: var(--t3) }
+.tprev .tl { white-space: pre; overflow: hidden; text-overflow: ellipsis }
+.tprev .ok { color: #9fd3b2 } .tprev .err { color: var(--del) }
+/* 计划 */
+.plan { margin: 8px 0 0 34px; display: flex; flex-direction: column; gap: 3px; padding: 8px 12px; border-radius: 10px; background: var(--s1); box-shadow: inset 0 0 0 1px var(--line); max-width: 420px }
+.pi { display: flex; align-items: center; gap: 9px; height: 24px; font-size: 12.5px; color: var(--t2) }
+.pi .mk { width: 14px; height: 14px; display: flex; align-items: center; justify-content: center; flex: none }
+.pi .ring { width: 11px; height: 11px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--t4) }
+.pi.done .pt { color: var(--t3); text-decoration: line-through; text-decoration-color: rgba(var(--fg),.18) }
+.pi.in_progress .pt { color: var(--t1) }
+.pi.pending .pt { color: var(--t3) }
+
+.answer { margin-top: 22px; font-size: 14.5px; line-height: 1.85; color: var(--t1); letter-spacing: .1px }
+.answer code { font: 12.5px var(--mono); background: var(--s2); box-shadow: inset 0 0 0 1px var(--line); border-radius: 5px; padding: 1px 6px; color: #f3d9cd }
+.caret { display: inline-block; width: 2px; height: 16px; border-radius: 1px; background: var(--accent); vertical-align: -3px; margin-left: 2px; box-shadow: 0 0 10px rgba(224,130,95,.7) }
+.stopped { margin-top: 14px; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--t3) }
+.stopped.err { color: var(--del) }
+.tmeta { margin-top: 10px; font: 11px var(--mono); color: var(--t4) }
+
+/* 回合结束的改动条：一块玻璃，不堆卡片 */
+.rbar { margin-top: 22px; border-radius: var(--r-md); background: var(--s1); box-shadow: var(--sh-2), inset 0 0 0 1px var(--line); overflow: hidden }
+.rhd { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 8px 0 14px; font-size: 13px }
+.rhd .ttl { color: var(--t1); font-weight: 500; margin-right: 2px }
+.rfiles { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 12px 12px }
+.rf { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px 0 7px; border-radius: 7px; background: var(--s1); box-shadow: inset 0 0 0 1px var(--line); font-size: 12px; cursor: pointer; transition: background .15s }
+.rf:hover { background: var(--s3) }
+.rf .fn { font: 12px var(--mono); color: var(--t1) }
+.rf .fd { font: 11px var(--mono); color: var(--t4) }
+.blocks { display: inline-flex; gap: 2px; margin-left: 4px } .blocks i { width: 7px; height: 7px; border-radius: 2px; background: rgba(var(--fg),.08) }
+.blocks i.a { background: var(--add) } .blocks i.d { background: var(--del) }
+.b { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px; border-radius: 8px; color: var(--t2); font-size: 12.5px; transition: background .15s, color .15s, transform .2s var(--ease-spring) }
+.b:hover { background: var(--s3); color: var(--t1) }
+.b:active { transform: scale(.97) }
+.b .kbd { margin-left: 2px; padding: 0 4px; font-size: 10px }
+.b.pri { background: var(--t1); color: #111; font-weight: 500; box-shadow: inset 0 1px 0 rgba(255,255,255,.5), 0 1px 2px rgba(0,0,0,.4), 0 6px 18px rgba(var(--fg),.14) }
+.b.pri:hover { background: #fff }
+.b.pri .kbd.dk { color: #555; border-color: rgba(0,0,0,.12); background: rgba(0,0,0,.05) }
+.b.sm { height: 24px; padding: 0 8px; font-size: 11.5px }
+
+/* ---------- 输入区 ---------- */
+.dock { position: absolute; left: 50%; width: var(--cw, 640px); bottom: 16px; z-index: 3; will-change: transform }
+.pets { position: absolute; left: 0; top: -62px; pointer-events: none; z-index: 2 }
+.shell { position: relative; border-radius: var(--r-xl) }
+.shell .glowbed { position: absolute; inset: -34px -40px -26px; border-radius: 50px; background: radial-gradient(55% 60% at 50% 55%, rgba(224,130,95,.30), rgba(224,130,95,.10) 55%, transparent 78%); filter: blur(26px); pointer-events: none; z-index: -1 }
+.shell .edge { position: absolute; inset: -1px; border-radius: 21px; padding: 1.5px; pointer-events: none; z-index: 2;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude }
+.shell .edge.soft { inset: -3px; border-radius: 23px; padding: 3px; filter: blur(7px); z-index: 1 }
+.comp { position: relative; border-radius: var(--r-xl); background: rgba(16,16,19,.82); backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur); padding: 14px 12px 10px 14px; overflow: hidden;
+  box-shadow: inset 0 0 0 1px var(--line-2), var(--sh-3); transition: box-shadow .3s var(--ease-out) }
+.comp::before { content: ""; position: absolute; left: 28px; right: 28px; top: 0; height: 1px; background: linear-gradient(90deg, transparent, rgba(255,255,255,.26), transparent); pointer-events: none }
+.shell:not(.busy) .comp:focus-within { box-shadow: inset 0 0 0 1px var(--line-3), 0 0 0 4px rgba(var(--fg),.025), var(--sh-3) }
+.shell.busy .comp { box-shadow: inset 0 0 0 1px rgba(224,130,95,.12), var(--sh-3) }
+textarea.ph { display: block; width: 100%; height: 42px; resize: none; border: 0; outline: 0; background: transparent; font: 14.5px/1.55 var(--sans); color: var(--t1); padding: 1px 2px 0; caret-color: var(--accent) }
+textarea.ph::placeholder { color: var(--t3) }
+.row { display: flex; align-items: center; gap: 4px }
+.pill { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 10px; border-radius: 9px; font-size: 12.5px; color: var(--t2); transition: background .15s, color .15s; white-space: nowrap }
+.pill.sq { width: 30px; padding: 0; justify-content: center }
+button.pill:hover { background: var(--s2); color: var(--t1) }
+.pill.hot { background: var(--s3); color: var(--t1); box-shadow: var(--hi-1) }
+.pill.ctx { font: 11.5px var(--mono); color: var(--t3); background: var(--s1); height: 24px; padding: 0 8px; gap: 5px; margin-left: 4px }
+.send { position: relative; margin-left: auto; width: 32px; height: 32px; border-radius: 10px; background: var(--t1); display: flex; align-items: center; justify-content: center; flex: none; box-shadow: inset 0 1px 0 rgba(255,255,255,.7), 0 1px 2px rgba(0,0,0,.5), 0 4px 14px rgba(0,0,0,.35); transition: transform .2s var(--ease-spring), box-shadow .2s }
+.send:hover { transform: translateY(-1px) }
+.send:active { transform: scale(.92) }
+.send.ready { box-shadow: inset 0 1px 0 rgba(255,255,255,.7), 0 0 0 3px rgba(var(--fg),.08), 0 4px 20px rgba(var(--fg),.2) }
+.send.stop { background: #e9e9ec; box-shadow: inset 0 1px 0 rgba(255,255,255,.7), 0 0 0 3px rgba(224,130,95,.12), 0 4px 18px rgba(224,130,95,.25) }
+.foot { display: flex; align-items: center; gap: 14px; margin-top: 10px; padding: 0 8px; font: 11px var(--mono); color: var(--t4); white-space: nowrap }
+.foot b { color: var(--t3); font-weight: 500; font-variant-numeric: tabular-nums }
+.foot .fx { display: flex; align-items: center; gap: 5px }
+
+/* 审批面板：输入框外壳的上半截，从上沿长出来 */
+.apwrap { overflow: hidden; margin: -14px -12px 12px -14px }
+.ap { padding: 14px 12px 12px 14px; background: linear-gradient(180deg, rgba(224,130,95,.085), rgba(224,130,95,.03)); box-shadow: inset 0 -1px 0 rgba(224,130,95,.16) }
+.aphd { display: flex; align-items: center; gap: 9px; font-size: 13px }
+.apic { width: 24px; height: 24px; border-radius: 7px; display: flex; align-items: center; justify-content: center; background: rgba(224,130,95,.12); box-shadow: inset 0 0 0 1px rgba(224,130,95,.25) }
+.apt { color: var(--t1); font-weight: 500 }
+.aps { color: var(--t3); font-size: 12px; margin-left: 4px }
+.apcmd { display: flex; align-items: center; gap: 6px; margin-top: 10px; height: 30px; padding: 0 10px; border-radius: 8px; background: rgba(0,0,0,.32); box-shadow: inset 0 1px 2px rgba(0,0,0,.4), inset 0 0 0 1px var(--line); font: 12.5px var(--mono); color: var(--t1) }
+.apcwd { font-size: 11px; color: var(--t4) }
+.apbtns { display: flex; align-items: center; gap: 4px; margin-top: 10px }
+
+/* 浮层通用玻璃：思考强度、模型下拉 */
+.pop, .menu { position: absolute; bottom: calc(100% + 68px); background: var(--glass-hi); backdrop-filter: var(--blur-hi); -webkit-backdrop-filter: var(--blur-hi);
+  box-shadow: inset 0 0 0 1px var(--line-2), var(--sh-3); z-index: 5 }
+.pop::before, .menu::before { content: ""; position: absolute; left: 20px; right: 20px; top: 0; height: 1px; background: linear-gradient(90deg, transparent, rgba(255,255,255,.24), transparent) }
+.pop { left: 92px; width: 376px; padding: 18px 18px 14px; border-radius: var(--r-lg); transform-origin: 30% 100% }
+.pop .hd { display: flex; align-items: baseline; justify-content: space-between; font-size: 12px; color: var(--t3) }
+.pop .lv { font-size: 22px; color: var(--t1); font-weight: 500; letter-spacing: 1px }
+.pop .meter { display: block; margin-top: 14px }
+.segs { position: relative; display: grid; grid-template-columns: repeat(4, 1fr); margin-top: 12px; font-size: 12px; text-align: center; height: 30px; align-items: center; border-radius: 9px; background: rgba(0,0,0,.25); box-shadow: inset 0 1px 2px rgba(0,0,0,.35) }
+.segs .pill2 { position: absolute; top: 3px; bottom: 3px; width: calc(25% - 4px); border-radius: 7px; background: var(--s4); box-shadow: var(--sh-1) }
+.segs button { position: relative; height: 100% }
+.pop .ds { margin-top: 12px; font-size: 12px; color: var(--t2) }
+.pft { display: flex; align-items: center; gap: 6px; margin-top: 12px; padding-top: 11px; border-top: 1px solid var(--line); font-size: 11px; color: var(--t3) }
+.pft .kbd { margin-left: 6px } .pft .kbd:first-child { margin-left: 0 }
+.menu { left: 30px; width: 320px; padding: 6px; border-radius: var(--r-lg); transform-origin: 20% 100% }
+.mhd { display: flex; align-items: center; gap: 4px; height: 30px; padding: 0 8px; font-size: 11.5px; color: var(--t3) }
+.mlist { position: relative }
+.msel { position: absolute; left: 0; right: 0; top: 0; height: 44px; border-radius: 10px; background: var(--s3); box-shadow: var(--hi-1), inset 0 0 0 1px var(--line) }
+.mi { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; height: 44px; padding: 0 12px; border-radius: 10px; text-align: left; font-size: 13px; color: var(--t2) }
+.mi.on { color: var(--t1) }
+.mi .mn { font-weight: 500 }
+.mi .mnote { font-size: 11.5px; color: var(--t3) }
+
+/* ---------- Ctrl+K 命令面板 ---------- */
+.palwrap { position: fixed; inset: 0; z-index: 30 }
+.palbg { position: absolute; inset: 0; background: rgba(0,0,0,.42) }
+.pal { position: absolute; left: 50%; top: 13%; width: 620px; border-radius: var(--r-xl); background: var(--glass-hi); backdrop-filter: var(--blur-hi); -webkit-backdrop-filter: var(--blur-hi); overflow: hidden;
+  box-shadow: inset 0 0 0 1px var(--line-2), 0 2px 6px rgba(0,0,0,.4), 0 30px 80px rgba(0,0,0,.6), 0 80px 160px rgba(0,0,0,.4); transform-origin: 50% 0 }
+.pal::before { content: ""; position: absolute; left: 30px; right: 30px; top: 0; height: 1px; background: linear-gradient(90deg, transparent, rgba(255,255,255,.3), transparent) }
+.palin { display: flex; align-items: center; gap: 12px; height: 56px; padding: 0 16px 0 18px; border-bottom: 1px solid var(--line) }
+.palin input { flex: 1; font-size: 15.5px; color: var(--t1); caret-color: var(--accent) }
+.palin input::placeholder { color: var(--t3) }
+.pallist { position: relative; padding: 0 8px; transition: height .22s var(--ease-out) }
+.palsel { position: absolute; left: 8px; right: 8px; top: 0; height: 38px; border-radius: 10px; background: var(--s3); box-shadow: var(--hi-1), inset 0 0 0 1px var(--line) }
+.palg { position: absolute; left: 18px; font-size: 11px; color: var(--t4); letter-spacing: .4px; font-weight: 500 }
+.palrow { position: absolute; left: 8px; right: 8px; height: 38px; display: flex; align-items: center; gap: 11px; padding: 0 10px 0 12px; border-radius: 10px; font-size: 13.5px; color: var(--t2); cursor: default; white-space: nowrap }
+.palrow.on { color: var(--t1) }
+.palrow .pic { width: 24px; height: 24px; border-radius: 7px; display: flex; align-items: center; justify-content: center; background: var(--s1); box-shadow: inset 0 0 0 1px var(--line) }
+.palrow.on .pic { background: var(--s3) }
+.palrow .ptitle b { color: var(--t1); font-weight: 600; text-decoration: underline; text-decoration-color: rgba(224,130,95,.75); text-underline-offset: 3px; text-decoration-thickness: 1.5px }
+.palrow .psub { font-size: 12px; color: var(--t3); overflow: hidden; text-overflow: ellipsis }
+.palrow .pk { display: flex; gap: 4px }
+.palnone { padding: 40px 0; text-align: center; color: var(--t3); font-size: 13px }
+.palft { display: flex; align-items: center; gap: 5px; height: 38px; padding: 0 16px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--t3); background: rgba(0,0,0,.12) }
+.palft .kbd + .kbd { margin-left: -1px } .palft > span:nth-child(3), .palft > span:nth-child(5) { margin-right: 10px }
+
+/* ---------- 右栏 ---------- */
+.panelwrap { overflow: hidden; min-width: 0; padding: 0 10px 10px 0 }
+/* 右栏是一块悬浮在窗口里的内嵌玻璃：比窗口亮一层，四周留缝，多层阴影 */
+.panel { position: relative; display: flex; flex-direction: column; height: 100%; overflow: hidden; border-radius: var(--r-lg); background: rgba(var(--fg),.03); backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur);
+  box-shadow: inset 0 0 0 1px var(--line), var(--sh-2) }
+.panel::before { content: ""; position: absolute; left: 24px; right: 24px; top: 0; height: 1px; background: linear-gradient(90deg, transparent, rgba(var(--fg),.18), transparent); pointer-events: none }
+.tabs { position: relative; display: flex; gap: 2px; padding: 8px; margin: 8px 8px 0; border-radius: 12px; background: rgba(0,0,0,.22); box-shadow: inset 0 1px 2px rgba(0,0,0,.35) }
+.tab { position: relative; z-index: 1; display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px; font-size: 12.5px; color: var(--t3); border-radius: 8px; transition: color .15s }
+.tab:hover { color: var(--t2) }
+.tab.on { color: var(--t1) }
+.tab .cnt { min-width: 16px; height: 16px; padding: 0 4px; border-radius: 5px; background: var(--s3); font: 500 10px/16px var(--mono); color: var(--t2); text-align: center }
+.tab .live { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px rgba(224,130,95,.8) }
+#tpill { position: absolute; top: 8px; height: 30px; border-radius: 8px; background: var(--s4); box-shadow: var(--sh-1) }
+.views { position: relative; flex: 1; min-height: 0 }
+.view { position: absolute; inset: 0; padding: 14px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(var(--fg),.08) transparent }
+.vhd { display: flex; align-items: center; gap: 8px; height: 26px; margin-bottom: 8px; padding: 0 4px; font-size: 12px; color: var(--t3); white-space: nowrap }
+.vhd .t1 { color: var(--t1); font-weight: 500 }
+.vhd .br { display: flex; align-items: center; gap: 4px; font: 11px var(--mono); color: var(--t3); padding: 1px 6px; border-radius: 5px; background: rgba(var(--fg),.04) }
+.empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center; padding: 40px; color: var(--t3); font-size: 12px; line-height: 1.6 }
+.empty b { color: var(--t2); font-weight: 500; font-size: 13px }
+.empty .eic { width: 44px; height: 44px; border-radius: 12px; display: flex; align-items: center; justify-content: center; border: 1px solid var(--line); background: rgba(var(--fg),.025); margin-bottom: 6px; box-shadow: inset 0 1px 0 rgba(var(--fg),.04) }
+.tree { font-size: 13px; color: var(--t2) }
+.tr { position: relative; display: flex; align-items: center; gap: 7px; height: 28px; padding: 0 8px; border-radius: 7px; white-space: nowrap; transition: background .12s }
+.tr:hover { background: rgba(var(--fg),.03) }
+.tr.on { background: rgba(var(--fg),.055); color: var(--t1); box-shadow: inset 0 0 0 1px rgba(var(--fg),.03) }
+.tr .guide { position: absolute; top: 0; bottom: 0; width: 1px; background: rgba(var(--fg),.05) }
+.tr .chg { color: #e9b39d }
+.tr .m { margin-left: auto; font: 600 10.5px var(--mono); color: var(--accent); width: 16px; text-align: center }
+.tr .m.a { color: var(--add) }
+.tr .pip { margin-left: auto; width: 5px; height: 5px; border-radius: 50%; background: rgba(224,130,95,.7) }
+.url { display: flex; align-items: center; gap: 9px; height: 32px; padding: 0 10px; border-radius: 9px; background: rgba(var(--fg),.04); border: 1px solid rgba(var(--fg),.04); font: 12px var(--mono); color: var(--t2) }
+.url .nav { display: flex; gap: 4px; padding-right: 8px; border-right: 1px solid var(--line) }
+.url .u { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.url .ld { display: flex }
+.page { position: relative; margin-top: 12px; height: min(620px, calc(100% - 44px)); border-radius: 12px; background: #111114; border: 1px solid var(--line); overflow: hidden; box-shadow: 0 10px 30px rgba(0,0,0,.25) }
+.page img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top center }
+.agentTag { position: absolute; right: 12px; top: 12px; font-size: 11px; color: var(--t2); display: flex; gap: 6px; align-items: center; padding: 4px 8px; border-radius: 6px; background: rgba(20,20,24,.8); border: 1px solid var(--line); backdrop-filter: blur(10px) }
+.dfile { margin-bottom: 12px }
+.dhead { display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 12px; font: 12px var(--mono); color: var(--t2); border: 1px solid var(--line); border-radius: 10px 10px 0 0; background: var(--s1); box-shadow: var(--hi-1); cursor: pointer; white-space: nowrap }
+.dhead .p { overflow: hidden; text-overflow: ellipsis }
+.dhead .s { margin-left: auto; display: flex; align-items: center; gap: 4px }
+.code { border: 1px solid var(--line); border-top: 0; border-radius: 0 0 10px 10px; font: 12px/24px var(--mono); overflow-x: auto; overflow-y: hidden; background: rgba(0,0,0,.2); scrollbar-width: thin; scrollbar-color: rgba(var(--fg),.08) transparent }
+.code .ln { min-width: max-content; padding-right: 12px }
+.ln { display: flex; white-space: pre; color: var(--t2) }
+.ln i { font-style: normal; width: 40px; flex: none; text-align: right; padding-right: 10px; color: var(--t3); font-variant-numeric: tabular-nums }
+.ln b { width: 14px; flex: none; font-weight: 400; color: var(--t3) }
+.ln.d { background: rgba(224,122,122,.07); color: #c98d8d } .ln.d b { color: var(--del) }
+.ln.a { background: rgba(124,199,154,.07); color: #a9d9bb } .ln.a b { color: var(--add) }
+.ln.d i, .ln.a i { box-shadow: inset 2px 0 0 currentColor }
+.ln.d i { color: rgba(224,122,122,.6) } .ln.a i { color: rgba(124,199,154,.6) }
+.ln.h { color: var(--t3); background: rgba(var(--fg),.025); font-size: 11.5px }
+.termwrap { display: flex; flex-direction: column; height: 100% }
+.term { flex: 1; font: 12px/22px var(--mono); color: var(--t2); padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: rgba(0,0,0,.22); overflow-y: auto; box-shadow: inset 0 1px 3px rgba(0,0,0,.3) }
+.term .ok { color: var(--add) } .term .err { color: var(--del) } .term .t1 { color: var(--t1) }
+.tcur { display: inline-block; width: 7px; height: 14px; background: var(--t2); vertical-align: -2px }
+.st { display: flex; align-items: center; gap: 6px; font-size: 11.5px; padding: 2px 8px; border-radius: 999px }
+.st.run { color: #e9a589; background: rgba(224,130,95,.08) } .st.run i { width: 6px; height: 6px; background: var(--accent) }
+.st.ok { color: #9fd3b2; background: rgba(124,199,154,.07) } .st.bad { color: #e7a0a0; background: rgba(224,122,122,.08) }
+
+/* 词级 diff：变了的词底色更深 */
+.ln em { font-style: normal; border-radius: 3px; padding: 1px 0 }
+.ln.d em { background: rgba(224,122,122,.28); color: #f1b5b5 }
+.ln.a em { background: rgba(124,199,154,.26); color: #c8f0d6 }
+.ln > span { white-space: pre }
+.url { background: rgba(0,0,0,.22); border-color: transparent; box-shadow: inset 0 1px 2px rgba(0,0,0,.3), inset 0 0 0 1px var(--line) }
+.tr.on { background: var(--s2); box-shadow: var(--hi-1) }
+.term { background: rgba(0,0,0,.3) }
+/* ---------- 栏收起 / 拖宽 ---------- */
+.grip { position: absolute; top: 48px; bottom: 0; width: 8px; cursor: col-resize; z-index: 5 }
+#splitR { position: absolute; top: 48px; bottom: 0; width: 2px; margin-left: -1px; border-radius: 2px; background: var(--accent); pointer-events: none; box-shadow: 0 0 18px rgba(224,130,95,.6); z-index: 4 }
+#wtag { position: absolute; left: 0; top: 0; padding: 3px 8px; border-radius: 6px; background: rgba(22,22,27,.92); border: 1px solid var(--line-2); font: 11px var(--mono); color: var(--t1); white-space: nowrap; pointer-events: none; z-index: 8; box-shadow: 0 8px 24px rgba(0,0,0,.4) }
+#keys { position: absolute; left: 50%; bottom: 236px; display: flex; align-items: center; gap: 6px; padding: 5px 12px 5px 6px; border-radius: 14px; background: rgba(22,22,27,.82); border: 1px solid var(--line-2); backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px); box-shadow: 0 20px 60px rgba(0,0,0,.5); font-size: 12.5px; color: var(--t2); z-index: 9; white-space: nowrap; pointer-events: none }
+.cap { min-width: 26px; height: 24px; padding: 0 7px; border-radius: 7px; background: linear-gradient(#2a2a30, #1e1e23); border: 1px solid rgba(var(--fg),.14); box-shadow: 0 2px 0 rgba(0,0,0,.6), inset 0 1px 0 rgba(var(--fg),.08); display: flex; align-items: center; justify-content: center; font: 12px var(--mono); color: var(--t1) }
+.cap.dn { transform: translateY(2px); box-shadow: 0 0 0 rgba(0,0,0,.6), inset 0 1px 0 rgba(var(--fg),.08); border-color: rgba(224,130,95,.6) }
+.toast { position: absolute; left: 50%; top: 80px; box-shadow: var(--sh-3) !important; display: flex; align-items: center; gap: 8px; padding: 8px 14px 8px 11px; border-radius: 11px; background: rgba(22,22,27,.9); border: 1px solid var(--line-2); backdrop-filter: blur(24px); box-shadow: 0 20px 60px rgba(0,0,0,.5); font-size: 12.5px; color: var(--t1); z-index: 9; white-space: nowrap }
+.toast.err { border-color: rgba(224,122,122,.3) }
+.toast code { font: 11.5px var(--mono); background: rgba(var(--fg),.06); padding: 1px 5px; border-radius: 4px }
+.gcur { position: absolute; left: 0; top: 0; z-index: 20; pointer-events: none }
+#ripple { position: absolute; left: 0; top: 0; width: 36px; height: 36px; margin: -18px 0 0 -18px; border-radius: 50%; border: 2px solid rgba(255,255,255,.5); z-index: 19; pointer-events: none }
+/* 焦点：不要浏览器默认白框；键盘聚焦时给一圈很淡的光 */
+button:focus { outline: none }
+button:focus-visible { outline: none; box-shadow: 0 0 0 2px rgba(224,130,95,.35) }
+/* 欢迎页：输入框身后一束很淡的顶光，让中间“有东西” */
+.spot { position: absolute; left: 50%; width: 900px; height: 520px; margin-left: -450px; pointer-events: none;
+  background: radial-gradient(50% 46% at 50% 62%, rgba(var(--fg),.055), rgba(var(--fg),.018) 45%, transparent 72%) }
+
+/* =====================================================================
+   融合版（design/fusion-spec.md · 深空黑曜）第 1 步：去线靠光。
+   规则：面与面之间不画边框和分隔线，靠明暗层级 + 折射高光边 .rim 区分；数值原样取自 design/fusion.html。
+   放在文件末尾统一覆盖 v5 的同名规则，便于对照和回退。
+   ===================================================================== */
+/* 光学小件 */
+.rim { position: absolute; inset: 0; border-radius: inherit; padding: 1px; pointer-events: none; z-index: 4;
+  background: conic-gradient(from var(--ang, 200deg), var(--rim-lo) 0deg, var(--rim-lo) 30deg, var(--disp-a) 44deg, var(--rim) 54deg, var(--disp-b) 64deg, var(--rim-lo) 80deg, var(--rim-lo) 200deg, var(--rim-lo) 220deg, rgba(255,255,255,.22) 236deg, var(--rim-lo) 252deg, var(--rim-lo) 360deg);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0) }
+.sheen { position: absolute; inset: 0; border-radius: inherit; pointer-events: none; background: linear-gradient(180deg, var(--sheen), transparent 38%) }
+
+/* 壁纸：冷靛 / 暖炭 / 青墨三团光 */
+.aura { filter: blur(110px); opacity: 1 }
+#a1 { width: 900px; height: 620px; left: -200px; top: -280px; background: var(--wall-a); opacity: 1 }
+#a2 { width: 760px; height: 600px; right: -160px; bottom: -300px; background: var(--wall-b); opacity: .95 }
+#a3 { width: 620px; height: 460px; left: 520px; top: -220px; background: var(--wall-c); opacity: .8 }
+
+/* 窗口：玻璃 + 折射高光边（.rim 由 App 挂上），不再画渐变描边 */
+.win { background: var(--win); border: 0; backdrop-filter: var(--blur-win); -webkit-backdrop-filter: var(--blur-win); box-shadow: var(--sh-win) }
+.win::before, .win::after { display: none }
+
+/* 标题栏：底线、窗口按钮左侧竖线都去掉；搜索框只留淡底，快捷键悬停才显 */
+.title { color: var(--t3) }
+.title::after { display: none }
+.wcs { border-left: 0 }
+.search { background: transparent; box-shadow: none; color: var(--t4) }
+.search:hover { background: var(--s1); box-shadow: none; color: var(--t2) }
+.search.on { background: var(--s2); box-shadow: none; color: var(--t1) }
+.search .kbd { opacity: 0; transition: opacity .2s var(--ease-out) }
+.search:hover .kbd, .search.on .kbd { opacity: 1 }
+.kbd { border: 0; background: var(--s2) }
+.tbtn.on { box-shadow: none }
+.crumb.br { box-shadow: none }
+.status.run { box-shadow: none } .status.ok { box-shadow: none }
+
+/* 左栏：没有分隔线，只是一块稍暗的面；新对话只剩文字，快捷键悬停才显；底部只留“设置” */
+.side { background: var(--side) }
+.side::after { display: none }
+.newbtn { background: transparent; box-shadow: none; color: var(--t1); height: 32px; border-radius: var(--r-sm) }
+.newbtn:hover { background: var(--s1) }
+.newbtn .kbd { opacity: 0; transition: opacity .2s var(--ease-out) }
+.newbtn:hover .kbd { opacity: 1 }
+.item.on { background: var(--s2); box-shadow: none }
+.dot { border-radius: 1px }
+.sfoot { border-top: 0; margin: 0; padding: 0 10px; height: 32px; gap: 8px; font: 12px var(--sans); color: var(--t4); border-radius: var(--r-sm); transition: color .15s, background .15s }
+.sfoot:hover { color: var(--t2); background: var(--s1) }
+
+/* 对话 */
+.umsg { background: var(--s2); box-shadow: none }
+.welcome h1 { font-size: 32px; letter-spacing: .6px; background: linear-gradient(100deg, var(--t2) 0%, var(--t1) 40%, var(--t1) 60%, var(--t2) 100%); -webkit-background-clip: text; background-clip: text }
+.welcome p { color: var(--t4); letter-spacing: .3px }
+.wchip { color: var(--t3); background: var(--s1); box-shadow: none }
+.wchip:hover { background: var(--s2) }
+.rail { background: var(--hair) }
+.act .ic { background: transparent; box-shadow: none; border-radius: 50% }
+.act.live .ic { background: transparent; box-shadow: 0 0 18px rgba(224,130,95,.25) }
+.chip { box-shadow: none }
+.chip.on { box-shadow: 0 0 12px rgba(var(--fg),.05) }
+.bthumb { box-shadow: var(--sh-1) }
+.tprev { box-shadow: none; background: var(--s1) }
+.plan { box-shadow: none }
+.answer code { box-shadow: none }
+.rbar { box-shadow: none; background: var(--s1) }
+.rf { box-shadow: none; background: var(--s2) }
+.b.pri { background: var(--solid); color: var(--ink); box-shadow: none }
+.b.pri .kbd.dk { background: rgba(0,0,0,.06) }
+
+/* 地平线光画布：对话区最底层 */
+.hz { position: absolute; left: 0; top: 0; pointer-events: none }
+
+/* 输入框：全界面唯一“浮得最高”的东西；没有描边，靠 rim + sheen */
+.shell .glowbed, .shell .edge { display: none }
+.comp { background: var(--float); backdrop-filter: var(--blur-float); -webkit-backdrop-filter: var(--blur-float); box-shadow: var(--sh-float); border-radius: var(--r-float); padding: 15px 14px 10px 32px }
+.comp::before { display: none }
+.shell:not(.busy) .comp:focus-within, .shell.busy .comp { box-shadow: var(--sh-float) }
+.shell { border-radius: var(--r-float) }
+.vial { position: absolute; left: 9px; top: 10px; width: 14px; bottom: 10px; z-index: 1 }
+.vial canvas { display: block }
+.pill { color: var(--t3) }
+.pill.hot { background: var(--s2); box-shadow: none }
+.pill.ctx { background: var(--s1) }
+.send { border-radius: 50%; background: var(--solid); box-shadow: 0 1px 2px rgba(0,0,0,.4) }
+.send.ready { box-shadow: 0 0 0 3px rgba(var(--fg),.08), 0 4px 20px rgba(var(--fg),.18) }
+.send.stop { background: var(--solid); box-shadow: 0 0 0 3px rgba(224,130,95,.12), 0 4px 18px rgba(224,130,95,.22) }
+.foot { margin-top: 9px; padding: 0 10px; font-size: 11.5px; color: var(--t4) }
+/* 审批：去掉面板底线，靠暖底色 + 橙色 rim */
+.apwrap { margin: -15px -14px 12px -32px }
+.ap { padding: 15px 14px 12px 32px; box-shadow: none }
+.apic { box-shadow: none }
+.apcmd { box-shadow: none; background: var(--s2) }
+
+/* 浮层：思考强度 / 模型 */
+.pop, .menu { background: var(--float-hi); backdrop-filter: var(--blur-pop); -webkit-backdrop-filter: var(--blur-pop); box-shadow: var(--sh-pop); border-radius: var(--r-float) }
+.pop::before, .menu::before { display: none }
+.pop > *:not(.rim):not(.sheen), .menu > *:not(.rim):not(.sheen) { position: relative }
+.segs { background: var(--s1); box-shadow: none }
+.segs .pill2 { background: var(--s3); box-shadow: none }
+.pft { border-top: 0; padding-top: 0 }
+.msel { box-shadow: none }
+
+/* Ctrl+K 面板：去掉输入行底线、底栏顶线 */
+.pal { background: var(--float-hi); backdrop-filter: var(--blur-pop); -webkit-backdrop-filter: var(--blur-pop); box-shadow: var(--sh-pop), 0 80px 160px rgba(0,0,0,.35); border-radius: var(--r-win) }
+.pal::before { display: none }
+.palin { border-bottom: 0 }
+.palft { border-top: 0; background: transparent }
+.palsel { box-shadow: none }
+.palrow .pic { box-shadow: none }
+
+/* 右侧 Dock：浮在窗口里的一块圆角面，没有边框；标签只显示当前文字 */
+.panelwrap { padding: 10px 10px 10px 0 }
+.panel { background: var(--s1); box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; border-radius: var(--r-lg) }
+.panel::before { display: none }
+.panel .rim { opacity: .55 }
+.tabs { background: transparent; box-shadow: none; margin: 0; padding: 10px 10px 6px; gap: 2px }
+.tab { height: 32px; padding: 0 11px; color: var(--t3); white-space: nowrap; overflow: hidden }
+.tab .lb { display: inline-block; overflow: hidden; white-space: nowrap }
+.tab .cnt { background: transparent; color: var(--t4); font-size: 10.5px; padding: 0; min-width: 0 }
+#tpill { top: 10px; height: 32px; border-radius: 10px; background: var(--s3); box-shadow: none }
+.view { padding: 8px 14px }
+.tr { height: 30px; border-radius: 8px }
+.tr.on { background: var(--s2); box-shadow: none }
+.tr .guide { background: var(--hair) }
+.url { border: 0; box-shadow: none; background: var(--s2); color: var(--t3) }
+.url .nav { border-right: 0 }
+.page { border: 0 }
+.agentTag { border: 0 }
+.empty .eic { border: 0; background: var(--s1); box-shadow: none }
+.dhead { border: 0; background: var(--s2); box-shadow: none }
+.code { border: 0; background: var(--s1) }
+.term { border: 0; box-shadow: none; background: rgba(0,0,0,.22) }
+.toast { border: 0 } #keys { border: 0 } #wtag { border: 0 }
+.spot { display: none }
+/* diff：不画行号槽左侧竖线，只靠行底色区分 */
+.ln.d i, .ln.a i { box-shadow: none }
+
+/* =====================================================================
+   融合版第 2 步：标题栏重排 / 欢迎胶囊 / 审批原地变形 / 周期表选模型 / 浅色主题 + 光带切换。
+   数值原样取自 design/fusion.html；浅色只换 theme.ts 里的变量值，这里只补少数写死的颜色。
+   ===================================================================== */
+/* 布局：左栏和右 Dock 通高，标题栏只在对话列上方（Logo 进左栏顶部，中间没有搜索框） */
+.win { grid-template-rows: 46px 1fr }
+.side { grid-column: 1; grid-row: 1 / -1 }
+.title { grid-column: 2; grid-row: 1; height: 46px; gap: 8px; padding: 0 14px 0 20px; font-size: 12.5px; color: var(--t3); min-width: 0 }
+.title .crumb { color: var(--t3) }
+.title .crumb.cur { color: var(--t2); font-weight: 500 }
+.title .sep { color: var(--t4) }
+.title .status { margin-left: 4px; background: transparent; padding: 0 4px; font-size: 11.5px }
+.title .status.run { color: var(--accent); background: transparent }
+.title .status.run b { color: var(--accent) }
+.title .status.ok { color: var(--t3) } .title .status.ok b { color: var(--t3) }
+.chat { grid-column: 2; grid-row: 2 }
+.panelwrap { grid-column: 3; grid-row: 1 / -1 }
+.grip, #splitR { top: 0 }
+.ib { width: 26px; height: 26px; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: var(--t3); flex: none; transition: background .15s, color .15s }
+button.ib:hover { background: var(--s1); color: var(--t2) }
+.ib.on { color: var(--t2) }
+.ib.hot { color: var(--t1) }
+/* 左栏顶部：像素 Logo + Kite + 收起按钮；下面“新对话 / 搜索”两行（搜索 = Ctrl+K 面板，快捷键悬停才显） */
+.sidein { padding: 14px 10px 10px }
+.side .brand { display: flex; align-items: center; gap: 9px; height: 32px; padding: 0 0 0 8px; margin-bottom: 10px; color: var(--t1); font-weight: 600; letter-spacing: .2px; font-size: 13.5px; flex: none }
+.side .brand canvas { flex: none }
+.newbtn { margin-bottom: 0; height: 32px; padding: 0 8px 0 10px; gap: 9px; color: var(--t1); flex: none }
+.newbtn .kbd { margin-left: auto }
+.newbtn.srch { color: var(--t2) }
+.newbtn.on { background: var(--s2) }
+.grp { padding: 14px 10px 6px }
+.item { color: var(--t2) }
+.item.proj { gap: 9px; color: var(--t2) }
+.sfoot { color: var(--t4) }
+/* 欢迎页建议：无边框、无图标的淡底胶囊；选模型/调强度时让位 */
+.wchip { height: auto; padding: 7px 14px; gap: 0; font-size: 12.5px; color: var(--t3); background: var(--s1); border-radius: 999px; box-shadow: none }
+.wchip:hover { background: var(--s2); color: var(--t2) }
+/* 小家伙画布：整条宽，站位偏右（位置在 pixels.ts drawPets 里） */
+/* 浮层：在输入框上方 14px（底部时）或下方 14px（欢迎页居中时）；思考强度浮层本身不动 */
+.pop { left: 120px; z-index: 5 }
+.mpop { position: absolute; left: 70px; width: 404px; padding: 14px 14px 12px; z-index: 5; border-radius: var(--r-float); background: var(--float-hi);
+  backdrop-filter: var(--blur-pop); -webkit-backdrop-filter: var(--blur-pop); box-shadow: var(--sh-pop) }
+.mpop > *:not(.rim):not(.sheen) { position: relative }
+.mpop .hd { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--t3); padding: 0 2px 10px }
+.mpop .grid { display: grid; grid-template-columns: repeat(4, 88px); gap: 8px }
+.el { position: relative; display: block; text-align: left; width: 88px; height: 88px; border-radius: 12px; background: var(--s1); padding: 8px 9px; overflow: hidden; transition: background .15s var(--ease-out) }
+.el.hv { background: var(--s3) }
+.el .rim { z-index: 1 }
+.el .no { display: block; font: 10px/13px var(--mono); color: var(--t4) }
+.el .tg { position: absolute; right: 9px; top: 8px; font: 9.5px/13px var(--mono); color: var(--t4) }
+.el .sy { display: block; font-size: 26px; font-weight: 500; color: var(--t1); letter-spacing: .3px; margin-top: 2px; line-height: 34px }
+.el.on .sy { color: var(--accent) }
+.el .nm { display: block; font-size: 10.5px; color: var(--t3); white-space: nowrap }
+.mpop .ft { margin-top: 10px; font-size: 12px; color: var(--t3); padding: 0 2px; height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.mpop .ft b { color: var(--t1); font-weight: 500 }
+/* 审批：输入框原地长高（106→152）变审批卡；原内容上移淡出，审批内容从下方浮入 */
+.comp { overflow: hidden }
+.cin { position: relative; will-change: transform, opacity }
+.appr { position: absolute; left: 0; right: 0; top: 0; bottom: 0; padding: 16px 16px 14px 32px; z-index: 2 }
+.appr .h { display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--t1) }
+.appr .cmd { margin-top: 12px; font: 13px var(--mono); color: var(--t1); padding: 10px 12px; border-radius: 10px; background: var(--s2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.appr .cmd span { color: var(--t3) }
+.appr .ds { margin-top: 10px; font-size: 12.5px; color: var(--t3); max-width: calc(100% - 280px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.appr .btns { position: absolute; right: 14px; bottom: 14px; display: flex; gap: 6px }
+.btn { height: 32px; padding: 0 14px; border-radius: 9px; font-size: 12.5px; color: var(--t2); display: flex; align-items: center; gap: 8px; transition: background .15s, transform .15s var(--ease-out) }
+.btn:hover { background: var(--s2); color: var(--t1) }
+.btn:active { transform: scale(.96) }
+.btn.pri { background: var(--solid); color: var(--ink); font-weight: 500 }
+.btn.pri:hover { background: var(--solid); filter: brightness(1.08) }
+.btn kbd { font: 11px var(--mono); opacity: .55 }
+/* 主题切换光带（View Transitions：旧主题是快照，新主题从右往左被揭开；光带单独一层叠在最上面） */
+#bandw { position: fixed; inset: 0; pointer-events: none; z-index: 60; overflow: hidden; view-transition-name: kband }
+#band { position: absolute; top: -100px; width: 220px; pointer-events: none; filter: blur(10px); mix-blend-mode: screen; transform-origin: 50% 50%;
+  background: linear-gradient(90deg, transparent 0%, rgba(160,110,255,.16) 14%, rgba(90,140,255,.22) 28%, rgba(90,220,210,.18) 40%, rgba(255,255,255,.5) 50%, rgba(255,220,120,.2) 60%, rgba(255,140,90,.18) 74%, rgba(255,90,110,.1) 86%, transparent 100%) }
+#bandline { position: absolute; top: -100px; width: 2px; pointer-events: none; background: rgba(255,255,255,.95); box-shadow: 0 0 24px 6px rgba(255,255,255,.55); transform-origin: 50% 50% }
+::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none }
+::view-transition-new(root), ::view-transition-old(root) { mix-blend-mode: normal }
+::view-transition-old(kband) { display: none }
+::view-transition-group(kband) { mix-blend-mode: screen }
+
+/* 浅色·白昼冷晶：v5 里少数写死的颜色换成变量 */
+:root.light .status.run { color: var(--accent) }
+:root.light .answer code { color: var(--t1) }
+:root.light .b.pri:hover { background: var(--solid) }
+:root.light .tprev .ok, :root.light .st.ok { color: var(--add) }
+:root.light .tr .chg { color: var(--accent) }
+:root.light .page { background: var(--page) }
+:root.light .ln.d { background: var(--del-bg); color: var(--del) }
+:root.light .ln.a { background: var(--add-bg); color: var(--add) }
+:root.light .ln.d em { background: rgba(194,74,74,.16); color: var(--del) }
+:root.light .ln.a em { background: rgba(47,143,91,.16); color: var(--add) }
+:root.light .st.run { color: var(--accent) }
+:root.light .st.bad, :root.light .act.bad .atx { color: var(--del) }
+:root.light .term { background: var(--s1) }
+:root.light .cap { background: var(--float-hi); border-color: var(--line-2); color: var(--t1); box-shadow: 0 2px 0 rgba(40,55,90,.15) }
+:root.light #ripple { border-color: rgba(20,24,40,.5) }
+:root.light .grain { opacity: .03 }
+:root.light .send { box-shadow: 0 1px 2px rgba(40,55,90,.25) }
+:root.light .b.pri .kbd.dk { color: rgba(255,255,255,.7); background: rgba(255,255,255,.12) }
+
+/* ===================== 融合版第 3 步：桌宠 ===================== */
+/* 舞台：透明像素画布，比输入框左右各宽 60px、高 240px、底边压进上沿 6px；不接事件（命中在 PetStage 里自己做） */
+.petstage { position: absolute; top: -234px; image-rendering: pixelated; pointer-events: none; z-index: 4 }
+/* 夜里台灯在输入框右上角留一点暖色反光 */
+.lampspill { position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 0; opacity: var(--pet-night, 0);
+  background: radial-gradient(260px 90px at 94% -10%, rgba(242,190,150,.13), rgba(242,190,150,0) 70%) }
+:root.light .lampspill { background: radial-gradient(260px 90px at 94% -10%, rgba(240,170,110,.16), rgba(240,170,110,0) 70%) }
+/* 设置浮层（玻璃，和思考强度浮层同一套） */
+.pset { position: absolute; right: 0; width: 300px; padding: 14px 14px 12px; z-index: 6; border-radius: var(--r-float); background: var(--float-hi);
+  backdrop-filter: var(--blur-pop); -webkit-backdrop-filter: var(--blur-pop); box-shadow: var(--sh-pop); font-size: 12.5px; color: var(--t2); transform-origin: 85% 100% }
+.pset > *:not(.rim):not(.sheen) { position: relative }
+.pset .hd { display: flex; align-items: center; gap: 8px; color: var(--t1); font-size: 13px; margin-bottom: 8px }
+.pset .hd span { margin-left: auto; font: 11px var(--mono); color: var(--t3) }
+.pset .prow { display: flex; align-items: center; justify-content: space-between; height: 32px }
+.pset .seg { display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: rgba(var(--fg),.045) }
+.pset .seg button { padding: 3px 9px; border-radius: 6px; color: var(--t3); font-size: 12px; transition: color .15s, background .15s }
+.pset .seg button:hover { color: var(--t2) }
+.pset .seg button.on { background: rgba(var(--fg),.10); color: var(--t1) }
+.pset .tog { position: relative; width: 28px; height: 16px; border-radius: 9px; background: rgba(var(--fg),.14); transition: background .2s }
+.pset .tog i { position: absolute; left: 2px; top: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--t2); transition: transform .25s cubic-bezier(.3,1.4,.5,1), background .2s }
+.pset .tog.on { background: var(--t1) }
+.pset .tog.on i { transform: translateX(12px); background: var(--bg) }
+.pset .note { margin-top: 6px; font-size: 11.5px; line-height: 1.6; color: var(--t3) }
+.pset .lnk { color: var(--t2); text-decoration: underline; text-underline-offset: 2px; margin-right: 4px; font-size: 11.5px }
+.foot .petpill { display: flex; align-items: center; gap: 6px; padding: 2px 8px; margin: -2px 0; border-radius: 6px; color: var(--t3); font: inherit; transition: background .15s, color .15s }
+.foot .petpill:hover, .foot .petpill.on { background: rgba(var(--fg),.07); color: var(--t1) }
+/* 入夜：地平线光晕压暗、窗口加一层极淡的夜色（--pet-night 由桌宠舞台按系统时间写入，0–1） */
+.chat > .hz { filter: brightness(calc(1 - var(--pet-night, 0) * .45)) }
+.chat::before { content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 0; opacity: calc(var(--pet-night, 0) * .8);
+  background: radial-gradient(120% 90% at 50% 100%, rgba(10,14,30,0), rgba(4,6,14,.35)) }
+:root.light .chat::before { background: radial-gradient(120% 90% at 50% 100%, rgba(60,70,110,0), rgba(60,70,110,.10)) }

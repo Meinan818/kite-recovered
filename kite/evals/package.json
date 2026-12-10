@@ -1,0 +1,11 @@
+{
+  "name": "@kite/evals",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "scripts": {
+    "eval": "node --experimental-strip-types src/cli.ts",
+    "test": "node --test --experimental-strip-types test/*.test.ts",
+    "typecheck": "tsc -p ."
+  }
+}

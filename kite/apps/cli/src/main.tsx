@@ -1,0 +1,92 @@
+#!/usr/bin/env -S npx tsx
+/** 入口：解析参数 → 选模型服务 → 起内核 → 渲染界面（全屏备用缓冲区 + 只重画变化的行） */
+import React from "react";
+import { render } from "ink";
+import { join } from "node:path";
+import { Kernel, SessionStore } from "@kite/core";
+import type { KernelLike } from "@kite/core";
+import { connectShared } from "./shared.ts";
+import { App } from "./app.tsx";
+import { parseArgs, resolveFromDisk, kiteHome, HELP } from "./config.ts";
+import { demoProvider, demoRegistry, demoRecent, makeDemoProject } from "./demo.ts";
+import { readFileSync } from "node:fs";
+
+if (process.argv[2] === "serve") {
+  const { runServe } = await import("./serve.ts");
+  try { await runServe(process.argv.slice(3)); } catch (e) { console.error(e instanceof Error ? e.message : e); process.exit(1); }
+  await new Promise(() => {}); // 常驻
+}
+if (process.argv[2] === "exec") {
+  const { parseExecArgs, runExec } = await import("./exec.ts");
+  let ea; try { ea = parseExecArgs(process.argv.slice(3)); } catch (e) { console.error(e instanceof Error ? e.message : e); process.exit(2); }
+  let providers, model;
+  if (ea.demo) { providers = { demo: demoProvider() }; model = { provider: "demo", model: "kite-demo" }; ea.cwd = await makeDemoProject(); }
+  else {
+    try { const r = resolveFromDisk(); providers = r.providers; model = r.model; } catch (e) { console.error("配置有问题：" + (e instanceof Error ? e.message : e)); process.exit(1); }
+    if (ea.model) { const [p, ...m] = ea.model.split("/"); model = { provider: p!, model: m.join("/") }; }
+  }
+  // 默认走共享后台服务；演示 / --standalone / 服务起不来时用进程内私有内核
+  let k: KernelLike | undefined;
+  if (!ea.demo && !ea.standalone) {
+    try { k = (await connectShared()).kernel; } catch (e) { process.stderr.write("连不上共享后台服务（" + (e instanceof Error ? e.message : String(e)) + "），改用私有内核\n"); }
+  }
+  k ??= new Kernel({ providers, ...(ea.demo ? { registry: demoRegistry() } : {}) });
+  process.exit(await runExec(k, model, ea, (s) => process.stdout.write(s), (s) => process.stderr.write(s)));
+}
+const args = parseArgs(process.argv.slice(2));
+if (args.help) { console.log(HELP); process.exit(0); }
+
+let cwd = args.cwd;
+let providers, model, models;
+if (args.demo) {
+  cwd = await makeDemoProject();
+  providers = { demo: demoProvider() };
+  model = { provider: "demo", model: "kite-demo" };
+  models = [model];
+} else {
+  try {
+    const r = resolveFromDisk();
+    ({ providers, model, models } = r);
+  } catch (e) {
+    console.error("配置有问题：" + (e instanceof Error ? e.message : e));
+    process.exit(1);
+  }
+}
+// 会话存盘：演示模式不存，免得假对话混进真历史
+const store = args.demo ? undefined : new SessionStore(join(kiteHome(), "sessions"));
+if (store && args.sessions) {
+  const all = await store.list(cwd);
+  console.log(all.length ? all.map((s) => `${s.id}  ${new Date(s.savedAt).toLocaleString("zh-CN")}  ${s.title}`).join("\n") : "这个目录里还没有历史会话");
+  process.exit(0);
+}
+let resume;
+if (store && (args.continue || args.resume)) {
+  resume = args.resume ? await store.load(args.resume) : await store.latest(cwd);
+  if (!resume) { console.error(args.resume ? `找不到会话 ${args.resume}` : "这个目录里还没有可接着聊的会话"); process.exit(1); }
+  model = resume.model; // 沿用当时的模型（服务不在配置里时 App 会提示）
+}
+const contextLimit = args.demo ? 200_000 : 128_000;
+// 默认连本机共享后台服务（找不到就在后台拉起），多个终端/桌面共用会话；演示和 --standalone 用私有内核
+let kernel: KernelLike | undefined;
+let linkHandler: ((s: "lost" | "back") => void) | undefined;
+if (!args.demo && !args.standalone) {
+  try { kernel = (await connectShared({ onConnection: (s) => linkHandler?.(s) })).kernel; }
+  catch (e) { console.error("连不上共享后台服务（" + (e instanceof Error ? e.message : String(e)) + "），改用私有内核"); }
+}
+const shared = !!kernel;
+kernel ??= new Kernel({ providers, contextLimit, ...(args.demo ? { registry: demoRegistry() } : {}) });
+let version = "0.0.1";
+try { version = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version ?? version; } catch { /* 用默认 */ }
+// 演示：默认“自动改文件”（跑命令仍要确认，和视频一致），思考强度高
+const permission = args.permission ?? (args.demo ? "auto-edit" : undefined);
+const effort = args.demo && !process.argv.includes("--effort") ? "high" : args.effort;
+const { waitUntilExit } = render(
+  <App kernel={kernel} cwd={cwd} {...(store ? { store } : {})} {...(shared ? { autosave: false, onLink: (fn: (s: "lost" | "back") => void) => { linkHandler = fn; } } : {})} {...(resume ? { resume } : {})} model={model} models={models} effort={effort}
+    {...(permission ? { permission } : {})} {...(args.prompt ? { initialPrompt: args.prompt } : {})}
+    {...(args.demo ? { recent: demoRecent() } : {})} contextLimit={contextLimit} version={version}
+    {...(process.stdout.isTTY ? { direct: process.stdout } : {})} />,
+  // 全屏：进备用缓冲区（退出后终端恢复原样）、只重画变化的行（Windows Terminal 下不闪）
+  { alternateScreen: true, incrementalRendering: true, maxFps: 30, exitOnCtrlC: false },
+);
+await waitUntilExit();
+process.exit(0);

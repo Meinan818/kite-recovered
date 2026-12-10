@@ -1,0 +1,294 @@
+/**
+ * CLI 主界面：把内核事件喂给 reducer，把键盘输入翻成内核指令，每一帧把整屏画进字符网格再交给 Ink。
+ * 只做“接线”：状态在 state.ts，画面在 screen/，小家伙动作在 pets.ts，项目信息在 project.ts。
+ */
+import React, { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import { Box, Text, useApp, useInput, useStdout } from "ink";
+import type { KernelLike, SessionSnapshot, SessionStore } from "@kite/core";
+import type { Command, Effort, KiteEvent, ModelRef, PermissionMode } from "@kite/protocol";
+import { parseSlash, suggest, COMMANDS } from "./slash.ts";
+import { reduce, initialState, addUserMessage, addNotice, clearEntries, restoreEntries, resolveApproval, type UiState } from "./state.ts";
+import { expandMentions, suggestFiles, completeMention } from "./mentions.ts";
+import { drawScreen, toAnsiLines, makeChalk, phaseOf, type RecentSession, type ScreenModel } from "./screen/index.ts";
+import { gatherProject, type ProjectInfo } from "./project.ts";
+import { FrameWriter, type FrameOut } from "./screen/writer.ts";
+
+const EFFORTS: Effort[] = ["low", "medium", "high", "max"];
+
+export interface AppProps {
+  /** 进程内内核或共享后台服务的客户端（RemoteKernel），界面不区分 */
+  kernel: KernelLike;
+  cwd: string;
+  model: ModelRef;
+  /** 可用 /model 切换的模型清单 */
+  models?: ModelRef[];
+  effort: Effort;
+  permission?: PermissionMode;
+  /** 启动后自动发出的第一句话（`kite "做点什么"`） */
+  initialPrompt?: string;
+  /** 要恢复的历史会话（`kite -c`） */
+  resume?: SessionSnapshot;
+  /** 给了就在每个回合结束后自动存盘，欢迎页“继续上次”也从这里读 */
+  store?: SessionStore;
+  /** false：只读 store 不存盘（连共享服务时由服务统一存盘）。默认 true */
+  autosave?: boolean;
+  /** 连共享服务时：注册一个回调，断线/重连时界面给一行提示 */
+  onLink?: (fn: (state: "lost" | "back") => void) => void;
+  /** 显示用的模型名，不给就用 model.model */
+  modelLabel?: string;
+  /** 固定画面尺寸（测试、录屏用）；不给就跟随终端 */
+  cols?: number;
+  rows?: number;
+  /** 预先算好的项目信息 / 最近会话（演示模式用）；不给就现场从 git 和会话存盘读 */
+  project?: ProjectInfo;
+  recent?: RecentSession[];
+  /** 模型上下文窗口（侧栏显示用） */
+  contextLimit?: number;
+  version?: string;
+  /** 颜色等级，不给就自动检测 */
+  colorLevel?: 0 | 1 | 2 | 3;
+  /** 给了就绕过 Ink 的文字排版，按行增量直写这个输出（真终端用，快很多）；不给就交给 Ink 画（测试用） */
+  direct?: FrameOut;
+}
+
+type Action =
+  | { type: "event"; e: KiteEvent } | { type: "user"; text: string } | { type: "notice"; text: string; level?: "info" | "error" }
+  | { type: "clear" } | { type: "restore"; messages: { role: string; content?: string; toolCalls?: unknown[] }[] } | { type: "approved"; id: string };
+const rootReducer = (s: UiState, a: Action) =>
+  a.type === "event" ? reduce(s, a.e) : a.type === "approved" ? resolveApproval(s, a.id) : a.type === "user" ? addUserMessage(s, a.text) : a.type === "clear" ? clearEntries(s) : a.type === "restore" ? restoreEntries(s, a.messages) : addNotice(s, a.text, a.level);
+
+/** 跟随终端尺寸（Windows Terminal 拖窗口也会触发 resize） */
+function useSize(fixed?: { cols?: number; rows?: number }) {
+  const { stdout } = useStdout();
+  const read = () => {
+    const o = stdout as unknown as { columns?: number; rows?: number } | undefined;
+    return { cols: fixed?.cols ?? o?.columns ?? 100, rows: fixed?.rows ?? o?.rows ?? 40 };
+  };
+  const [size, setSize] = useState(read);
+  useEffect(() => {
+    const on = () => setSize(read());
+    stdout?.on?.("resize", on);
+    return () => { stdout?.off?.("resize", on); };
+  }, [stdout]);
+  return size;
+}
+
+export function App(props: AppProps) {
+  const { kernel } = props;
+  const { exit } = useApp();
+  const { stdout } = useStdout();
+  const { cols, rows } = useSize({ ...(props.cols ? { cols: props.cols } : {}), ...(props.rows ? { rows: props.rows } : {}) });
+  const [state, dispatch] = useReducer(rootReducer, initialState(props.cwd));
+  const [input, setInput] = useState("");
+  const [picker, setPicker] = useState(false);
+  const [showDiff, setShowDiff] = useState(false);
+  const [sidebar, setSidebar] = useState(true);
+  const [sidebarAt, setSidebarAt] = useState<number | undefined>();
+  const [planOpen, setPlanOpen] = useState(false);
+  const [detail, setDetail] = useState(false);
+  const [scroll, setScroll] = useState(0);
+  const [approvalSel, setApprovalSel] = useState(0);
+  const [flashAt, setFlashAt] = useState<number | undefined>();
+  const [sentAt, setSentAt] = useState<number | undefined>();
+  const [project, setProject] = useState<ProjectInfo | undefined>(props.project);
+  const [recent, setRecent] = useState<RecentSession[]>(props.recent ?? []);
+  const [now, setNow] = useState(Date.now());
+  const start = useRef(Date.now());
+  const sessionRef = useRef<string | undefined>(undefined);
+  const chalk = useMemo(() => makeChalk(props.colorLevel), [props.colorLevel]);
+  // 连按方向键时界面还没来得及刷新，所以档位用 ref 同步记着，避免按两下只动一格
+  const effortRef = useRef<Effort>(props.effort);
+  effortRef.current = state.effort;
+
+  // 时钟：驱动所有动画（忙时 12fps，闲时 8fps，够小家伙眨眼摇尾）
+  useEffect(() => { const id = setInterval(() => setNow(Date.now()), state.busy ? 80 : 120); return () => clearInterval(id); }, [state.busy]);
+
+  // 项目信息（git + 文件树）和最近会话：启动时读一次，每回合结束后刷新 git 状态
+  const refreshProject = () => { if (!props.project) void gatherProject(props.cwd).then(setProject).catch(() => {}); };
+  useEffect(() => {
+    refreshProject();
+    if (!props.recent && props.store) {
+      void props.store.list(props.cwd).then((all) => setRecent(all.slice(0, 4).map((s) => ({ title: s.title, at: s.savedAt, turns: s.messages.filter((m) => m.role === "user").length })))).catch(() => {});
+    }
+  }, []);
+
+  // 建会话 + 订阅事件
+  useEffect(() => {
+    const off = kernel.subscribe((e) => {
+      dispatch({ type: "event", e });
+      if (e.type === "approval.request") setApprovalSel(0);
+      if (e.type === "turn.finished") refreshProject();
+      // 回合结束：等内核真正收尾（历史写完）再存盘；存盘失败不打断使用，只提示一次
+      if (e.type === "turn.finished" && props.store && props.autosave !== false) {
+        const store = props.store;
+        void kernel.idle(e.sessionId).then(() => kernel.snapshot(e.sessionId)).then((snap) => store.save(snap)).catch((err) => say(`会话存盘失败：${err instanceof Error ? err.message : err}`, "error"));
+      }
+    });
+    props.onLink?.((st) => say(st === "lost" ? "和后台服务断开了，正在重连…" : "已重新连上后台服务（漏掉的事件已补上）", st === "lost" ? "error" : "info"));
+    void (async () => {
+      const restored = props.resume ? await kernel.restore(props.resume) : undefined;
+      const r = restored ?? await kernel.handle({ type: "session.create", cwd: props.cwd, model: props.model, effort: props.effort });
+      // 会话本来就在共享服务里跑着（另一个终端开着）：事件流会从头补发，不用再按历史重画
+      if (props.resume && !restored?.existed) { dispatch({ type: "restore", messages: props.resume.messages }); setSentAt(Date.now() - 10_000); }
+      if (restored?.existed) setSentAt(Date.now() - 10_000);
+      sessionRef.current = r?.sessionId;
+      if (r && props.permission) await kernel.handle({ type: "session.setPermission", sessionId: r.sessionId, mode: props.permission });
+      if (r && props.initialPrompt) send(r.sessionId, props.initialPrompt);
+    })();
+    return off;
+  }, []);
+
+  // 终端标签页标题：⠋ kite · 会话标题（只在真终端里写）
+  const termTitle = !state.entries.length ? `kite · ${project?.name ?? ""}` : `${state.busy ? "◌" : "✓"} kite · ${state.title ?? ""}`;
+  useEffect(() => {
+    const out = stdout as unknown as { isTTY?: boolean; write?: (s: string) => void } | undefined;
+    if (out?.isTTY && out.write) out.write(`\x1b]0;${termTitle}\x07`);
+  }, [termTitle]);
+
+  const send = (sid: string, text: string) => {
+    setSentAt((v) => v ?? Date.now());
+    setScroll(0);
+    dispatch({ type: "user", text });
+    // @文件：屏幕上显示原话，发给模型的是“原话 + 文件内容”
+    const ex = expandMentions(text, props.cwd);
+    if (ex.attached.length) dispatch({ type: "notice", text: `已附上 ${ex.attached.join("、")}`, level: "info" });
+    if (ex.missing.length) dispatch({ type: "notice", text: `找不到或不能读：${ex.missing.join("、")}`, level: "error" });
+    void kernel.handle({ type: "message.send", sessionId: sid, text: ex.text, ...(ex.images.length ? { attachments: ex.images } : {}) });
+  };
+  const cmd = (c: Command) => void kernel.handle(c);
+  const models = props.models ?? [props.model];
+  const say = (text: string, level: "info" | "error" = "info") => dispatch({ type: "notice", text, level });
+
+  /** 执行一条斜杠命令；返回 true 表示这一行已处理，不用当成对话发出去 */
+  const runSlash = (sid: string, text: string): boolean => {
+    const r = parseSlash(text, models);
+    switch (r.type) {
+      case "not-slash": return false;
+      case "help": say(COMMANDS.map((c) => `${c.name.padEnd(12)}${c.desc}`).join("\n") + "\nctrl+b 侧栏 · ctrl+t 计划 · ctrl+o 详情 · PgUp/PgDn 翻看历史"); break;
+      case "list-models": say(models.map((m) => `${m.provider === state.model?.provider && m.model === state.model.model ? "● " : "  "}${m.provider}/${m.model}`).join("\n")); break;
+      case "set-model": cmd({ type: "session.setModel", sessionId: sid, model: r.model }); say(`已切换到 ${r.model.provider}/${r.model.model}`); break;
+      case "set-effort": effortRef.current = r.effort; cmd({ type: "session.setEffort", sessionId: sid, effort: r.effort }); break;
+      case "set-permission": cmd({ type: "session.setPermission", sessionId: sid, mode: r.mode }); break;
+      case "clear": dispatch({ type: "clear" }); break;
+      case "toggle-diff": setShowDiff((v) => !v); break;
+      case "undo": cmd({ type: "changes.revert", sessionId: sid }); break;
+      case "commit": cmd({ type: "changes.commit", sessionId: sid, ...(r.message ? { message: r.message } : {}) }); break;
+      case "prompt": send(sid, r.text); break;
+      case "exit": exit(); break;
+      case "error": say(r.text, "error"); break;
+    }
+    return true;
+  };
+
+  const replyApproval = (sid: string, choice: number) => {
+    const id = state.approval!.id;
+    setFlashAt(Date.now());
+    // 选中行闪一下（0.22 秒）再收起面板
+    setTimeout(() => dispatch({ type: "approved", id }), 220);
+    if (choice === 0) cmd({ type: "approval.reply", sessionId: sid, approvalId: id, allow: true });
+    else if (choice === 1) cmd({ type: "approval.reply", sessionId: sid, approvalId: id, allow: true, always: true });
+    else cmd({ type: "approval.reply", sessionId: sid, approvalId: id, allow: false });
+  };
+
+  useInput((ch, key) => {
+    const sid = sessionRef.current;
+    if (key.ctrl && ch === "c") { if (sid && state.busy) cmd({ type: "turn.interrupt", sessionId: sid }); exit(); return; }
+    // 视图开关：任何时候都能按
+    if (key.ctrl && ch === "b") { setSidebar((v) => !v); setSidebarAt(Date.now()); return; }
+    if (key.ctrl && ch === "t") { setPlanOpen((v) => !v); return; }
+    if (key.ctrl && ch === "o") { setDetail((v) => !v); return; }
+    if (key.pageUp) { setScroll((v) => v + Math.max(4, rows - 16)); return; }
+    if (key.pageDown) { setScroll((v) => Math.max(0, v - Math.max(4, rows - 16))); return; }
+    if (!sid) return;
+
+    // 1. 审批优先：↑↓ 选、enter 确认；y/a/n 和 1/2/3 直接选
+    if (state.approval) {
+      if (key.upArrow) setApprovalSel((v) => (v + 2) % 3);
+      else if (key.downArrow) setApprovalSel((v) => (v + 1) % 3);
+      else if (key.return) replyApproval(sid, approvalSel);
+      else if (ch === "y" || ch === "1") replyApproval(sid, 0);
+      else if (ch === "a" || ch === "2") replyApproval(sid, 1);
+      else if (ch === "n" || ch === "3" || key.escape) replyApproval(sid, 2);
+      return;
+    }
+    // 2. 思考强度选择器
+    if (picker) {
+      const i = EFFORTS.indexOf(effortRef.current);
+      const go = (n: number) => { effortRef.current = EFFORTS[n]!; cmd({ type: "session.setEffort", sessionId: sid, effort: effortRef.current }); };
+      if (key.leftArrow && i > 0) go(i - 1);
+      else if (key.rightArrow && i < 3) go(i + 1);
+      else if (key.return || key.escape || key.tab) setPicker(false);
+      return;
+    }
+    // 3. 常规
+    if (key.escape) { if (state.busy) cmd({ type: "turn.interrupt", sessionId: sid }); else { setShowDiff(false); setDetail(false); setPlanOpen(false); } return; }
+    if (key.tab && key.shift) {
+      const modes: PermissionMode[] = ["ask", "auto-edit", "full-auto"];
+      cmd({ type: "session.setPermission", sessionId: sid, mode: modes[(modes.indexOf(state.permission) + 1) % 3]! });
+      return;
+    }
+    // 输入以 / 开头时，Tab 补全命令名；末尾是 @片段时补全路径；否则 Tab 呼出思考强度
+    if (key.tab) {
+      const hit = suggest(input)[0];
+      const file = suggestFiles(input, props.cwd)[0];
+      if (hit) setInput(hit.name + " "); else if (file) setInput(completeMention(input, file)); else setPicker(true);
+      return;
+    }
+    if (key.return) {
+      const text = input.trim();
+      if (!text) return;
+      setInput("");
+      if (runSlash(sid, text)) return;
+      if (state.busy) { cmd({ type: "turn.interrupt", sessionId: sid }); return void setTimeout(() => send(sid, text), 150); }
+      send(sid, text);
+      return;
+    }
+    if (key.backspace || key.delete) { setInput((v) => [...v].slice(0, -1).join("")); return; }
+    // 输入框为空且有改动时，u/d/c 是快捷键
+    if (!input && !state.busy && state.changes.length && (ch === "u" || ch === "d" || ch === "c")) {
+      if (ch === "u") cmd({ type: "changes.revert", sessionId: sid });
+      if (ch === "c") cmd({ type: "changes.commit", sessionId: sid });
+      if (ch === "d") setShowDiff((v) => !v);
+      return;
+    }
+    if (ch && !key.ctrl && !key.meta) setInput((v) => v + ch.replace(/[\r\n]+/g, " "));
+  });
+
+  const model: ScreenModel = {
+    cols, rows, now, t: (now - start.current) / 1000, state, recent,
+    modelLabel: props.modelLabel ?? state.model?.model ?? props.model.model,
+    version: props.version ?? "0.0.1",
+    input, sidebar, planOpen, detail, showDiff, picker,
+    slashHints: suggest(input), fileHints: suggestFiles(input, props.cwd),
+    approvalSel, scroll,
+    ...(project ? { project } : {}),
+    ...(props.contextLimit ? { contextLimit: props.contextLimit } : {}),
+    ...(flashAt !== undefined ? { approvalFlashAt: flashAt } : {}),
+    ...(sentAt !== undefined ? { sentAt } : {}),
+    ...(sidebarAt !== undefined ? { sidebarAt } : {}),
+  };
+  void phaseOf;
+  let lines: string[];
+  try { lines = toAnsiLines(drawScreen(model), chalk); }
+  catch (err) {
+    // 画面代码出错时不让整个 CLI 崩掉：显示错误，按键照常可用（还能 ctrl+c 退出、esc 打断）
+    lines = Array.from({ length: rows }, (_, i) => (i === 1 ? `  界面绘制出错：${err instanceof Error ? err.message : String(err)}（ctrl+b / ctrl+o 切换视图可能恢复，ctrl+c 退出）` : ""));
+  }
+  // 直写模式：每次渲染后只重写变化的行；尺寸变了先清屏再全量画
+  const writer = useMemo(() => (props.direct ? new FrameWriter(props.direct) : undefined), [props.direct]);
+  const linesRef = useRef(lines);
+  linesRef.current = lines;
+  useLayoutEffect(() => { writer?.write(lines); });
+  // Ink 在进备用屏幕、终端改尺寸时可能自己清一次屏：稍等它清完，再清屏全量重画一次
+  useEffect(() => {
+    if (!writer) return;
+    const id = setTimeout(() => { writer.reset(); writer.write(linesRef.current); }, 40);
+    return () => clearTimeout(id);
+  }, [writer, cols, rows]);
+  if (writer) return <Box />;
+  return (
+    <Box flexDirection="column" width={cols} height={rows}>
+      {lines.map((l, i) => <Text key={i}>{l || " "}</Text>)}
+    </Box>
+  );
+}

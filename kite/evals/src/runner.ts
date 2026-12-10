@@ -1,0 +1,145 @@
+/**
+ * runner：用 @kite/core 的内核 + 指定的模型服务把每道题跑一遍，交给判定器打分。
+ * 每题流程：建临时目录写入初始文件 → 新建内核和会话 → 发指令 → 自动回审批 → 等回合结束（或超时中断）
+ *          → 从会话历史还原工具调用 → 跑 check → 记录耗时 / 模型调用次数 / 工具调用 / token。
+ */
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { Kernel } from "@kite/core";
+import type { Provider, ChatRequest, StreamEvent, ChatMessage } from "@kite/providers";
+import type { KiteEvent } from "@kite/protocol";
+import { createAssert } from "./assert.ts";
+import type { ApprovalRecord, CallRecord, CheckContext, Task, TaskResult } from "./types.ts";
+
+export interface RunOptions {
+  /** 给每道题造一个模型服务（mock 按题回放，真实服务可以每题共用一个） */
+  providerFor(task: Task): Provider;
+  /** 模型名（传给 provider） */
+  model: string;
+  /** 单题超时，默认 180 秒 */
+  timeoutMs?: number;
+  /** 跑完是否保留临时目录（调试用） */
+  keep?: boolean;
+  /** 每跑完一题回调（打印进度） */
+  onResult?(r: TaskResult): void;
+}
+
+/** 给 provider 套一层计数：调用次数、token 合计 */
+export function counting(inner: Provider) {
+  const stats = { calls: 0, inputTokens: 0, outputTokens: 0 };
+  const provider: Provider = {
+    id: inner.id,
+    async *stream(req: ChatRequest): AsyncIterable<StreamEvent> {
+      stats.calls++;
+      for await (const e of inner.stream(req)) {
+        if (e.type === "usage") { stats.inputTokens += e.usage.inputTokens; stats.outputTokens += e.usage.outputTokens; }
+        yield e;
+      }
+    },
+  };
+  return { provider, stats };
+}
+
+/** 从会话历史里把“调用 + 结果”配成对 */
+export function pairCalls(messages: ChatMessage[]): CallRecord[] {
+  const results = new Map<string, { content: string; isError: boolean }>();
+  for (const m of messages) if (m.role === "tool") results.set(m.callId, { content: m.content, isError: !!m.isError });
+  const out: CallRecord[] = [];
+  for (const m of messages) {
+    if (m.role !== "assistant") continue;
+    for (const c of m.toolCalls ?? []) {
+      const r = results.get(c.id);
+      out.push({ ...c, result: r?.content ?? "", isError: r?.isError ?? true });
+    }
+  }
+  return out;
+}
+
+/** 把题目的初始文件写进一个新的临时目录 */
+export async function materialize(task: Task): Promise<string> {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), `kite-eval-${task.id}-`));
+  for (const [rel, content] of Object.entries(task.files)) {
+    const abs = path.join(cwd, rel);
+    await fs.mkdir(path.dirname(abs), { recursive: true });
+    await fs.writeFile(abs, content, "utf8");
+  }
+  return cwd;
+}
+
+export async function runTask(task: Task, opts: RunOptions): Promise<TaskResult> {
+  const cwd = await materialize(task);
+  const { provider, stats } = counting(opts.providerFor(task));
+  const kernel = new Kernel({ providers: { evalp: provider } });
+  const approvals: ApprovalRecord[] = [];
+  let answer = "";
+  let finish: CheckContext["finish"] = "error";
+  let error: string | undefined;
+  const policy = task.approvalPolicy ?? "allow";
+
+  // sessionId 要等 session.create 返回才知道；先占位，审批回复时用
+  let sessionId = "";
+  kernel.subscribe((e: KiteEvent) => {
+    if (e.type === "answer.delta") answer += e.text;
+    else if (e.type === "approval.request") {
+      approvals.push({ description: e.description, ...(e.command ? { command: e.command } : {}), allowed: policy === "allow" });
+      // 异步回复，模拟用户点按钮
+      queueMicrotask(() => void kernel.handle({ type: "approval.reply", sessionId, approvalId: e.approvalId, allow: policy === "allow" }));
+    } else if (e.type === "turn.finished") {
+      finish = e.reason;
+      if (e.error) error = e.error;
+    }
+  });
+
+  const t0 = Date.now();
+  const created = await kernel.handle({ type: "session.create", cwd, model: { provider: "evalp", model: opts.model }, effort: "medium" });
+  sessionId = created!.sessionId;
+  await kernel.handle({ type: "session.setPermission", sessionId, mode: task.permission ?? "full-auto" });
+  await kernel.handle({ type: "message.send", sessionId, text: task.prompt });
+
+  // 超时：发中断，再等回合收尾
+  let timedOut = false;
+  const timeoutMs = opts.timeoutMs ?? 180_000;
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([
+    kernel.idle(sessionId),
+    new Promise<void>((resolve) => { timer = setTimeout(() => { timedOut = true; resolve(); }, timeoutMs); }),
+  ]);
+  clearTimeout(timer);
+  if (timedOut) {
+    await kernel.handle({ type: "turn.interrupt", sessionId });
+    await kernel.idle(sessionId);
+    finish = "timeout";
+  }
+  const durationMs = Date.now() - t0;
+
+  const calls = pairCalls(kernel.history(sessionId));
+  const ctx: CheckContext = { cwd, answer, calls, approvals, finish, initial: task.files };
+  const { t, failures } = createAssert(ctx);
+  try {
+    await task.check(ctx, t);
+  } catch (e) {
+    failures.push(`判定器异常：${e instanceof Error ? e.message : String(e)}`);
+  }
+  if (finish === "error" && error) failures.unshift(`回合出错：${error.slice(0, 200)}`);
+  if (finish === "timeout") failures.unshift(`超时（${Math.round(timeoutMs / 1000)}s）`);
+
+  if (!opts.keep) await fs.rm(cwd, { recursive: true, force: true });
+
+  const result: TaskResult = {
+    id: task.id, title: task.title, category: task.category,
+    pass: failures.length === 0, failures, durationMs,
+    modelCalls: stats.calls, toolCalls: calls.length, toolErrors: calls.filter((c) => c.isError).length,
+    inputTokens: stats.inputTokens, outputTokens: stats.outputTokens, finish,
+    ...(error ? { error } : {}),
+  };
+  opts.onResult?.(result);
+  return result;
+}
+
+/** 依次跑一组题（顺序跑：真实模型有速率限制，且结果更好复现） */
+export async function runSuite(tasks: Task[], opts: RunOptions): Promise<TaskResult[]> {
+  const out: TaskResult[] = [];
+  for (const task of tasks) out.push(await runTask(task, opts));
+  return out;
+}

@@ -1,0 +1,76 @@
+/**
+ * providers 的统一类型
+ * ------------------------------------------------------------
+ * 不管底层是 OpenAI chat、Anthropic messages 还是 OpenAI Responses，
+ * 内核只看到这一套：统一的消息、统一的工具描述、统一的流式事件。
+ */
+
+/** 模型发起的一次工具调用（参数已拼完整、解析好） */
+export interface ToolCall { id: string; name: string; args: unknown }
+
+/** 图片（base64，不带 data: 前缀） */
+export interface ImagePart { mediaType: string; data: string }
+
+/** 对话消息。tool 消息是工具执行结果，靠 callId 对上是哪次调用。 */
+export type ChatMessage =
+  | { role: "system"; content: string }
+  | { role: "user"; content: string; images?: ImagePart[] }
+  | { role: "assistant"; content: string; reasoning?: string; toolCalls?: ToolCall[] }
+  | { role: "tool"; callId: string; content: string; isError?: boolean };
+
+/** 告诉模型有哪些工具可用（parameters 是 JSON Schema） */
+export interface ToolSpec { name: string; description: string; parameters: Record<string, unknown> }
+
+export type Effort = "low" | "medium" | "high" | "max";
+
+export interface ChatRequest {
+  model: string;
+  messages: ChatMessage[];
+  tools?: ToolSpec[];
+  effort?: Effort;
+  maxTokens?: number;
+  signal?: AbortSignal;
+}
+
+export interface Usage {
+  inputTokens: number;
+  outputTokens: number;
+  /** 命中缓存的输入 token 数（底栏“缓存命中”用） */
+  cachedTokens: number;
+}
+
+/** 流式事件：内核逐个消费，转成协议里的 step / answer 事件 */
+export type StreamEvent =
+  | { type: "text"; text: string }
+  | { type: "reasoning"; text: string }
+  | { type: "tool_call"; call: ToolCall }
+  | { type: "usage"; usage: Usage }
+  | { type: "done"; stopReason: "end" | "tool_use" | "max_tokens" | "other" };
+
+export interface Provider {
+  readonly id: string;
+  stream(req: ChatRequest): AsyncIterable<StreamEvent>;
+}
+
+/** 三种接口格式 */
+export type ProviderKind = "openai-chat" | "anthropic" | "openai-responses";
+
+/** 用户配置里的一条模型服务。新增服务 = 加一条配置，不用改代码。 */
+export interface ProviderConfig {
+  id: string;
+  kind: ProviderKind;
+  baseUrl: string;
+  apiKey: string;
+  /** 额外请求头（有些中转站需要） */
+  headers?: Record<string, string>;
+}
+
+export class ProviderError extends Error {
+  readonly status: number;
+  readonly body: string;
+  constructor(status: number, body: string) {
+    super(`模型服务返回 ${status}: ${body.slice(0, 300)}`);
+    this.status = status;
+    this.body = body;
+  }
+}

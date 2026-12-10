@@ -1,0 +1,24 @@
+{
+  "name": "@kite/electron",
+  "productName": "Kite",
+  "version": "0.0.1",
+  "description": "Kite 桌面版（Electron 壳）",
+  "author": "Kite",
+  "private": true,
+  "main": "out/main.cjs",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "start": "node scripts/build.mjs && electron .",
+    "pack:win": "node scripts/build.mjs && electron-builder --win zip --x64 --publish never",
+    "pack:mac": "node scripts/build.mjs && electron-builder --mac --publish never"
+  },
+  "dependencies": {
+    "@kite/cli": "*",
+    "@kite/core": "*",
+    "@kite/server": "*"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  }
+}

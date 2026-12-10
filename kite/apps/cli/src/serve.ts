@@ -1,0 +1,68 @@
+/**
+ * `kite serve`：不开终端界面，只起内核 HTTP/SSE 服务，给桌面端/手机端连。
+ * 用法：kite serve [--port 4317] [--host 127.0.0.1] [--token xxx] [--demo] [--origin http://localhost:5173]
+ * 不给 --token 时自动生成一个随机令牌并打印（对外监听时必须有令牌）。
+ * 非演示模式（或加 --register）会登记为“本机共享后台服务”（~/.kite/daemon.json），
+ * 终端 `kite` / `kite exec` 和桌面端启动时自动发现并连上它；已有活着的服务时直接退出，不起第二个。
+ * 共享服务负责会话存盘（每回合结束存一次），各终端不再各自存。
+ */
+import { randomBytes } from "node:crypto";
+import { join } from "node:path";
+import { Kernel, SessionStore } from "@kite/core";
+import { createServer, writeLock, removeLock, discover, lockPath } from "@kite/server";
+import { resolveFromDisk, kiteHome } from "./config.ts";
+import { demoProvider, demoRegistry } from "./demo.ts";
+
+export interface ServeArgs { port: number; host: string; token?: string; demo: boolean; origin?: string; /** 演示模式也登记为共享服务（测试用） */ register?: boolean }
+
+/** 解析 serve 子命令的参数（纯函数，便于测试） */
+export function parseServeArgs(argv: string[]): ServeArgs {
+  const a: ServeArgs = { port: 4317, host: "127.0.0.1", demo: false };
+  for (let i = 0; i < argv.length; i++) {
+    const k = argv[i];
+    const v = () => { const x = argv[++i]; if (x === undefined) throw new Error(`${k} 后面缺少值`); return x; };
+    if (k === "--port") { a.port = Number(v()); if (!Number.isInteger(a.port) || a.port < 0 || a.port > 65535) throw new Error("端口不合法"); }
+    else if (k === "--host") a.host = v();
+    else if (k === "--token") a.token = v();
+    else if (k === "--origin") a.origin = v();
+    else if (k === "--demo") a.demo = true;
+    else if (k === "--register") a.register = true;
+    else throw new Error(`不认识的参数 ${k}`);
+  }
+  return a;
+}
+
+export async function runServe(argv: string[]): Promise<void> {
+  const a = parseServeArgs(argv);
+  const register = !a.demo || !!a.register;
+  if (register) {
+    const other = await discover(lockPath(kiteHome()));
+    if (other) { console.log(`已有共享后台服务在运行：http://${other.host}:${other.port}（pid ${other.pid}），不再重复启动`); process.exit(0); }
+  }
+  const resolved = a.demo ? undefined : resolveFromDisk();
+  const providers = resolved ? resolved.providers : { demo: demoProvider() };
+  const loopback = a.host === "127.0.0.1" || a.host === "localhost" || a.host === "::1";
+  const token = a.token ?? (loopback && a.demo && !a.register ? undefined : randomBytes(16).toString("hex"));
+  const kernel = new Kernel({ providers, ...(a.demo ? { registry: demoRegistry() } : {}) });
+  const store = new SessionStore(join(kiteHome(), "sessions"));
+  if (!a.demo) { // 共享服务统一存盘：回合结束、历史写完后存一次
+    kernel.subscribe((e) => {
+      if (e.type === "turn.finished") void kernel.idle(e.sessionId).then(() => store.save(kernel.snapshot(e.sessionId))).catch(() => {});
+    });
+  }
+  const server = createServer({ kernel, models: resolved?.models ?? [], store, ...(token ? { token } : {}), ...(a.origin ? { allowOrigin: a.origin } : {}) });
+  const listen = (port: number) => new Promise<void>((ok, bad) => { server.once("error", bad); server.listen(port, a.host, () => { server.off("error", bad); ok(); }); });
+  try { await listen(a.port); } catch (e) {
+    // 共享服务：默认端口被占就换个随机端口（客户端从锁文件读端口，不受影响）
+    if (register && (e as NodeJS.ErrnoException).code === "EADDRINUSE" && a.port !== 0) await listen(0); else throw e;
+  }
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : a.port;
+  if (token && register) { // 登记为本机共享后台服务，终端/桌面可自动发现
+    writeLock({ pid: process.pid, port, host: a.host, token, startedAt: Date.now() }, lockPath(kiteHome()));
+    const bye = () => { removeLock(process.pid, lockPath(kiteHome())); process.exit(0); };
+    process.on("SIGINT", bye); process.on("SIGTERM", bye);
+  }
+  console.log(`Kite 内核已启动：http://${a.host}:${port}${token ? `\n令牌：${token}` : ""}`);
+  if (!loopback) console.log("注意：正在对外监听，请务必保管好令牌。");
+}

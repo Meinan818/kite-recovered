@@ -1,0 +1,20 @@
+{
+  "name": "@kite/cli",
+  "version": "0.0.1",
+  "type": "module",
+  "bin": {
+    "kite": "src/main.tsx"
+  },
+  "main": "src/main.tsx",
+  "dependencies": {
+    "ink": "^8.0.0",
+    "react": "^19.3.0",
+    "string-width": "^8.0.0",
+    "chalk": "^6.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.0",
+    "ink-testing-library": "^4.0.0",
+    "tsx": "^4.20.0"
+  }
+}

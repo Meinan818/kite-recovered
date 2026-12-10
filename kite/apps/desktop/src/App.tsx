@@ -1,0 +1,677 @@
+/**
+ * Kite 桌面端主界面（v5）。
+ * 结构：标题栏 / 左栏（退后、调暗）/ 对话 / 输入区 / 右栏（悬浮内嵌玻璃面板）。
+ * v5 新增：欢迎页输入框居中、首发时连同小家伙弹簧滑到底；干活时输入框橙色旋转光边 + 暖光晕、背景光晕缓慢漂移；
+ * 审批面板从输入框上沿滑出（Enter 允许 / Esc 拒绝 / Ctrl+Enter 总是允许）；Ctrl+K 命令面板；模型下拉可用。
+ * 融合版第 2 步：标题栏按稿子重排（Logo 进左栏顶部、去掉中间搜索框、加主题按钮）；审批改为输入框原地长高变审批卡；
+ * 周期表式选模型（1–8 / 方向键 + 回车）；浅色主题 + 光带扫过的切换动画（View Transitions，按帧推进，录屏也稳定）。
+ * 动画做法不变：界面每帧按“当前时刻 t”重算样子（弹簧/缓动公式在 anim.ts，参数在 theme.ts 的 SPRING），
+ * 时间点来自真实事件和真实操作。
+ */
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import type { Command, Effort, KiteEvent } from "@kite/protocol";
+import { EFFORT_ORDER } from "@kite/assets";
+import { reduce, initial, type State } from "./store.ts";
+import { DEFAULT_LAYOUT, LIMITS, clamp as clampW, parse, type Layout } from "./layout.ts";
+import { connect } from "./client.ts";
+import { demoScript, DEMO_PROMPT, DEMO_WORKSPACE, MODELS, modelName, type Timed, type DemoRun } from "./demo.ts";
+import { now, setVirtual } from "./clock.ts";
+import { Spring, eo, lerp, prog, spr, clamp } from "./anim.ts";
+import { Icon, Canvas, Rich, Rim, Sheen, prettyModel, PERMISSION_LABEL, basename } from "./ui.tsx";
+import { drawMeter, drawMini, drawLogo, drawCursor, drawVial, drawHorizon } from "./pixels.ts";
+import { TurnView } from "./Thread.tsx";
+import { Panel, type TabIx } from "./Panel.tsx";
+import { Palette, type PalItem, type PalState } from "./Palette.tsx";
+import { PetStage } from "./PetStage.tsx";
+import { PetSettingsPop, drawCrabIcon } from "./PetSettings.tsx";
+import { petAgentOf, petPulses, parsePrefs, effectiveMotion, PREFS_KEY, DEFAULT_PREFS, type PetPrefs } from "./pets.ts";
+import { THEME, WIN_INSET, SPRING, rimAngle, applyTheme, savedTheme, themeName, THEME_KEY, type ThemeName } from "./theme.ts";
+
+type Side = "left" | "right";
+const LEVELS: [string, string][] = [["低", "快速回答，少想一点"], ["中", "平衡速度和深度"], ["高", "多想几步，更稳"], ["极高", "全力思考，啃硬骨头"]];
+const SLEEP_IDLE = 45; // 无操作多少秒后小猫睡着
+const sp = (dt: number, k: keyof typeof SPRING) => spr(dt, SPRING[k][0], SPRING[k][1]);
+const eio = (x: number) => (x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2); // 光带扫过用的缓入缓出（设计稿 eio）
+
+/** 界面里“何时发生了什么”的记录（不进 reducer：它们只影响动画，不是会话数据） */
+interface UI {
+  layout: Layout; L: Spring; R: Spring; press: Record<Side, number>;
+  key?: { at: number; k: string; label: string };
+  tab: TabIx; tabAt: number; manualTab: boolean;
+  pop: { open: boolean; at: number; closeAt: number; last: number; changed: boolean };
+  level: { from: number; to: number; at: number };
+  pal: PalState;
+  menu: { open: boolean; at: number; closeAt: number; sel: number; selAt: number; y: Spring; hv: number };
+  /** 主题切换：点按钮的时刻（按钮转一圈）、光带扫过的时段 */
+  theme: { name: ThemeName; at: number; sweep?: { at: number; dur: number; anim?: Animation; done?: boolean } };
+  apK: number;
+  /** 桌宠设置浮层 */
+  pset: { open: boolean; at: number; closeAt: number };
+  scareAt?: number; walk?: [number, number]; sleepAt?: number; lastAct: number;
+  drag?: { side: Side; x0: number; w0: number };
+  hover?: { side: Side; at: number }; leave?: { side: Side; at: number };
+  reset?: { side: Side; at: number };
+  cur: { x: number; y: number; at: number; shown: number; downs: number[] };
+  expanded: Set<string>; folds: Map<string, { open: boolean; at: number }>;
+  queue: Timed[]; seq: number; demo?: DemoRun; focusFile?: string;
+  toast?: { text: string; at: number; err?: boolean };
+  winW: number; chatH: number; dockH: number; compH: number;
+}
+
+const params = new URLSearchParams(location.search);
+const DEMO = params.has("demo"), REC = params.has("rec");
+
+export function App() {
+  const [s, dispatch] = useReducer(reduce, initial);
+  const [, force] = useReducer((x: number) => x + 1, 0);
+  const [text, setText] = useState("");
+  const api = useRef<ReturnType<typeof connect> | null>(null);
+  const sid = useRef("");
+  const sRef = useRef<State>(s); sRef.current = s;
+  const textRef = useRef(text); textRef.current = text;
+  const ta = useRef<HTMLTextAreaElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const chatRef = useRef<HTMLElement>(null);
+  const dockRef = useRef<HTMLDivElement>(null);
+  const compRef = useRef<HTMLDivElement>(null);
+  const t = now();
+
+  const ui = useRef<UI | null>(null);
+  if (!ui.current) {
+    const layout = DEMO ? DEFAULT_LAYOUT : parse(localStorage.getItem("kite.layout"));
+    const lv = EFFORT_ORDER.indexOf("medium");
+    ui.current = {
+      layout, L: new Spring(layout.leftOpen ? layout.left : 0), R: new Spring(layout.rightOpen ? layout.right : 0), press: { left: -9, right: -9 },
+      tab: 0, tabAt: -9, manualTab: false, pop: { open: false, at: -9, closeAt: -8, last: -9, changed: false }, level: { from: lv, to: lv, at: -9 },
+      pal: { open: false, at: -9, closeAt: -8, q: "", sel: 0, selAt: -9, y: new Spring(0) },
+      menu: { open: false, at: -9, closeAt: -8, sel: 0, selAt: -9, y: new Spring(0), hv: -1 },
+      theme: { name: themeName(), at: -9 }, apK: 0, pset: { open: false, at: -9, closeAt: -8 },
+      lastAct: t, cur: { x: -100, y: -100, at: -9, shown: -9, downs: [] }, expanded: new Set(), folds: new Map(), queue: [], seq: 0,
+      winW: innerWidth - WIN_INSET.side * 2, chatH: 800, dockH: 140, compH: 106,
+    };
+  }
+  const u = ui.current;
+  // 桌宠设置（存 localStorage kite.pets；动效默认跟随系统“减少动态效果”）
+  const [petPrefs, setPetPrefs] = useState<PetPrefs>(() => (DEMO ? { ...DEFAULT_PREFS } : parsePrefs(localStorage.getItem(PREFS_KEY))));
+  const [sysReduced, setSysReduced] = useState(() => matchMedia("(prefers-reduced-motion: reduce)").matches);
+  useEffect(() => { const m = matchMedia("(prefers-reduced-motion: reduce)"); const f = () => setSysReduced(m.matches); m.addEventListener("change", f); return () => m.removeEventListener("change", f); }, []);
+  const petSettings = useMemo(() => ({ ...petPrefs, motion: effectiveMotion(petPrefs.motion, sysReduced) }), [petPrefs, sysReduced]);
+  const savePetPrefs = (p: PetPrefs) => { setPetPrefs(p); if (!DEMO) localStorage.setItem(PREFS_KEY, JSON.stringify(p)); };
+  const onNight = useRef((n: number) => { document.documentElement.style.setProperty("--pet-night", String(n)); }).current;
+  const save = () => { if (!DEMO) localStorage.setItem("kite.layout", JSON.stringify(u.layout)); };
+  const act = () => { u.lastAct = now(); u.sleepAt = undefined; };
+  const toast = (text: string, err = false) => { u.toast = { text, at: now(), err }; };
+  const setTab = (i: TabIx, at = now(), manual = false) => { if (u.tab !== i) { u.tab = i; u.tabAt = at; } if (manual) u.manualTab = true; };
+
+  /* ---------- 事件进来：折叠进状态 + 驱动右栏自动跟随 ---------- */
+  const onEvent = (e: KiteEvent, at = now()) => {
+    dispatch({ type: "event", e, t: at });
+    if (e.type !== "usage") { u.lastAct = at; u.sleepAt = undefined; }
+    const auto = (i: TabIx) => { if (!u.manualTab) setTab(i, at); };
+    if (e.type === "turn.started") u.manualTab = false;
+    if (e.type === "step.started") { if (e.kind === "browse") auto(1); if (e.kind === "edit") auto(2); if (e.kind === "run") auto(3); }
+    if (e.type === "changes.updated" && e.files.length && u.tab !== 2) auto(2);
+    if (e.type === "turn.finished" && sRef.current.changes.length) auto(2);
+    if (e.type === "session.updated") { const i = EFFORT_ORDER.indexOf(e.effort); if (!u.pop.open && i >= 0) u.level = { from: i, to: i, at: -9 }; }
+    if (e.type === "notice") toast(e.text, e.level === "error");
+  };
+  const demoEmit = (e: Timed["e"], at = now()) => onEvent({ sessionId: "demo", seq: ++u.seq, at: Date.now(), ...e } as KiteEvent, at);
+  const pump = () => {
+    const tt = now();
+    while (u.queue.length && u.queue[0]!.at <= tt) { const q = u.queue.shift()!; demoEmit(q.e, q.at); }
+  };
+  const enqueue = (list: Timed[], base: number) => { u.queue.push(...list.map((x) => ({ at: base + x.at, e: x.e }))); u.queue.sort((a, b) => a.at - b.at); };
+
+  /* ---------- 帧循环（录屏模式下由外部 kiteSetT 逐帧推进） ---------- */
+  useEffect(() => {
+    if (REC) {
+      (window as unknown as { kiteSetT: (x: number) => void }).kiteSetT = (x: number) => { setVirtual(x); flushSync(() => { pump(); force(); }); };
+      return;
+    }
+    let raf = 0;
+    const loop = () => { pump(); force(); raf = requestAnimationFrame(loop); };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, []);
+
+  /* ---------- 连内核；?demo 时用模拟模型 ---------- */
+  useEffect(() => {
+    if (DEMO) {
+      demoEmit({ type: "session.updated", cwd: "~/projects/" + DEMO_WORKSPACE.project, model: { provider: "deepseek", model: "deepseek-v4-pro" }, effort: "medium", permission: "ask" });
+      if (!REC && !params.has("idle")) { const id = setTimeout(() => sendText(DEMO_PROMPT), 1400); return () => clearTimeout(id); }
+      return;
+    }
+    const base = params.get("server") ?? "http://127.0.0.1:7777"; const token = params.get("token") ?? undefined;
+    sid.current = params.get("session") ?? "";
+    let closed = false;
+    const open = (id: string) => { sid.current = id; api.current = connect(base, token, id, (e) => onEvent(e)); };
+    if (sid.current) open(sid.current);
+    else {
+      // 没指定会话：向内核新建一个（模型/目录可用 ?cwd= ?provider= ?model= 指定）
+      const q = token ? `?token=${encodeURIComponent(token)}` : "";
+      void fetch(`${base}/api/command${q}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ type: "session.create", cwd: params.get("cwd") ?? ".", model: { provider: params.get("provider") ?? "deepseek", model: params.get("model") ?? "deepseek-v4-pro" }, effort: "medium" }) })
+        .then((r) => r.json()).then((r: { sessionId?: string }) => { if (!closed && r.sessionId) open(r.sessionId); })
+        .catch(() => toast("连不上内核，请先运行 kite serve", true));
+    }
+    return () => { closed = true; api.current?.close(); };
+  }, []);
+
+  const send = (c: Command) => { if (api.current) void api.current.send(c); };
+  const sendText = (raw: string) => {
+    const msg = raw.trim(); if (!msg) return;
+    const at = now(); act();
+    setText(""); dispatch({ type: "user", text: msg, t: at });
+    if (DEMO) { if (!sRef.current.busy) { u.demo = demoScript(); enqueue(u.demo.before, at); } }
+    else send({ type: "message.send", sessionId: sid.current, text: msg });
+  };
+  const interrupt = () => {
+    act();
+    if (DEMO) { u.queue = []; demoEmit({ type: "turn.finished", turnId: "t1", reason: "interrupted" }); }
+    else send({ type: "turn.interrupt", sessionId: sid.current });
+  };
+  const revert = (path?: string) => { act(); if (DEMO) toast(path ? `已撤销 ${basename(path)}（演示）` : "已撤销全部改动（演示）"); else send({ type: "changes.revert", sessionId: sid.current, path }); };
+  const commit = () => { act(); if (DEMO) toast("已提交到 main（演示）"); else send({ type: "changes.commit", sessionId: sid.current }); };
+
+  /* ---------- 审批：Enter 允许 / Esc 拒绝 / Ctrl+Enter 总是允许 ---------- */
+  const reply = (allow: boolean, always = false) => {
+    const ap = sRef.current.approval; if (!ap) return;
+    const at = now(); act();
+    dispatch({ type: "approval.reply", allow, always, t: at });
+    if (DEMO) { if (u.demo) enqueue(allow ? u.demo.allowed : u.demo.denied, at); }
+    else send({ type: "approval.reply", sessionId: sid.current, approvalId: ap.id, allow, always });
+  };
+
+  /* ---------- 栏：收起 / 展开 / 拖宽 / 双击复原 ---------- */
+  const toggleSide = (side: Side, viaKey: boolean) => {
+    const at = now(); act();
+    const L = u.layout;
+    u.layout = side === "left" ? { ...L, leftOpen: !L.leftOpen } : { ...L, rightOpen: !L.rightOpen };
+    const sp2 = side === "left" ? u.L : u.R, open = side === "left" ? u.layout.leftOpen : u.layout.rightOpen;
+    sp2.to(at + 0.05, open ? u.layout[side] : 0);
+    u.press[side] = at;
+    if (viaKey) u.key = { at, k: side === "left" ? "B" : "J", label: (open ? "展开" : "收起") + (side === "left" ? "左栏" : "右栏") };
+    if (!u.layout.leftOpen && !u.layout.rightOpen) u.walk = [at + 0.8, at + 2.6]; // 地方变宽，螃蟹出去溜达一圈
+    save(); force();
+  };
+  const openSide = (side: Side) => { if (!(side === "left" ? u.layout.leftOpen : u.layout.rightOpen)) toggleSide(side, false); };
+  const startDrag = (side: Side) => (ev: React.PointerEvent) => {
+    ev.preventDefault(); act();
+    u.drag = { side, x0: ev.clientX, w0: side === "left" ? u.L.at(now()) : u.R.at(now()) };
+    const mv = (m: PointerEvent) => {
+      if (!u.drag) return;
+      const w = clampW(u.drag.w0 + (side === "left" ? m.clientX - u.drag.x0 : u.drag.x0 - m.clientX), LIMITS[side]);
+      u.layout = { ...u.layout, [side]: w, [side === "left" ? "leftOpen" : "rightOpen"]: true };
+      (side === "left" ? u.L : u.R).set(w);
+    };
+    const up = () => { u.drag = undefined; removeEventListener("pointermove", mv); removeEventListener("pointerup", up); save(); };
+    addEventListener("pointermove", mv); addEventListener("pointerup", up);
+  };
+  const resetSide = (side: Side) => {
+    const at = now(); act();
+    u.layout = { ...u.layout, [side]: DEFAULT_LAYOUT[side] };
+    (side === "left" ? u.L : u.R).to(at + 0.06, DEFAULT_LAYOUT[side]);
+    u.reset = { side, at }; u.scareAt = at; u.sleepAt = at + 1.0; // 两个小家伙被吓一跳，小猫随后伸个懒腰睡了
+    save();
+  };
+
+  /* ---------- 思考强度 ---------- */
+  const lvAt = (tt: number) => lerp(u.level.from, u.level.to, eo(prog(tt, u.level.at, 0.3)));
+  const setLevel = (i: number) => {
+    const at = now(); i = Math.max(0, Math.min(3, i));
+    u.level = { from: lvAt(at), to: i, at }; u.pop.last = at; u.pop.changed = true;
+    const effort = EFFORT_ORDER[i] as Effort;
+    if (!DEMO) send({ type: "session.setEffort", sessionId: sid.current, effort });
+  };
+  const openPset = () => { const at = now(); act(); closePop(); closeMenu(); u.pset = { open: true, at, closeAt: -9 }; };
+  const closePset = () => { if (u.pset.open) { u.pset.open = false; u.pset.closeAt = now(); } };
+  const openPop = () => { const at = now(); act(); closeMenu(); u.pop = { open: true, at, closeAt: -9, last: at, changed: false }; };
+  const closePop = () => { if (u.pop.open) { u.pop.open = false; u.pop.closeAt = now(); } };
+
+  /* ---------- 模型：周期表（4×2 格；1–8 / 方向键挑格子，回车确认；鼠标悬停 = 挑，点击 = 确认） ---------- */
+  const curModelIx = () => Math.max(0, MODELS.findIndex((m) => m.model === sRef.current.model?.model));
+  const openMenu = () => { const at = now(); act(); closePop(); const i = curModelIx(); u.menu = { ...u.menu, open: true, at, closeAt: -9, sel: i, selAt: at, hv: -1 }; };
+  const closeMenu = () => { if (u.menu.open) { u.menu.open = false; u.menu.closeAt = now(); } };
+  const moveMenu = (i: number) => { u.menu.sel = (i + MODELS.length) % MODELS.length; u.menu.hv = u.menu.sel; u.menu.selAt = now(); };
+  const pickModel = (i: number) => {
+    const m = MODELS[i]!; closeMenu(); act();
+    if (m.model === sRef.current.model?.model) return;
+    if (DEMO) { const c = sRef.current; demoEmit({ type: "session.updated", cwd: c.cwd, model: { provider: m.provider, model: m.model }, effort: c.effort, permission: c.permission }); }
+    else send({ type: "session.setModel", sessionId: sid.current, model: { provider: m.provider, model: m.model } });
+    toast(`已切换到 ${m.name}`);
+  };
+
+  /* ---------- 主题：浅色 / 深色，记住选择；切换时一道斜向光带从右往左扫过，扫过处换成新主题 ---------- */
+  const SWEEP = 1.3;
+  const setThemeNow = (name: ThemeName) => { applyTheme(name); u.theme.name = name; if (!DEMO) try { localStorage.setItem(THEME_KEY, name); } catch { /* 无痕模式 */ } };
+  const flipTheme = () => {
+    const at = now(); act();
+    if (u.theme.sweep && !u.theme.sweep.done) return; // 上一道光带还没扫完
+    const next: ThemeName = u.theme.name === "dark" ? "light" : "dark";
+    u.theme.at = at;
+    const doc = document as Document & { startViewTransition?: (cb: () => void) => { ready: Promise<void>; finished: Promise<void> } };
+    if (!doc.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) { setThemeNow(next); force(); return; }
+    const sw: NonNullable<UI["theme"]["sweep"]> = { at: at + 0.08, dur: SWEEP };
+    u.theme.sweep = sw;
+    // 旧画面截成快照（深色），新画面（浅色）是活的，用 clip-path 从右往左揭开；动画暂停，由帧循环按时刻推进
+    const w = window as unknown as { kiteVT?: string }; w.kiteVT = "pending"; // 录屏脚本等它变成 ready 再推进时间
+    const vt = doc.startViewTransition(() => { flushSync(() => { setThemeNow(next); force(); }); });
+    vt.ready.then(() => {
+      w.kiteVT = "ready";
+      const W = innerWidth, H = innerHeight, sk = (160 / 900) * H;
+      const poly = (x: number) => `polygon(${x + sk}px 0px, ${W}px 0px, ${W}px ${H}px, ${x - sk}px ${H}px)`;
+      sw.anim = document.documentElement.animate({ clipPath: [poly(W + sk + 100), poly(-sk - 100)] },
+        { duration: SWEEP * 1000, easing: "linear", fill: "both", pseudoElement: "::view-transition-new(root)" });
+      sw.anim.pause(); sw.anim.currentTime = eio(clamp(prog(now(), sw.at, sw.dur))) * sw.dur * 1000;
+    }).catch(() => { sw.done = true; });
+    vt.finished.finally(() => { sw.done = true; w.kiteVT = "done"; force(); });
+  };
+
+  /* ---------- 命令面板 ---------- */
+  const openPal = () => { const at = now(); act(); closePop(); closeMenu(); u.pal = { ...u.pal, open: true, at, closeAt: -9, q: "", sel: 0, selAt: at }; u.pal.y.set(36); };
+  const closePal = () => { if (u.pal.open) { u.pal.open = false; u.pal.closeAt = now(); setTimeout(() => ta.current?.focus(), 0); } };
+
+  /* ---------- 快捷键 ---------- */
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      act();
+      const mod = e.ctrlKey || e.metaKey, key = e.key.toLowerCase();
+      if (mod && key === "k") { e.preventDefault(); if (u.pal.open) closePal(); else openPal(); return; }
+      if (u.pal.open) return; // 面板自己的输入框处理按键
+      if (mod && key === "b") { e.preventDefault(); toggleSide("left", true); return; }
+      if (mod && key === "j") { e.preventDefault(); toggleSide("right", true); return; }
+      if (mod && key === "n") { e.preventDefault(); ta.current?.focus(); return; }
+      if (u.menu.open) {
+        const n = MODELS.length, col = 4;
+        if (/^[1-8]$/.test(e.key) && Number(e.key) <= n) { e.preventDefault(); moveMenu(Number(e.key) - 1); return; }
+        if (e.key === "ArrowRight" || (e.key === "Tab" && !e.shiftKey)) { e.preventDefault(); moveMenu(u.menu.sel + 1); return; }
+        if (e.key === "ArrowLeft" || (e.key === "Tab" && e.shiftKey)) { e.preventDefault(); moveMenu(u.menu.sel - 1); return; }
+        if (e.key === "ArrowDown") { e.preventDefault(); moveMenu(u.menu.sel + col < n ? u.menu.sel + col : u.menu.sel % col); return; }
+        if (e.key === "ArrowUp") { e.preventDefault(); moveMenu(u.menu.sel - col >= 0 ? u.menu.sel - col : Math.min(n - 1, u.menu.sel + col)); return; }
+        if (e.key === "Enter") { e.preventDefault(); pickModel(u.menu.sel); return; }
+        if (e.key === "Escape") { e.preventDefault(); closeMenu(); return; }
+      }
+      if (u.pset.open && e.key === "Escape") { e.preventDefault(); closePset(); return; }
+      if (u.pop.open) {
+        if (e.key === "Escape" || e.key === "Enter") { e.preventDefault(); closePop(); return; }
+        if (/^[1-4]$/.test(e.key)) { e.preventDefault(); setLevel(Number(e.key) - 1); return; }
+        if (e.key === "ArrowLeft") { e.preventDefault(); setLevel(Math.round(u.level.to) - 1); return; }
+        if (e.key === "ArrowRight" || e.key === "Tab") { e.preventDefault(); setLevel((Math.round(u.level.to) + 1) % 4); return; }
+      }
+      if (sRef.current.approval) {
+        // 输入框原地变成审批卡（输入的字保留，批完再出现）：回车 = 允许，Ctrl+回车 = 总是允许，Esc = 拒绝
+        if (e.key === "Enter" && mod) { e.preventDefault(); reply(true, true); return; }
+        if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); reply(true); return; }
+        if (e.key === "Escape") { e.preventDefault(); reply(false); return; }
+      }
+    };
+    addEventListener("keydown", k); return () => removeEventListener("keydown", k);
+  }, []);
+  // 演示录屏用的像素光标：跟着真实指针走
+  useEffect(() => {
+    if (!REC) return;
+    const mv = (e: PointerEvent) => { const tt = now(); if (tt - u.cur.at > 1.2) u.cur.shown = tt; u.cur = { ...u.cur, x: e.clientX, y: e.clientY, at: tt }; };
+    const dn = (e: PointerEvent) => { mv(e); u.cur.downs = [...u.cur.downs.slice(-4), now()]; };
+    addEventListener("pointermove", mv); addEventListener("pointerdown", dn);
+    return () => { removeEventListener("pointermove", mv); removeEventListener("pointerdown", dn); };
+  }, []);
+  // 桌宠设置浮层：点外面收起
+  useEffect(() => {
+    const dn = (e: PointerEvent) => { if (u.pset.open && !(e.target as HTMLElement | null)?.closest?.(".pset")) closePset(); };
+    addEventListener("pointerdown", dn); return () => removeEventListener("pointerdown", dn);
+  }, []);
+  useEffect(() => { const r = () => { u.winW = innerWidth - WIN_INSET.side * 2; }; addEventListener("resize", r); return () => removeEventListener("resize", r); }, []);
+  // 量对话区和输入区的高度（欢迎页居中要用）；对话变长时贴底滚动（用户往上翻了就不打扰）
+  const lastH = useRef(0);
+  useLayoutEffect(() => {
+    if (chatRef.current) u.chatH = chatRef.current.offsetHeight;
+    if (dockRef.current) u.dockH = dockRef.current.offsetHeight;
+    if (compRef.current && u.apK <= 0.001) u.compH = compRef.current.offsetHeight; // 审批变形时高度是算出来的，不回量
+    const el = scroller.current; if (!el) return;
+    if (el.scrollHeight !== lastH.current) { if (lastH.current - el.scrollTop - el.clientHeight < 80) el.scrollTop = el.scrollHeight; lastH.current = el.scrollHeight; }
+  });
+
+  /* ==================== 每帧算样子 ==================== */
+  const sw = u.theme.sweep;
+  if (sw?.anim && !sw.done) { const p0 = prog(t, sw.at, sw.dur); if (p0 >= 1) sw.anim.finish(); else sw.anim.currentTime = eio(clamp(p0)) * sw.dur * 1000; }
+  const swP = sw && !sw.done ? clamp(prog(t, sw.at, sw.dur)) : -1; // 光带进度（-1 = 没在扫）
+  if (u.pop.open && t > u.pop.last + (u.pop.changed ? 0.8 : 3.2)) { u.pop.open = false; u.pop.closeAt = u.pop.last + (u.pop.changed ? 0.8 : 3.2); }
+  const L = Math.max(0, u.L.at(t)), R = Math.max(0, u.R.at(t));
+  const WIN_W = u.winW, LW0 = u.layout.left, RW0 = u.layout.right;
+  const mid = WIN_W - L - R - (R > 1 ? 10 : 0), cw = Math.min(mid - 56, Math.max(600, Math.min(780, mid - 160)));
+  const lk = clamp(L / Math.max(1, LW0)), rk = clamp(R / Math.max(1, RW0));
+  const last = s.turns[s.turns.length - 1];
+  const firstAt = s.turns[0]?.userAt ?? Infinity;
+  const sent = t >= firstAt;
+  const done = !!last?.finished;
+  const busy = s.busy;
+  const mode: "busy" | "done" | "idle" = busy ? "busy" : done && last?.reason === "done" && last.finishedAt !== undefined && t < last.finishedAt + 1.6 ? "done" : "idle";
+  if (!busy && u.sleepAt === undefined && t > u.lastAct + SLEEP_IDLE) u.sleepAt = u.lastAct + SLEEP_IDLE;
+  const lv = lvAt(t), li = Math.round(lv);
+  const pin = prog(t, u.pop.at, 0.3), pout = u.pop.closeAt > u.pop.at ? prog(t, u.pop.closeAt, 0.2) : 0, ps = eo(pin) * (1 - eo(pout));
+  const pS = sp(t - u.pop.at, "ui");
+  // 浮层方向：输入框在屏幕中间（欢迎页）时往下展开，在底部时往上展开；离输入框 14px（设计稿 below / compTop-14）
+  const popDown = !sent;
+  const dir = popDown ? -1 : 1;
+  const popAt: React.CSSProperties = popDown ? { top: u.compH + 14, bottom: "auto", transformOrigin: "20% 0" } : { bottom: "calc(100% + 14px)", top: "auto", transformOrigin: "20% 100%" };
+  const min_ = prog(t, u.menu.at, 0.24), mout = u.menu.closeAt > u.menu.at ? prog(t, u.menu.closeAt, 0.16) : 0, ms = eo(min_) * (1 - eo(mout));
+  const psetIn = prog(t, u.pset.at, 0.26), psetOut = u.pset.closeAt > u.pset.at ? prog(t, u.pset.closeAt, 0.18) : 0, psetV = eo(psetIn) * (1 - eo(psetOut)), psetS = sp(t - u.pset.at, "ui");
+  const pulses = petPulses(s);
+  const palV = u.pal.open ? eo(prog(t, u.pal.at, 0.28)) : u.pal.closeAt > 0 ? 1 - eo(prog(t, u.pal.closeAt, 0.18)) : 0;
+  const project = DEMO ? DEMO_WORKSPACE.project : basename(s.cwd || "") || "Kite";
+  const branch = DEMO ? DEMO_WORKSPACE.branch : undefined;
+  const title = !sent ? "新对话" : DEMO ? DEMO_WORKSPACE.title : (s.turns[0]?.user ?? "").slice(0, 14) + ((s.turns[0]?.user ?? "").length > 14 ? "…" : "");
+  const titleIn = sent ? eo(prog(t, firstAt + 0.1, 0.4)) : 1;
+  const model = s.model ? modelName(s.model.model, prettyModel) : "未选模型";
+  const modelIn = s.modelAt > 0 ? clamp(sp(t - s.modelAt, "ui")) : 1; // 选中后模型名上滑替换（ui 弹簧）
+  const ctxPct = s.usage ? (s.usage.used / s.usage.limit) * 100 : 0;
+  const addSum = s.changes.reduce((a, f) => a + f.added, 0), delSum = s.changes.reduce((a, f) => a + f.removed, 0);
+  const pressS = (side: Side) => { const p = prog(t, u.press[side], 0.18); return `scale(${p > 0 && p < 1 ? 1 - 0.12 * Math.sin(p * Math.PI) : 1})`; };
+  const runStep = last?.steps.find((x) => !x.done && x.kind === "run");
+  const lastRun = [...(last?.steps ?? [])].reverse().find((x) => x.kind === "run" && x.done);
+  const browsing = !!last?.steps.some((x) => !x.done && x.kind === "browse");
+  // 小家伙的惯性：输入框跟着栏移动，它们慢半拍
+  const center = (L - R) / 2, lagC = (Math.max(0, u.L.at(t, SPRING.lazy[0], SPRING.lazy[1])) - Math.max(0, u.R.at(t, SPRING.lazy[0], SPRING.lazy[1]))) / 2;
+
+  // 标题栏运行状态
+  const runFor = busy && last?.userAt !== undefined ? t - last.userAt : 0;
+  const doneFade = done && last?.finishedAt !== undefined ? 1 - prog(t, last.finishedAt + 3.5, 0.6) : 0;
+
+  // 欢迎页 → 对话：输入框从中间弹簧滑到底，欢迎内容上移、虚化、淡出
+  const wk = sent ? sp(t - firstAt, "soft") : 0;
+  const wOut = sent ? eo(prog(t, firstAt, 0.42)) : 0;
+  // 欢迎页输入框位置照搬稿子：输入框上沿在对话区高度的 372/810 处（标题在它上方 154px）
+  const centerOff = Math.max(0, u.chatH - 16 - u.dockH - Math.round(u.chatH * (372 / 810)));
+  const dockY = -(1 - wk) * centerOff;
+  const dockTop = u.chatH - 16 - u.dockH + dockY;
+
+  // 输入框光边：干活时橙色旋转光边 + 暖光晕；等审批时整圈变橙
+  const busyStart = last?.userAt ?? -9;
+  const busyK = busy ? eo(prog(t, busyStart + 0.15, 0.6)) : last?.finishedAt !== undefined ? 1 - eo(prog(t, last.finishedAt, 0.9)) : 0;
+  // 审批变形（设计稿 apS）：bouncy 弹簧长高，允许/拒绝后 ui 弹簧收回
+  const apK = s.approval ? sp(t - s.approval.at, "bouncy") : s.approvalDone ? Math.max(0, 1 - sp(t - s.approvalDone.doneAt, "ui")) : 0;
+  u.apK = apK;
+  const apAt = s.approval?.at ?? s.approvalDone?.at ?? -9;
+  const apShown = s.approval ?? s.approvalDone;
+  // 融合版：折射高光边慢转；地平线光闲冷、干活暖（中心混入螃蟹橙，完成后 2.5 秒退去），等审批时暖核更亮
+  const ang = rimAngle(t);
+  const hzWarm = (busy ? clamp(prog(t, busyStart, 1.2)) : last?.finishedAt !== undefined ? Math.max(0, 1 - prog(t, last.finishedAt, 2.5)) : 0) + (s.approval ? 0.4 * clamp(apK) : 0);
+  const chatW = Math.max(200, Math.round(WIN_W - L - R));
+  const footV = sent ? wk * lerp(0.55, 1, busyK) : 0; // 底栏：欢迎页隐藏，干活时淡淡浮出，完成后收淡
+
+  // 拖边提示：边线亮起螃蟹橙 + 宽度标签
+  const hov = u.drag?.side ?? u.hover?.side;
+  const glowIn = u.drag ? 1 : u.hover ? prog(t, u.hover.at, 0.2) : 0;
+  const glowOut = !hov && u.leave ? 1 - prog(t, u.leave.at, 0.3) : 0;
+  const glowSide = hov ?? u.leave?.side ?? "right";
+  const resetTag = u.reset && t < u.reset.at + 0.9;
+  const glow = Math.max(glowIn * (u.drag ? 0.85 : 0.45), glowOut * 0.45, resetTag ? 0.45 * (1 - prog(t, u.reset!.at + 0.4, 0.3)) : 0);
+  const splitX = glowSide === "left" ? L : WIN_W - R;
+  const wtagV = Math.max(u.drag ? 1 : u.hover ? prog(t, u.hover.at, 0.2) : 0, resetTag ? 1 - prog(t, u.reset!.at + 0.6, 0.3) : 0, glowOut);
+  const wtagText = resetTag ? `双击 · 复原 ${DEFAULT_LAYOUT[u.reset!.side]}` : `${Math.round(glowSide === "left" ? L : R)} px`;
+
+  // 快捷键键帽提示
+  const K = u.key;
+  let keysStyle: React.CSSProperties = { opacity: 0 };
+  let capDown = false;
+  if (K && t < K.at + 1.15) {
+    const sIn = spr(t - K.at + 0.12, 16, 0.6), out = prog(t, K.at + 0.85, 0.3);
+    keysStyle = { opacity: Math.min(1, sIn) * (1 - out), transform: `translateX(-50%) translateY(${(1 - sIn) * -12 - out * 6}px) scale(${lerp(0.9, 1, sIn)})` };
+    capDown = t < K.at + 0.16;
+  }
+  // 演示光标
+  const cursorV = REC ? Math.min(prog(t, u.cur.shown, 0.25), 1 - prog(t, u.cur.at + 0.9, 0.3)) : 0;
+  const cursorKind = u.drag || u.hover ? "resize" : "arrow";
+  const rip = u.cur.downs.map((a) => prog(t, a, 0.4)).find((p) => p > 0 && p < 1);
+  // 轻提示
+  const tv = u.toast ? Math.min(sp(t - u.toast.at, "ui"), 1 - prog(t, u.toast.at + 1.5, 0.3)) : 0;
+
+  const sessions = DEMO ? DEMO_WORKSPACE.sessions : [];
+  const tree = DEMO ? DEMO_WORKSPACE.tree : [];
+  const ph = s.approval ? "回车允许 · Esc 拒绝 · 也可以输入补充说明" : busy ? "Kite 正在干活… 可以随时补充要求" : done ? "提出后续要求…" : "描述你想做的事，@ 引用文件，/ 调用命令";
+
+  // 命令面板的条目
+  const palItems: PalItem[] = [
+    { id: "c-new", group: "命令", title: "新对话", icon: "plus", kbd: ["Ctrl", "N"], run: () => ta.current?.focus() },
+    { id: "c-left", group: "命令", title: "切换左栏", icon: "sideL", kbd: ["Ctrl", "B"], run: () => toggleSide("left", true) },
+    { id: "c-right", group: "命令", title: "切换右栏", icon: "sideR", kbd: ["Ctrl", "J"], run: () => toggleSide("right", true) },
+    { id: "c-model", group: "命令", title: "切换模型", sub: model, icon: "model", run: () => openMenu() },
+    { id: "c-effort", group: "命令", title: "思考强度", sub: LEVELS[li]![0], icon: "lightning", kbd: ["Tab"], run: () => openPop() },
+    { id: "c-pets", group: "命令", title: "桌宠设置", sub: "/pets", icon: "gear", run: () => setTimeout(openPset, 120) },
+    { id: "c-theme", group: "命令", title: u.theme.name === "dark" ? "切到浅色主题" : "切到深色主题", icon: u.theme.name === "dark" ? "sun" : "moon", run: () => setTimeout(flipTheme, 200) },
+    { id: "c-diff", group: "命令", title: "查看改动", sub: s.changes.length ? `${s.changes.length} 个文件` : undefined, icon: "diff", run: () => { openSide("right"); setTab(2, now(), true); } },
+    { id: "c-term", group: "命令", title: "打开终端", icon: "term", run: () => { openSide("right"); setTab(3, now(), true); } },
+    { id: "c-web", group: "命令", title: "打开浏览器", icon: "globe", run: () => { openSide("right"); setTab(1, now(), true); } },
+    { id: "c-commit", group: "命令", title: "提交改动", icon: "commit", run: commit },
+    { id: "c-undo", group: "命令", title: "撤销全部改动", icon: "undo", run: () => revert() },
+    { id: "s-cur", group: "会话", title, sub: busy ? "运行中" : "当前", icon: "clock", run: () => ta.current?.focus() },
+    ...sessions.map((x) => ({ id: "s-" + x.name, group: "会话" as const, title: x.name, sub: x.meta, icon: "clock" as const, run: () => toast(`打开会话「${x.name}」（演示）`) })),
+    ...Array.from(new Set([...s.changes.map((c) => c.path), ...tree.filter((p) => !p.endsWith("/"))])).map((p) => ({
+      id: "f-" + p, group: "文件" as const, title: basename(p), sub: p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : undefined, icon: "file" as const,
+      run: () => { openSide("right"); const changed = s.changes.some((c) => c.path === p); u.focusFile = p; setTab(changed ? 2 : 0, now(), true); },
+    })),
+  ];
+
+  return (
+    <>
+      <div className="aura" id="a1" style={{ transform: `translate(${Math.sin(t * 0.07) * 70}px,${Math.cos(t * 0.05) * 40}px)` }} />
+      <div className="aura" id="a2" style={{ transform: `translate(${Math.cos(t * 0.06) * 60}px,${Math.sin(t * 0.08) * 50}px)`, opacity: 0.42 + 0.25 * busyK }} />
+      <div className="aura" id="a3" style={{ transform: `translate(${Math.sin(t * 0.045 + 1) * 90}px,${Math.cos(t * 0.06) * 30}px)` }} />
+      <div className="grain" />
+      <div className="win" style={{ gridTemplateColumns: `${L}px 1fr ${R}px`, ["--cw" as string]: cw + "px", ["--dockH" as string]: u.dockH + "px" }}>
+        <Rim a={ang} style={{ zIndex: 6 }} />
+        {/* ---------- 标题栏（融合版：只在对话列上方；Logo 在左栏顶部，没有搜索框；右边主题 / 右栏 / 窗口按钮） ---------- */}
+        <header className="title">
+          {lk < 0.98 && <button className="ib" style={{ opacity: 1 - lk, transform: pressS("left"), marginLeft: -8 }} onClick={() => toggleSide("left", false)} title="展开左栏 Ctrl+B"><Icon name="sideL" color="currentColor" /></button>}
+          <span className="crumb">{project}</span><span className="sep">/</span>
+          <b className="crumb cur" style={{ opacity: titleIn, filter: titleIn < 1 ? `blur(${(1 - titleIn) * 4}px)` : undefined }}>{title}</b>
+          {busy && <span className="status run"><i style={{ opacity: 0.55 + 0.45 * Math.sin(t * 6) }} />{s.approval ? "等你批准" : "运行中"} <b>{runFor.toFixed(1)}s</b></span>}
+          {!busy && doneFade > 0 && last?.finishedAt !== undefined && <span className="status ok" style={{ opacity: doneFade }}><Icon name="checkCircle" size={12} color={THEME.t3} />完成 · {(last.finishedAt - (last.userAt ?? 0)).toFixed(1)}s</span>}
+          <span className="grow" />
+          <button className={"ib theme" + (Math.abs(t - u.theme.at) < 0.6 ? " hot" : "")} onClick={flipTheme} title={u.theme.name === "dark" ? "切到浅色" : "切到深色"}>
+            <Icon name={u.theme.name === "light" ? "sun" : "moon"} size={14} color="currentColor"
+              style={{ transform: `rotate(${u.theme.name === "light" ? (1 - sp(t - u.theme.at, "bouncy")) * -120 : 0}deg) scale(${1 - 0.15 * Math.sin(clamp(prog(t, u.theme.at - 0.05, 0.25)) * Math.PI)})` }} />
+          </button>
+          <button className={"ib" + (R > RW0 / 2 ? " on" : "")} style={{ transform: pressS("right") }} onClick={() => toggleSide("right", false)} title="右栏 Ctrl+J"><Icon name="sideR" color="currentColor" /></button>
+          <span style={{ width: 10, flex: "none" }} />
+          <span className="ib"><Icon name="minusLine" size={12} color="currentColor" /></span><span className="ib"><Icon name="squareLine" size={12} color="currentColor" /></span><span className="ib"><Icon name="xLine" size={12} color="currentColor" /></span>
+        </header>
+
+        {/* ---------- 左栏：退后一层，调暗；底部只留一行 ---------- */}
+        <aside className="side" style={{ opacity: lk }}>
+          <div className="sidein" style={{ width: Math.max(LW0, L), transform: `translateX(${(lk - 1) * 24}px)` }}>
+            <div className="brand"><Canvas w={26} h={12} draw={drawLogo} />Kite<span className="grow" />
+              <button className="ib" style={{ transform: pressS("left") }} onClick={() => toggleSide("left", false)} title="收起左栏 Ctrl+B"><Icon name="sideL" color="currentColor" /></button></div>
+            <button className="newbtn" onClick={() => ta.current?.focus()}><Icon name="plus" size={14} color="currentColor" />新对话<span className="kbd">Ctrl N</span></button>
+            <button className={"newbtn srch" + (palV > 0.01 ? " on" : "")} onClick={openPal}><Icon name="search" size={14} color="currentColor" />搜索<span className="kbd">Ctrl K</span></button>
+            <div className="grp"><span>{project.toUpperCase()}</span></div>
+            <div className="item on">
+              <span className={"dot" + (busy ? " live" : "")} style={{ opacity: busy ? Math.sin(t * 6) * 0.35 + 0.65 : 1 }} />
+              <span className="nm">{title}</span><span className="meta">{s.approval ? "待批准" : busy ? "运行中" : ""}</span>
+              {s.changes.length > 0 && <span className="sub"><span className="add">+{addSum}</span> <span className="del">−{delSum}</span></span>}
+            </div>
+            {sessions.map((x) => (
+              <div key={x.name} className="item">
+                <span className={"dot" + (x.state === "review" ? " rev" : "")} /><span className="nm">{x.name}</span><span className="meta">{x.meta}</span>
+              </div>
+            ))}
+            {DEMO && <>
+              <div className="grp"><span>其他项目</span></div>
+              {DEMO_WORKSPACE.projects.map((p) => <div key={p.name} className="item proj"><Icon name="folder" size={14} color="currentColor" /><span className="nm">{p.name}</span></div>)}
+            </>}
+            <div className="grow" />
+            <button className="sfoot" onClick={(e) => { e.stopPropagation(); if (u.pset.open) closePset(); else openPset(); }}><Icon name="gear" size={14} color="currentColor" />设置</button>
+          </div>
+        </aside>
+
+        {/* ---------- 中间对话 ---------- */}
+        <main className="chat" ref={chatRef}>
+          <Canvas className="hz" w={chatW} h={Math.round(u.chatH)} draw={(x) => drawHorizon(x, t, chatW / 2, dockTop + 6, hzWarm, busy ? 1 : 0)} />
+          {wOut < 1 && (
+            <div className="welcome" style={{ top: dockTop - 154, opacity: 1 - wOut, transform: `translateX(-50%) translateY(${-46 * wOut}px) scale(${1 - 0.04 * wOut})`, filter: wOut > 0.01 ? `blur(${wOut * 10}px)` : undefined }}>
+              <h1>今天做点什么？</h1>
+              <p>{project}{branch && <> · {branch}</>}</p>
+            </div>
+          )}
+          {wOut < 1 && (
+            <div className="wchips" style={{ top: dockTop + u.compH + 16, opacity: (1 - wOut) * (1 - Math.max(ps, ms)), pointerEvents: Math.max(ps, ms) > 0.05 ? "none" : undefined, transform: `translateX(-50%) translateY(${20 * wOut}px)`, filter: wOut > 0.01 ? `blur(${wOut * 8}px)` : undefined }}>
+              {["修一个 bug", "加个新功能", "补测试"].map((a, i) => (
+                <button key={a} className="wchip" style={{ opacity: eo(prog(t, 0.15 + i * 0.06, 0.4)) }} onClick={() => { setText(a + "："); ta.current?.focus(); }}>{a}</button>
+              ))}
+            </div>
+          )}
+
+          <div className="scroll" ref={scroller} style={{ visibility: sent ? "visible" : "hidden" }}>
+            <div className="thread" style={{ width: cw }}>
+              {s.turns.map((turn, i) => (
+                <TurnView key={turn.id} turn={turn} t={t} latest={i === s.turns.length - 1} changes={s.changes} changesAt={s.changesAt} browser={s.browser} 
+                  ui={{
+                    expanded: u.expanded, toggle: (id) => { if (u.expanded.has(id)) u.expanded.delete(id); else u.expanded.add(id); },
+                    folds: u.folds, fold: (id, open) => { u.folds.set(id, { open, at: now() }); act(); },
+                  }}
+                  onRevert={() => revert()} onView={() => { setTab(2, now(), true); openSide("right"); }} onCommit={commit} />
+              ))}
+            </div>
+          </div>
+
+          {/* 输入区：玻璃外壳里上面是审批面板（从上沿长出来），下面是输入框 */}
+          <div className="dock" ref={dockRef} style={{ transform: `translateX(-50%) translateY(${dockY}px)` }}>
+            <PetStage width={Math.round(cw)} fade={sent} agent={petAgentOf(s)} errors={pulses.errors} done={pulses.done} settings={petSettings} light={u.theme.name === "light"} rec={REC ? t : undefined} onNight={onNight} />
+            {psetV > 0.001 && <PetSettingsPop prefs={petPrefs} sysReduced={sysReduced} onChange={savePetPrefs} ang={ang}
+              style={{ ...(popDown ? { top: u.compH + 14 } : { bottom: "calc(100% + 14px)" }), opacity: psetV, transform: `translateY(${(1 - psetS) * 12 * dir}px) scale(${lerp(0.95, 1, psetS)})`, pointerEvents: u.pset.open ? undefined : "none", filter: psetV < 1 ? `blur(${(1 - psetV) * 4}px)` : undefined }} />}
+
+            {/* 思考强度浮层（玻璃） */}
+            {ps > 0.001 && (
+              <div className="pop" data-pet-zone style={{ ...popAt, opacity: ps, transform: `translateY(${((1 - pS) * 14 + eo(pout) * 6) * dir}px) scale(${lerp(0.94, 1, pS) - eo(pout) * 0.03})`, filter: ps < 1 ? `blur(${(1 - ps) * 5}px)` : undefined }}>
+                <Rim a={ang + 60} /><Sheen />
+                <div className="hd"><span>思考强度</span><span className="lv" style={{ color: li === 3 ? "var(--accent)" : "var(--t1)" }}>{LEVELS[li]![0]}</span></div>
+                <Canvas className="meter" w={340} h={84} draw={(x) => drawMeter(x, 340, 84, t, lv)} />
+                <div className="segs">
+                  <div className="pill2" style={{ left: `calc(${lv * 25}% + 2px)` }} />
+                  {LEVELS.map(([n], i) => <button key={n} style={{ color: i === li ? "var(--t1)" : "var(--t3)" }} onClick={() => setLevel(i)}>{n}</button>)}
+                </div>
+                <div className="ds">{LEVELS[li]![1]}</div>
+                <div className="pft"><span className="kbd">1–4</span>选择<span className="kbd">Tab</span>下一档<span className="kbd">Esc</span>关闭</div>
+              </div>
+            )}
+
+            {/* 模型：周期表（4×2 格，单色；当前模型符号橙 + 橙色 rim；挑中的格子加深、放大 4%、白色 rim） */}
+            {ms > 0.001 && (() => {
+              const S = sp(t - u.menu.at, "bouncy"), cur = curModelIx(), hv = u.menu.hv, foot = MODELS[hv >= 0 ? hv : cur]!;
+              return (
+                <div className="mpop" data-pet-zone style={{ ...popAt, opacity: ms, transform: `translateY(${(1 - S) * 10 * dir}px) scale(${lerp(0.94, 1, S) - eo(mout) * 0.03})`, filter: ms < 1 ? `blur(${(1 - ms) * 5}px)` : undefined }}>
+                  <Rim a={ang + 60} /><Sheen />
+                  <div className="hd"><span>选择模型</span><span>1–{MODELS.length} · 回车确认</span></div>
+                  <div className="grid">
+                    {MODELS.map((m, i) => {
+                      const ts = sp(t - u.menu.at - 0.03 - i * 0.025, "ui"), on = i === cur, hov = i === hv;
+                      return (
+                        <button key={m.model} className={"el" + (hov ? " hv" : "") + (on ? " on" : "")} style={{ opacity: clamp(ts), transform: `translateY(${(1 - ts) * 8}px) scale(${lerp(0.9, 1, ts) + (hov ? 0.04 : 0)})` }}
+                          onPointerMove={() => { if (u.menu.hv !== i) moveMenu(i); }} onClick={() => pickModel(i)}>
+                          <Rim a={ang * 1.5 + i * 40} style={{ opacity: on ? 1 : hov ? 0.8 : 0 }}
+                            bg={on ? `conic-gradient(from ${(ang * 1.5).toFixed(1)}deg, var(--accent-a), var(--accent) 60deg, var(--accent-a) 120deg, var(--accent-a) 220deg, var(--accent-hi) 260deg, var(--accent-a) 300deg)` : undefined} />
+                          <span className="no">{m.ctx}</span><span className="tg">{m.tag}</span>
+                          <span className="sy">{m.sym}</span><span className="nm">{m.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="ft"><b>{foot.name}</b> · {foot.desc}</div>
+                </div>
+              );
+            })()}
+
+            <div className={"shell" + (busyK > 0.01 ? " busy" : "") + (apK > 0.01 ? " ask" : "")}>
+              <div className="comp" ref={compRef} style={apK > 0.001 ? { height: Math.max(u.compH, lerp(u.compH, u.compH + 46, apK)) } : undefined}>
+                <Sheen />
+                <div className="lampspill" />
+                <Rim a={ang + 120} style={{ zIndex: 3 }} bg={apK > 0.02 ? `conic-gradient(from ${(ang * 2).toFixed(1)}deg, var(--accent-a) 0deg, var(--accent) 50deg, var(--accent-a) 100deg, var(--accent-a) 180deg, var(--accent-hi) 230deg, var(--accent-a) 280deg)` : undefined} />
+                {/* 上下文试管：输入框左侧内沿一根细液面（替代上下文环） */}
+                <span className="vial" title={s.usage ? `上下文 ${Math.round(ctxPct)}% · ${s.usage.used.toLocaleString()} / ${s.usage.limit.toLocaleString()} tok · 到 80% 自动压缩` : "上下文 0%"}>
+                  <Canvas w={14} h={Math.max(24, u.compH - 20)} draw={(x) => drawVial(x, 14, Math.max(24, u.compH - 20), t, ctxPct / 100, busy)} />
+                </span>
+                <div className="cin" style={apK > 0.001 ? { opacity: clamp(1 - apK), transform: `translateY(${-apK * 10}px)`, pointerEvents: apK > 0.5 ? "none" : undefined } : undefined}>
+                <textarea ref={ta} className="ph" value={text} placeholder={ph} rows={1}
+                  onChange={(e) => { setText(e.target.value); act(); }}
+                  onKeyDown={(e) => {
+                    if (u.menu.open || u.pal.open) return;
+                    if (e.key === "Enter" && !e.shiftKey && !u.pop.open && !sRef.current.approval && !e.ctrlKey) { e.preventDefault(); sendText(text); }
+                    if (e.key === "Tab" && !text && !u.pop.open) { e.preventDefault(); e.stopPropagation(); openPop(); }
+                  }} />
+                <div className="row">
+                  <button className="pill sq" title="附件"><Icon name="plus" /></button>
+                  <button className={"pill" + (ms > 0.01 ? " hot" : "")} onClick={() => (u.menu.open ? closeMenu() : openMenu())}>
+                    <Icon name="model" size={13} />
+                    <span style={{ opacity: modelIn, filter: modelIn < 1 ? `blur(${(1 - modelIn) * 4}px)` : undefined, display: "inline-block", transform: `translateY(${(1 - modelIn) * 4}px)` }}>{model}</span>
+                  </button>
+                  <button className={"pill" + (ps > 0.01 ? " hot" : "")} onClick={() => (u.pop.open ? closePop() : openPop())}><Canvas w={18} h={12} draw={(x) => drawMini(x, lv)} />{LEVELS[li]![0]}</button>
+                  {s.changes.length > 0 && <span className="pill ctx"><Icon name="at" size={12} />{basename(s.changes[0]!.path)}{s.changes.length > 1 && <span className="mute"> +{s.changes.length - 1}</span>}</span>}
+                  <button className={"send" + (busy ? " stop" : "") + (text.trim() ? " ready" : "")} onClick={() => (busy ? interrupt() : sendText(text))} title={busy ? "停止" : "发送"}>
+                    <Icon name={busy ? "stop" : "arrow"} size={busy ? 13 : 16} color={THEME.ink} />
+                  </button>
+                </div>
+                </div>
+                {/* 审批卡：输入框原地长高（106→152）变成它，内容从下方浮入，rim 变橙；允许/拒绝后反向收回 */}
+                {apShown && apK > 0.02 && (
+                  <div className="appr" style={{ opacity: clamp(apK), transform: `translateY(${(1 - apK) * 14}px)`, pointerEvents: s.approval ? undefined : "none" }}>
+                    <div className="h"><Icon name="shield" size={16} color={THEME.accent} />{apShown.command ? "运行这条命令？" : "允许这个操作？"}</div>
+                    {apShown.command && <div className="cmd"><span>$ </span>{apShown.command}</div>}
+                    <div className="ds">{apShown.description}</div>
+                    <div className="btns">
+                      <button className="btn" onClick={() => reply(false)} title="Esc">拒绝</button>
+                      <button className="btn" onClick={() => reply(true, true)} title="Ctrl+回车">总是允许</button>
+                      <button className="btn pri" onClick={() => reply(true)}>允许 <kbd>⏎</kbd></button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="foot" style={{ opacity: footV }}>
+              <span><b>{s.usage ? s.usage.tps.toFixed(1) : "—"}</b> tok/s</span><span>缓存 <b>{s.usage ? Math.round(s.usage.cache * 100) : 0}%</b></span>
+              <span className="grow" /><button className={"fx petpill" + (psetV > 0.01 ? " on" : "")} onClick={(e) => { e.stopPropagation(); if (u.pset.open) closePset(); else openPset(); }}><Canvas w={13} h={8} draw={drawCrabIcon} />桌宠</button><span className="fx"><Icon name="lock" size={11} />{PERMISSION_LABEL[s.permission]}</span>{branch && <span className="fx"><Icon name="branch" size={11} />{branch}</span>}
+            </div>
+          </div>
+        </main>
+
+        {/* ---------- 右栏：悬浮内嵌玻璃面板 ---------- */}
+        <div className="panelwrap" style={{ opacity: Math.min(1, rk * 1.3) }}>
+          <div style={{ width: Math.max(RW0, R), height: "100%", transform: `translateX(${(1 - rk) * 30}px)` }}>
+            <Panel t={t} tab={u.tab} tabAt={u.tabAt} onTab={(i) => { act(); setTab(i, now(), true); }}
+              tree={tree} changes={s.changes} changesAt={s.changesAt} browser={s.browser} browsing={browsing}
+              term={s.termLines} running={runStep && !s.approval ? { title: runStep.title, at: runStep.startedAt } : undefined}
+              termDone={lastRun ? { ok: lastRun.ok, secs: (lastRun.durationMs ?? 0) / 1000 } : undefined}
+              project={project} branch={branch} width={R} focus={u.focusFile} onRevert={revert} onCommit={commit} />
+          </div>
+        </div>
+
+        {/* 拖边把手（看不见，鼠标靠近边线才亮） */}
+        {u.layout.leftOpen && <div className="grip" style={{ left: L - 4 }} onPointerDown={startDrag("left")} onDoubleClick={() => resetSide("left")}
+          onPointerEnter={() => { u.hover = { side: "left", at: now() }; }} onPointerLeave={() => { u.hover = undefined; u.leave = { side: "left", at: now() }; }} />}
+        {u.layout.rightOpen && <div className="grip" style={{ left: WIN_W - R - 4 }} onPointerDown={startDrag("right")} onDoubleClick={() => resetSide("right")}
+          onPointerEnter={() => { u.hover = { side: "right", at: now() }; }} onPointerLeave={() => { u.hover = undefined; u.leave = { side: "right", at: now() }; }} />}
+        <div id="splitR" style={{ left: splitX, opacity: glow }} />
+      </div>
+
+      <Palette st={u.pal} t={t} items={palItems}
+        onQuery={(q) => { u.pal.q = q; u.pal.sel = 0; u.pal.selAt = now(); force(); }}
+        onMove={(i) => { u.pal.sel = i; u.pal.selAt = now(); }}
+        onRun={(it) => { closePal(); it.run(); }} onClose={closePal} />
+
+      {/* 主题切换的棱镜光带：中心一道白色亮线，两侧一圈很淡的光谱色，只在扫过的 1.3 秒里出现 */}
+      {swP >= 0 && (() => {
+        const W = innerWidth, H = innerHeight, sk = (160 / 900) * H, e = eio(swP);
+        const x = lerp(W + sk + 100, -sk - 100, e), rot = (Math.atan2(2 * sk, H) * 180) / Math.PI, bo = swP > 0 && swP < 1 ? Math.sin(swP * Math.PI) : 0;
+        return <div id="bandw"><div id="band" style={{ left: x - 110, height: H + 200, opacity: bo, transform: `rotate(${rot}deg)` }} /><div id="bandline" style={{ left: x - 1, height: H + 200, opacity: bo * 0.9, transform: `rotate(${rot}deg)` }} /></div>;
+      })()}
+      <div id="keys" style={keysStyle}>
+        {(["Ctrl", K?.k ?? "B"] as const).map((c, i) => <span key={i} className={"cap" + (capDown ? " dn" : "")}>{c}</span>)}<span>{K?.label}</span>
+      </div>
+      <div id="wtag" style={{ opacity: wtagV, transform: `translate(${(REC ? u.cur.x : WIN_INSET.side + splitX) + 26}px,${(REC ? u.cur.y : 470) - 6}px)` }}>{wtagText}</div>
+      {u.toast && tv > 0.001 && <div className="toast" style={{ opacity: tv, transform: `translateX(-50%) translateY(${(1 - Math.min(1, tv)) * -10}px)`, filter: tv < 1 ? `blur(${(1 - tv) * 4}px)` : undefined }}><Icon name={u.toast.err ? "warning" : "checkCircle"} size={13} color={u.toast.err ? THEME.del : THEME.t2} /><Rich text={u.toast.text} /></div>}
+      {REC && <>
+        <div id="ripple" style={{ opacity: rip ? (1 - rip) * 0.8 : 0, transform: `translate(${u.cur.x}px,${u.cur.y}px) scale(${0.4 + (rip ?? 0)})` }} />
+        <Canvas className="gcur" w={cursorKind === "resize" ? 22 : 18} h={24} draw={(x) => drawCursor(x, cursorKind)} style={{ opacity: cursorV, transform: `translate(${u.cur.x - (cursorKind === "resize" ? 11 : 0)}px,${u.cur.y - (cursorKind === "resize" ? 8 : 0)}px)` }} />
+      </>}
+    </>
+  );
+}
