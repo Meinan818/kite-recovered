@@ -24,6 +24,18 @@ export function migrateModelId(model: string): string {
 /** 权限模式：底栏显示的那个 */
 export type PermissionMode = "ask" | "auto-edit" | "full-auto";
 
+/**
+ * 会话模式：normal 正常干活；plan 只读计划——后端真拦截一切写/执行类工具
+ * （含 MCP、general 子 agent），模型只能探索并产出计划，用户批准后才退出执行。
+ * 与权限模式正交：plan 里 full-auto 也拦。
+ */
+export type SessionMode = "normal" | "plan";
+
+/** 旧内核/旧存档兼容：不认识或缺失一律当 normal，不许崩 */
+export function normalizeSessionMode(v: unknown): SessionMode {
+  return v === "plan" ? "plan" : "normal";
+}
+
 /** 一个“活动步骤”的种类，决定前端用哪个图标 */
 export type StepKind = "think" | "read" | "search" | "browse" | "edit" | "run" | "other";
 
@@ -38,8 +50,26 @@ export type Command =
   | { type: "session.setPermission"; sessionId: string; mode: PermissionMode }
   | { type: "changes.revert"; sessionId: string; path?: string }
   | { type: "changes.commit"; sessionId: string; message?: string }
+  /** 列本会话检查点（每回合开始自动建一个）：结果以 checkpoints.updated 事件回来 */
+  | { type: "checkpoint.list"; sessionId: string }
+  /** 手动建一个检查点 */
+  | { type: "checkpoint.create"; sessionId: string; label?: string }
+  /**
+   * 倒带到某检查点（该回合开始前的工作区状态）。破坏性：快照之后新增的文件会被删、
+   * 被改/被删的会恢复，对话历史截断到该回合之前——前端发之前必须二次确认并明说。
+   * 内核倒带前自动建“倒带前”检查点，倒带本身可撤销。
+   */
+  | { type: "checkpoint.rewind"; sessionId: string; checkpointId: string }
   /** 取消主会话派出的某个后台子 agent */
-  | { type: "agent.cancel"; sessionId: string; agentId: string };
+  | { type: "agent.cancel"; sessionId: string; agentId: string }
+  /** 进入 Plan 模式（只读探索 + 出计划，写/执行被后端拦截） */
+  | { type: "plan.enter"; sessionId: string }
+  /** 批准计划：退出 Plan 并开始执行（有待批准计划且空闲时内核自动开执行回合） */
+  | { type: "plan.approve"; sessionId: string }
+  /** 不批准：留在 Plan；feedback 是修改意见（空闲时内核据此开修订回合，忙时记下下一轮告知模型） */
+  | { type: "plan.reject"; sessionId: string; feedback?: string }
+  /** 手动退出 Plan（不执行计划）；与批准的区别是不会自动开始干活 */
+  | { type: "plan.exit"; sessionId: string };
 
 /** 子 agent 模式：explore 只读探索（读/搜/网页），general 通用（可改文件、跑命令，沿用主会话权限） */
 export type AgentMode = "explore" | "general";
@@ -52,8 +82,11 @@ export interface ModelRef { provider: string; model: string }
 interface Base { sessionId: string; seq: number; at: number }
 
 export type KiteEvent = Base & (
-  /** 会话创建 / 设置变更（模型、思考强度、权限模式），前端据此刷新输入框和底栏 */
-  | { type: "session.updated"; cwd: string; model: ModelRef; effort: Effort; permission: PermissionMode }
+  /**
+   * 会话创建 / 设置变更（模型、思考强度、权限模式、会话模式），前端据此刷新输入框和底栏。
+   * mode 可选是为兼容旧内核（不发这个字段，前端按 normal 处理）；新内核必发。
+   */
+  | { type: "session.updated"; cwd: string; model: ModelRef; effort: Effort; permission: PermissionMode; mode?: SessionMode }
   /** 一般提示（提交成功、撤销完成、出错等），前端轻提示即可 */
   | { type: "notice"; level: "info" | "error"; text: string }
   | { type: "turn.started"; turnId: string }
@@ -76,8 +109,23 @@ export type KiteEvent = Base & (
   | { type: "terminal.output"; stepId: string; chunk: string }
   /** 计划（待办清单）更新：stepId 是那次 update_plan 调用的步骤，前端可把它收进计划块而不单独画一行 */
   | { type: "plan.updated"; stepId: string; items: PlanItem[] }
-  /** 底栏数字 */
-  | { type: "usage"; tokensPerSecond: number; cacheHitRate: number; contextUsed: number; contextLimit: number; /** 这一轮模型调用的输出 token（可选，前端累计“本回合 ↓”用） */ outputTokens?: number }
+  /** Plan 模式下模型提交了计划（update_plan），等用户批准/打回；前端据此亮出批准按钮 */
+  | { type: "plan.proposed"; items: PlanItem[] }
+  /** 用户打回计划（仍留在 Plan 模式），前端收起批准按钮 */
+  | { type: "plan.rejected" }
+  /**
+   * 底栏数字。旧字段是“最近一轮模型调用”的口径，保持不变；
+   * 累计字段是可选扩展，旧前端忽略即可。
+   */
+  | { type: "usage"; tokensPerSecond: number; cacheHitRate: number; contextUsed: number; contextLimit: number; /** 这一轮模型调用的输出 token（可选，前端累计“本回合 ↓”用） */ outputTokens?: number;
+      /** 这一轮的输入总量（含缓存命中）与命中数 */
+      inputTokens?: number; cachedTokens?: number;
+      /** 这一轮用的模型名与来源（主对话 / 压缩摘要 / 子 agent） */
+      model?: string; source?: UsageSource;
+      /** 本会话累计：真 usage 事件逐轮累加，含压缩与子 agent 调用 */
+      totals?: UsageTotals;
+      /** 本回合累计：回合开始清零；子 agent 在回合外完成时按记账时刻归入当时回合 */
+      turnTotals?: UsageTotals }
   | { type: "turn.finished"; turnId: string; reason: "done" | "interrupted" | "error"; error?: string }
   /**
    * 后台子 agent（发在主会话上）：主 agent 调 spawn_agent 后立即继续，子 agent 在子会话 childSessionId 里跑。
@@ -87,12 +135,67 @@ export type KiteEvent = Base & (
   /** 子 agent 当前在做什么（它的步骤标题），前端卡片上滚动显示 */
   | { type: "agent.progress"; agentId: string; text: string; steps: number }
   | { type: "agent.finished"; agentId: string; status: Exclude<AgentStatus, "running">; summary: string; durationMs: number }
+  /** 检查点清单（新到旧）：checkpoint.list / create / rewind 后发，前端据此画列表 */
+  | { type: "checkpoints.updated"; checkpoints: CheckpointInfo[] }
+  /** 倒带完成：恢复/删除/保留计数 + 历史怎么处理的（截断 / 恢复快照 / 分支不一致重置） */
+  | { type: "checkpoint.rewound"; checkpointId: string; safetyCheckpointId?: string; restored: number; deleted: number; kept: number; history: "truncated" | "restored" | "reset" }
 );
+
+/** 一次模型调用的来源：主对话 / 压缩摘要 / 子 agent */
+export type UsageSource = "main" | "compact" | "subagent";
+
+/**
+ * 用量累计（会话或回合）：由内核把每轮真 usage 事件逐轮累加，
+ * 不是“最后一轮”的快照。inputTokens 是含缓存命中的输入总量，
+ * cacheHitRate = cachedTokens / inputTokens（无输入时为 0）。
+ * 花费是按定价表算的估算（美元）：只有定价表里认得的模型才计价，
+ * 认不得的计入 unpricedCalls、只报 token；一次都没计上价时花费字段缺席，
+ * 混有时花费只含已计价部分，前端须结合 unpricedCalls 标注。
+ */
+export interface UsageTotals {
+  /** 模型调用次数（报了 usage 的才算） */
+  calls: number;
+  inputTokens: number;
+  cachedTokens: number;
+  outputTokens: number;
+  cacheHitRate: number;
+  /** 高峰 / 低谷时段的调用次数（按北京时间工作日峰谷划分） */
+  peakCalls: number;
+  offPeakCalls: number;
+  /** 模型不在定价表、没计价的调用次数 */
+  unpricedCalls: number;
+  /** 按来源拆的调用次数 */
+  bySource: Record<UsageSource, number>;
+  /** 估算花费（美元）：总 / 高峰部分 / 低谷部分 */
+  costUsd?: number;
+  peakCostUsd?: number;
+  offPeakCostUsd?: number;
+}
 
 /** 计划里的一项：待做 / 进行中 / 完成 */
 export interface PlanItem { text: string; status: "pending" | "in_progress" | "done" }
 
 export interface FileChange { path: string; added: number; removed: number; diff: string }
+
+/**
+ * 一个检查点（工作区快照）：每回合开始自动建，倒带 = 回到该回合开始前。
+ * status：ok 完整；degraded 有文件被排除（过大/读不了，倒带不碰它们，note 说明）；
+ * skipped 超上限没建起来（不能倒带，note 说明原因）——降级必须明说，不许装没事。
+ */
+export interface CheckpointInfo {
+  id: string;
+  /** 回合的用户原话摘要 / 手动标签 / “倒带前…” */
+  label: string;
+  kind: "turn" | "manual" | "pre-rewind";
+  createdAt: number;
+  status: "ok" | "degraded" | "skipped";
+  /** 快照存哪：git 仓库走 git 对象+临时 ref；非 git 走会话数据目录下的文件快照 */
+  backend?: "git" | "files";
+  fileCount: number;
+  totalBytes: number;
+  note?: string;
+  turnId?: string;
+}
 
 export type KiteEventType = KiteEvent["type"];
 

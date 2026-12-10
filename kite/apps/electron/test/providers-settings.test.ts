@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  saveApiKey, setupStatus, updateProvider, removeProvider, setDefaultModel,
+  saveApiKey, setupStatus, updateProvider, removeProvider, setDefaultModel, setCompactModel,
   resolveFetchTarget, secretsPath, PROVIDER_PRESETS, type Cipher,
 } from "../src/settings.ts";
 import { PROVIDER_PRESETS as CORE_PRESETS } from "@kite/providers";
@@ -138,4 +138,30 @@ test("resolveFetchTarget：入参校验、已有服务用已存 key、新填 key
   assert.throws(() => resolveFetchTarget(o, { provider: "../x" }), /服务名/);
   // 本机服务不需要 key
   assert.equal(resolveFetchTarget(o, { baseUrl: "http://localhost:11434/v1" }).apiKey, "");
+});
+
+test("setCompactModel：与主模型解耦——设/清只动 compactModel，改默认不动它", async () => {
+  const o = setup();
+  await saveApiKey(o, { provider: "deepseek", preset: "deepseek", key: "sk-test-1234", makeDefault: true, defaultModel: "deepseek-v4-pro" });
+  assert.deepEqual(setCompactModel(o, "deepseek/deepseek-flash"), { compactModel: "deepseek/deepseek-flash" });
+  let cfg = readCfg(o.configFile);
+  assert.equal(cfg.compactModel, "deepseek/deepseek-flash");
+  assert.equal(cfg.default, "deepseek/deepseek-v4-pro", "设压缩模型不动主模型");
+  const st = await setupStatus(o);
+  assert.equal(st.compactModel, "deepseek/deepseek-flash");
+  assert.equal(st.default, "deepseek/deepseek-v4-pro");
+  // 改主模型不误改压缩模型
+  setDefaultModel(o, "deepseek", "deepseek-flash");
+  cfg = readCfg(o.configFile);
+  assert.equal(cfg.default, "deepseek/deepseek-flash");
+  assert.equal(cfg.compactModel, "deepseek/deepseek-flash");
+  // 旧名迁移 + 校验
+  assert.deepEqual(setCompactModel(o, "deepseek/deepseek-reasoner"), { compactModel: "deepseek/deepseek-flash" });
+  assert.throws(() => setCompactModel(o, "deepseek/nope"), /不在服务/);
+  assert.throws(() => setCompactModel(o, "nope"), /服务\/模型/);
+  assert.throws(() => setCompactModel(o, "zzz/deepseek-flash"), /找不到服务/);
+  // 清除 → 同主模型
+  assert.deepEqual(setCompactModel(o, null), {});
+  assert.equal(readCfg(o.configFile).compactModel, undefined);
+  assert.equal((await setupStatus(o)).compactModel, undefined);
 });

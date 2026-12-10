@@ -3,7 +3,7 @@
 import React from "react";
 import { render } from "ink";
 import { join } from "node:path";
-import { Kernel, SessionStore } from "@kite/core";
+import { Kernel, SessionStore, readCacheLedger, formatCacheLedger } from "@kite/core";
 import type { KernelLike } from "@kite/core";
 import { connectShared } from "./shared.ts";
 import { App } from "./app.tsx";
@@ -20,13 +20,20 @@ if (process.argv[2] === "providers") {
   const { runProvidersCmd } = await import("./providers-cmd.ts");
   process.exit(await runProvidersCmd(process.argv.slice(3)));
 }
+if (process.argv[2] === "cache") {
+  // 缓存诊断：每轮命中率 + CacheAdvisor 决策（~/.kite/cache-ledger/*.jsonl）
+  const entries = readCacheLedger(join(kiteHome(), "cache-ledger"),
+    { ...(process.argv[3] ? { sessionId: process.argv[3] } : {}), limit: 50 });
+  console.log(formatCacheLedger(entries));
+  process.exit(0);
+}
 if (process.argv[2] === "exec") {
   const { parseExecArgs, runExec } = await import("./exec.ts");
   let ea; try { ea = parseExecArgs(process.argv.slice(3)); } catch (e) { console.error(e instanceof Error ? e.message : e); process.exit(2); }
-  let providers, model;
+  let providers, model, compactModel;
   if (ea.demo) { providers = { demo: demoProvider() }; model = { provider: "demo", model: "kite-demo" }; ea.cwd = await makeDemoProject(); }
   else {
-    try { const r = resolveFromDisk(); providers = r.providers; model = r.model; } catch (e) { console.error("配置有问题：" + (e instanceof Error ? e.message : e)); process.exit(1); }
+    try { const r = resolveFromDisk(); providers = r.providers; model = r.model; compactModel = r.compactModel; } catch (e) { console.error("配置有问题：" + (e instanceof Error ? e.message : e)); process.exit(1); }
     if (ea.model) { const [p, ...m] = ea.model.split("/"); model = { provider: p!, model: m.join("/") }; }
   }
   // 默认走共享后台服务；演示 / --standalone / 服务起不来时用进程内私有内核
@@ -34,14 +41,18 @@ if (process.argv[2] === "exec") {
   if (!ea.demo && !ea.standalone) {
     try { k = (await connectShared()).kernel; } catch (e) { process.stderr.write("连不上共享后台服务（" + (e instanceof Error ? e.message : String(e)) + "），改用私有内核\n"); }
   }
-  k ??= new Kernel({ providers, ...(ea.demo ? { registry: demoRegistry() } : {}) });
+  k ??= new Kernel({
+    providers, ...(ea.demo ? { registry: demoRegistry() } : {}),
+    ...(compactModel ? { compactModel } : {}),
+    ...(ea.demo ? {} : { cacheLedgerDir: join(kiteHome(), "cache-ledger") }),
+  });
   process.exit(await runExec(k, model, ea, (s) => process.stdout.write(s), (s) => process.stderr.write(s)));
 }
 const args = parseArgs(process.argv.slice(2));
 if (args.help) { console.log(HELP); process.exit(0); }
 
 let cwd = args.cwd;
-let providers, model, models;
+let providers, model, models, compactModel;
 if (args.demo) {
   cwd = await makeDemoProject();
   providers = { demo: demoProvider() };
@@ -50,7 +61,7 @@ if (args.demo) {
 } else {
   try {
     const r = resolveFromDisk();
-    ({ providers, model, models } = r);
+    ({ providers, model, models, compactModel } = r);
   } catch (e) {
     console.error("配置有问题：" + (e instanceof Error ? e.message : e));
     process.exit(1);
@@ -78,7 +89,11 @@ if (!args.demo && !args.standalone) {
   catch (e) { console.error("连不上共享后台服务（" + (e instanceof Error ? e.message : String(e)) + "），改用私有内核"); }
 }
 const shared = !!kernel;
-kernel ??= new Kernel({ providers, ...(contextLimit ? { contextLimit } : {}), ...(args.demo ? { registry: demoRegistry() } : {}) });
+kernel ??= new Kernel({
+  providers, ...(contextLimit ? { contextLimit } : {}), ...(args.demo ? { registry: demoRegistry() } : {}),
+  ...(compactModel ? { compactModel } : {}),
+  ...(args.demo ? {} : { cacheLedgerDir: join(kiteHome(), "cache-ledger") }),
+});
 let version = "0.0.1";
 try { version = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version ?? version; } catch { /* 用默认 */ }
 // 演示：默认“自动改文件”（跑命令仍要确认，和视频一致），思考强度高

@@ -3,7 +3,7 @@
  * 做法同 Codex / OpenCode 的前端：事件只追加，界面状态由 reducer 推出，重连补发也安全（按 seq 去重）。
  * 每个动作可带 t（界面时钟，秒）：动画全部“由时间算样子”，所以要记下每件事发生的时刻。
  */
-import { normalizeEffort, type KiteEvent, StepKind, Effort, PermissionMode, ModelRef, FileChange, PlanItem } from "@kite/protocol";
+import { normalizeEffort, normalizeSessionMode, type KiteEvent, StepKind, Effort, PermissionMode, ModelRef, FileChange, PlanItem, SessionMode, UsageTotals } from "@kite/protocol";
 
 /** 带时刻的一段（标题、思考原文、终端输出、回答片段都按段出现） */
 export interface Stamped { text: string; at: number }
@@ -38,6 +38,8 @@ export interface Turn {
 export interface Approval { id: string; description: string; command?: string; at: number }
 export interface State {
   lastSeq: number; cwd: string; model?: ModelRef; modelAt: number; effort: Effort; permission: PermissionMode;
+  /** 会话模式（旧内核不发 mode 时按 normal）；planProposed=已有待批准计划，亮批准按钮 */
+  mode: SessionMode; planProposed: boolean;
   turns: Turn[]; busy: boolean;
   /** 内核正在跑的回合 id：步骤事件不带 turnId，靠它归属，避免忙时新发的乐观回合把旧事件串走 */
   activeTurnId?: string;
@@ -50,9 +52,27 @@ export interface State {
   changes: FileChange[]; changesAt: number; terminal: string; termLines: Stamped[];
   browser?: { url: string; image: string; at: number };
   notice?: { level: "info" | "error"; text: string; at: number };
-  usage?: { tps: number; cache: number; used: number; limit: number };
+  usage?: { tps: number; cache: number; used: number; limit: number;
+    /** 内核逐轮累计（底栏用量面板用）；旧内核不发就没有 */
+    totals?: UsageTotals; turnTotals?: UsageTotals };
 }
-export const initial: State = { lastSeq: 0, cwd: "", modelAt: -9, effort: "high", permission: "ask", turns: [], busy: false, alwaysAllow: [], changes: [], changesAt: 0, terminal: "", termLines: [] };
+export const initial: State = { lastSeq: 0, cwd: "", modelAt: -9, effort: "high", permission: "ask", mode: "normal", planProposed: false, turns: [], busy: false, alwaysAllow: [], changes: [], changesAt: 0, terminal: "", termLines: [] };
+
+const fmtTok = (n: number) => n.toLocaleString("en-US");
+const fmtUsd = (n: number) => `$${n < 0.01 ? n.toFixed(4) : n.toFixed(2)}`;
+
+/** 一份用量累计 → 一行人话（底栏展开面板用；花费是估算，未知模型不编价） */
+export function usageLine(label: string, t: UsageTotals): string {
+  const extra = [
+    t.bySource.compact ? `含压缩 ${t.bySource.compact} 次` : "",
+    t.bySource.subagent ? `含子 agent ${t.bySource.subagent} 次` : "",
+  ].filter(Boolean).join("、");
+  const cost = t.costUsd === undefined
+    ? "花费未知（模型不在定价表）"
+    : `估算 ${fmtUsd(t.costUsd)}（高峰 ${fmtUsd(t.peakCostUsd ?? 0)} / 低谷 ${fmtUsd(t.offPeakCostUsd ?? 0)}）`
+      + (t.unpricedCalls ? `，另 ${t.unpricedCalls} 次未计价` : "");
+  return `${label} ${t.calls} 次调用${extra ? `（${extra}）` : ""} · 输入 ${fmtTok(t.inputTokens)}（命中 ${Math.round(t.cacheHitRate * 100)}%）· 输出 ${fmtTok(t.outputTokens)} · ${cost}`;
+}
 
 export type Action =
   | { type: "event"; e: KiteEvent; t?: number }
@@ -113,8 +133,11 @@ export function reduce(s: State, a: Action): State {
   switch (e.type) {
     case "session.updated": {
       const changed = !s.model || s.model.model !== e.model.model || s.model.provider !== e.model.provider;
-      return { ...s, cwd: e.cwd, model: e.model, modelAt: changed && s.model ? t : s.modelAt, effort: normalizeEffort(e.effort), permission: e.permission };
+      const mode = normalizeSessionMode(e.mode);
+      return { ...s, cwd: e.cwd, model: e.model, modelAt: changed && s.model ? t : s.modelAt, effort: normalizeEffort(e.effort), permission: e.permission, mode, planProposed: mode === "plan" ? s.planProposed : false };
     }
+    case "plan.proposed": return { ...s, planProposed: true };
+    case "plan.rejected": return { ...s, planProposed: false };
     case "notice": {
       const s2 = { ...s, notice: { level: e.level, text: e.text, at: t } };
       // 内核拒绝发送（忙/没配模型）只发 notice 不开回合：把乐观回合明确标记出错，不残留假回合
@@ -153,7 +176,9 @@ export function reduce(s: State, a: Action): State {
       const s2 = { ...s, terminal: (s.terminal + e.chunk).slice(-20000), termLines: appendLines(s.termLines, e.chunk, t, "newline", 400) };
       return patchStep(s2, e.stepId, (x) => ({ ...x, term: appendLines(x.term, e.chunk, t, "newline", 40) }));
     }
-    case "usage": return { ...s, usage: { tps: e.tokensPerSecond, cache: e.cacheHitRate, used: e.contextUsed, limit: e.contextLimit } };
+    case "usage": return { ...s, usage: { tps: e.tokensPerSecond, cache: e.cacheHitRate, used: e.contextUsed, limit: e.contextLimit,
+      ...(e.totals ? { totals: e.totals } : s.usage?.totals ? { totals: s.usage.totals } : {}),
+      ...(e.turnTotals ? { turnTotals: e.turnTotals } : s.usage?.turnTotals ? { turnTotals: s.usage.turnTotals } : {}) } };
     case "turn.finished": {
       const ap = s.approval;
       const isActive = !s.activeTurnId || s.activeTurnId === e.turnId;

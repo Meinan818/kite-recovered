@@ -7,14 +7,16 @@ import { randomUUID } from "node:crypto";
 import type { ImagePart, Provider } from "@kite/providers";
 import { readImages } from "./images.ts";
 import { createDefaultRegistry, type ToolRegistry } from "@kite/tools";
-import { migrateModelId, normalizeEffort, type Command, type KiteEvent, type ModelRef } from "@kite/protocol";
+import { migrateModelId, normalizeEffort, normalizeSessionMode, type Command, type KiteEvent, type ModelRef } from "@kite/protocol";
 import { runTurn, type Draft } from "./agent.ts";
 import { newSession, type Session } from "./session.ts";
 import { titleOf, type SessionSnapshot } from "./store.ts";
-import { planTool, PLAN_TOOL } from "./plan.ts";
+import { planTool, PLAN_TOOL, enterPlan, leavePlan, rejectPlan, inheritPlan } from "./plan.ts";
 import { contextLimitForModel } from "./model-limit.ts";
+import { appendCacheLedger, sealFrozen, verifyFrozen } from "./cache.ts";
 import { ToolRegistry as Registry } from "@kite/tools";
 import { agentTools, childPrompt, summarize, type AgentRecord, SPAWN_AGENT, WAIT_AGENT } from "./subagents.ts";
+import { CheckpointManager, type CheckpointLimits } from "./checkpoint.ts";
 import type { AgentMode } from "@kite/protocol";
 
 export interface KernelOptions {
@@ -30,6 +32,19 @@ export interface KernelOptions {
   contextLimit?: number;
   /** 是否给主会话 spawn_agent / wait_agent 两个工具（后台子 agent），默认 true */
   subagents?: boolean;
+  /**
+   * 压缩专用模型（与主模型解耦）：配置里单独配（compactModel），改主模型不误改它；
+   * 不给就同主模型。指向的服务不在 providers 里时回落主模型，不让压缩先崩。
+   */
+  compactModel?: ModelRef;
+  /** 缓存 ledger 落盘目录（每会话一个 JSONL，`kite cache` 查）；不给只记内存 */
+  cacheLedgerDir?: string;
+  /** 检查点存储目录（每会话一个子目录）；不给用 ~/.kite/checkpoints（KITE_HOME 可改） */
+  checkpointDir?: string;
+  /** 检查点上限覆盖（文件数/总大小/单文件/保留个数），不给用默认值 */
+  checkpointLimits?: Partial<CheckpointLimits>;
+  /** false 关闭每回合自动检查点（倒带也随之不可用）；默认开 */
+  checkpoints?: boolean;
 }
 
 const migrateRef = (m: ModelRef): ModelRef => m.provider.startsWith("deepseek") ? { ...m, model: migrateModelId(m.model) } : m;
@@ -57,6 +72,10 @@ export class Kernel implements KernelLike {
   private registry: ToolRegistry;
   /** 后台子 agent：agentId → 记录 */
   private agents = new Map<string, AgentRecord>();
+  /** 检查点管理器按会话挂 WeakMap，不往 Session 上加字段（与缓存/用量字段隔离） */
+  private checkpointManagers = new WeakMap<Session, CheckpointManager>();
+  /** 正在倒带的会话：期间不许发消息/再倒带，免得文件状态和历史对不上 */
+  private rewinding = new WeakSet<Session>();
   private agentToolList;
 
   constructor(opts: KernelOptions) {
@@ -95,10 +114,11 @@ export class Kernel implements KernelLike {
     const s = this.need(cmd.sessionId);
     switch (cmd.type) {
       case "message.send": {
+        if (this.rewinding.has(s)) { this.emit(s, { type: "notice", level: "error", text: "正在倒带，等它完成再发消息" }); return; }
         if (s.running) { this.emit(s, { type: "notice", level: "error", text: "上一个任务还在进行，先等它结束或中断" }); return; }
         const provider = this.opts.providers[s.model.provider];
         if (!provider) return void this.emit(s, { type: "notice", level: "error", text: `没有配置模型服务 ${s.model.provider}` });
-        this.startTurn(s, provider, this.withAgentNews(s, cmd.text), this.loadImages(s, cmd.attachments));
+        this.startTurn(s, provider, this.withAgentNews(s, cmd.text), this.loadImages(s, cmd.attachments), cmd.text);
         return;
       }
       case "turn.interrupt":
@@ -125,6 +145,48 @@ export class Kernel implements KernelLike {
       case "session.setModel": s.model = migrateRef(cmd.model); this.emitSettings(s); return;
       case "session.setEffort": s.effort = normalizeEffort(cmd.effort); this.emitSettings(s); return;
       case "session.setPermission": s.permission = cmd.mode; this.emitSettings(s); return;
+      case "plan.enter": {
+        if (!enterPlan(s)) { this.emit(s, { type: "notice", level: "info", text: "已经在 Plan 模式（只读探索，出计划等批准）" }); return; }
+        this.syncChildrenPlan(s, true); // 已在跑的子 agent 一并受限，免得 general 子 agent 绕过拦截
+        this.emitSettings(s);
+        this.emit(s, { type: "notice", level: "info", text: "已进入 Plan 模式：只读探索，写/执行会被拦截。计划出来后批准执行（/plan approve），或打回继续改（/plan reject 意见），/plan off 手动退出" });
+        return;
+      }
+      case "plan.approve": {
+        if (s.mode !== "plan") { this.emit(s, { type: "notice", level: "error", text: "当前不在 Plan 模式，没有可批准的计划" }); return; }
+        const willExecute = !s.running && !!s.planProposed?.length;
+        const provider = this.opts.providers[s.model.provider];
+        if (willExecute && !provider) { this.emit(s, { type: "notice", level: "error", text: `没有配置模型服务 ${s.model.provider}，计划未批准，仍在 Plan 模式` }); return; }
+        leavePlan(s, "approve");
+        this.syncChildrenPlan(s, false);
+        this.emitSettings(s);
+        if (willExecute && provider) {
+          this.emit(s, { type: "notice", level: "info", text: "计划已批准，开始执行" });
+          this.startTurn(s, provider, "请按上面已批准的计划开始执行：先用 update_plan 把第一步标为 in_progress，逐步做完并验证，最后汇报。");
+        } else this.emit(s, { type: "notice", level: "info", text: s.running ? "计划已批准，已退出 Plan 模式，继续执行" : "已退出 Plan 模式（没有待批准的计划，未自动开始执行）" });
+        return;
+      }
+      case "plan.reject": {
+        if (s.mode !== "plan") { this.emit(s, { type: "notice", level: "error", text: "当前不在 Plan 模式" }); return; }
+        const feedback = cmd.feedback?.trim();
+        const willRevise = !s.running && !!feedback;
+        const provider = this.opts.providers[s.model.provider];
+        if (willRevise && !provider) { this.emit(s, { type: "notice", level: "error", text: `没有配置模型服务 ${s.model.provider}，意见未送出，仍在 Plan 模式` }); return; }
+        rejectPlan(s, feedback, { feedbackInNote: !willRevise });
+        this.emit(s, { type: "plan.rejected" });
+        if (willRevise && provider) {
+          this.emit(s, { type: "notice", level: "info", text: "未批准，仍在 Plan 模式，按意见修订计划" });
+          this.startTurn(s, provider, `修改意见：${feedback}\n请据此修订计划（只读探索 + update_plan），不要执行写操作。`);
+        } else this.emit(s, { type: "notice", level: "info", text: feedback ? "未批准，修改意见已记下，仍在 Plan 模式（下一回合告知模型）" : "未批准，仍在 Plan 模式：直接说修改意见，或 /plan off 退出" });
+        return;
+      }
+      case "plan.exit": {
+        if (!leavePlan(s, "exit")) { this.emit(s, { type: "notice", level: "info", text: "当前不在 Plan 模式" }); return; }
+        this.syncChildrenPlan(s, false);
+        this.emitSettings(s);
+        this.emit(s, { type: "notice", level: "info", text: "已退出 Plan 模式（计划未执行）" });
+        return;
+      }
       case "changes.revert": {
         const n = await s.changes.revert(cmd.path);
         this.emit(s, { type: "changes.updated", files: await s.changes.list() });
@@ -141,6 +203,30 @@ export class Kernel implements KernelLike {
         }
         return;
       }
+      case "checkpoint.list": {
+        this.emit(s, { type: "checkpoints.updated", checkpoints: this.opts.checkpoints === false ? [] : await this.checkpointsOf(s).list() });
+        return;
+      }
+      case "checkpoint.create": {
+        if (this.opts.checkpoints === false) { this.emit(s, { type: "notice", level: "error", text: "检查点已关闭" }); return; }
+        if (s.running || this.rewinding.has(s)) { this.emit(s, { type: "notice", level: "error", text: "任务进行中不能建检查点，等回合结束" }); return; }
+        try {
+          const mgr = this.checkpointsOf(s);
+          const cp = await mgr.create({ label: cmd.label?.trim() || "手动检查点", kind: "manual", messageIndex: s.messages.length, generation: (await mgr.historyState()).branch });
+          this.emit(s, { type: "checkpoints.updated", checkpoints: await mgr.list() });
+          this.emit(s, { type: "notice", level: cp.status === "skipped" ? "error" : "info", text: cp.status === "skipped" ? `检查点没建起来：${cp.note}` : `已建检查点「${cp.label}」（${cp.fileCount} 个文件）${cp.note ? `；${cp.note}` : ""}` });
+        } catch (e) {
+          this.emit(s, { type: "notice", level: "error", text: `建检查点失败：${e instanceof Error ? e.message : e}` });
+        }
+        return;
+      }
+      case "checkpoint.rewind": {
+        if (this.opts.checkpoints === false) { this.emit(s, { type: "notice", level: "error", text: "检查点已关闭" }); return; }
+        if (s.running) { this.emit(s, { type: "notice", level: "error", text: "任务进行中不能倒带，先等它结束或中断" }); return; }
+        if (this.rewinding.has(s)) { this.emit(s, { type: "notice", level: "error", text: "正在倒带，等它完成" }); return; }
+        await this.rewind(s, cmd.checkpointId);
+        return;
+      }
     }
   }
 
@@ -150,7 +236,22 @@ export class Kernel implements KernelLike {
   /** 导出会话快照（存盘用） */
   snapshot(sessionId: string): SessionSnapshot {
     const s = this.need(sessionId);
-    return { id: s.id, cwd: s.cwd, model: s.model, effort: s.effort, permission: s.permission, messages: structuredClone(s.messages), savedAt: Date.now(), title: titleOf(s.messages) };
+    const messages = structuredClone(s.messages);
+    const savedAt = Date.now();
+    return {
+      id: s.id, cwd: s.cwd, model: s.model, effort: s.effort, permission: s.permission,
+      messages, savedAt, title: titleOf(s.messages),
+      // 冻结快照密封：resume 继承冻结前缀（sha256 逐条校验，见 cache.ts/store.ts）
+      ...(s.promptCache ? {
+        frozen: sealFrozen({
+          sessionId: s.id, cwd: s.cwd, prompt: s.promptCache,
+          promptPermission: s.promptPermission ?? s.permission, messages, savedAt,
+        }),
+      } : {}),
+      ...(s.appendix.size ? { pendingDeltas: s.appendix.peek() } : {}),
+      mode: s.mode,
+      ...(s.planProposed?.length ? { planProposed: structuredClone(s.planProposed) } : {}),
+    };
   }
 
   /** 从快照恢复一个会话（沿用原 id，所以继续存盘会覆盖同一个文件）。已存在同 id 的会话时直接返回它。 */
@@ -160,8 +261,24 @@ export class Kernel implements KernelLike {
       const s = newSession(snap.id, snap.cwd, migrateRef(snap.model), normalizeEffort(snap.effort));
       s.permission = snap.permission;
       s.messages = structuredClone(snap.messages);
+      // resume 继承冻结快照：密封校验通过才用旧冻结前缀（缓存 TTL 内不全 miss），
+      // 对不上（历史被改/cwd 变了/旧存档没有）就留空，首轮按新会话重拼
+      const check = verifyFrozen(snap.frozen, s.messages, s.cwd);
+      if (check.ok && snap.frozen) {
+        s.promptCache = snap.frozen.prompt;
+        s.promptPermission = snap.frozen.promptPermission;
+      }
+      s.appendix.restore(snap.pendingDeltas);
+      s.mode = normalizeSessionMode(snap.mode); // 旧存档没有 mode 按 normal；Plan 中存的盘恢复后仍只读受限
+      if (s.mode === "plan" && snap.planProposed?.length) s.planProposed = structuredClone(snap.planProposed);
+      s.lastRequestAt = snap.savedAt; // warmth 近似：存盘时刻当上次请求时刻
+      s.cacheLedger.push({
+        at: Date.now(), sessionId: s.id, kind: "frozen",
+        detail: check.ok ? "resume 继承冻结快照，前缀字节与上次一致" : `冻结快照未继承（${check.reason}），首轮重拼`,
+      });
       this.sessions.set(s.id, s);
       this.emitSettings(s);
+      if (s.planProposed?.length) this.emit(s, { type: "plan.proposed", items: s.planProposed });
     }
     return { sessionId: snap.id };
   }
@@ -180,11 +297,106 @@ export class Kernel implements KernelLike {
   /** 子 agent 记录（只读视图，测试和调试用） */
   agentsOf(parentId: string): AgentRecord[] { return [...this.agents.values()].filter((r) => r.parentId === parentId); }
 
+  /* ---- 检查点 / 倒带 ---- */
+  private checkpointsOf(s: Session): CheckpointManager {
+    let mgr = this.checkpointManagers.get(s);
+    if (!mgr) {
+      mgr = new CheckpointManager({ cwd: s.cwd, sessionId: s.id, baseDir: this.opts.checkpointDir, limits: this.opts.checkpointLimits });
+      this.checkpointManagers.set(s, mgr);
+    }
+    return mgr;
+  }
+
+  /**
+   * 回合开始建检查点（agent 的 onTurnStart 钩子）：拍工作区 + 记历史长度。
+   * 只给主会话建——子 agent 的改动在主回合检查点之后，倒带主回合一并回滚。
+   * 建不起来不挡回合，但必须明说（skipped/degraded 发 notice），不许装没事。
+   */
+  private async checkpointTurn(s: Session, turnId: string, label: string): Promise<void> {
+    try {
+      const mgr = this.checkpointsOf(s);
+      const cp = await mgr.create({
+        label: label.replace(/\s+/g, " ").trim().slice(0, 60) || "（空消息）",
+        kind: "turn", turnId, messageIndex: s.messages.length, generation: (await mgr.historyState()).branch,
+      });
+      if (cp.status === "skipped") this.emit(s, { type: "notice", level: "error", text: `本回合没有检查点：${cp.note}` });
+      else if (cp.status === "degraded") this.emit(s, { type: "notice", level: "info", text: `本回合检查点不完整：${cp.note}` });
+    } catch (e) {
+      this.emit(s, { type: "notice", level: "error", text: `本回合检查点没建起来，无法倒带到这一回合之前：${e instanceof Error ? e.message : e}` });
+    }
+  }
+
+  /**
+   * 倒带：文件由 CheckpointManager 恢复（它先建 pre-rewind 安全检查点），
+   * 这里处理对话历史，保证历史和文件状态对得上，三种情况：
+   * - 目标带完整历史快照（撤销一次倒带）：历史整体恢复到倒带前；
+   * - 目标在当前历史分支上（或当前历史的前缀就是它那条分支）：截断到该回合之前；
+   * - 目标属于已分叉的旧分支：那段对话和当前历史对不上，重置历史只留说明，
+   *   不许留着一段描述着已回滚工作的假历史让模型接着演。
+   * 三种情况都在末尾追加一条系统说明，告诉模型文件已倒带、以当前工作区为准。
+   */
+  private async rewind(s: Session, checkpointId: string): Promise<void> {
+    const mgr = this.checkpointsOf(s);
+    this.rewinding.add(s);
+    try {
+      const state = await mgr.historyState();
+      const outcome = await mgr.rewind(checkpointId, {
+        messageIndex: s.messages.length, generation: state.branch, historySnapshot: structuredClone(s.messages),
+      });
+      const { target, safety, restored, deleted, kept, errors } = outcome;
+      const marker = {
+        role: "user" as const,
+        content: `（系统提示：用户已把工作区倒带到检查点「${target.label}」的时刻（该回合开始前）：恢复 ${restored} 个文件、删除快照后新增的 ${deleted} 个文件${kept.length ? `、保留 ${kept.length} 个无法纳入快照的新增文件` : ""}${errors.length ? `，另有 ${errors.length} 处恢复失败` : ""}。此后对话中描述的改动可能已被回滚，文件状态一律以当前工作区为准，需要时重新读文件确认，不要凭记忆假设文件内容。）`,
+      };
+      let history: "truncated" | "restored" | "reset";
+      const snapshot = target.hasHistory ? await mgr.readHistory(target.id) : undefined;
+      if (Array.isArray(snapshot)) {
+        s.messages = [...structuredClone(snapshot), marker];
+        history = "restored";
+        await mgr.saveHistoryState({ branch: target.generation, baseBranch: target.generation, baseIndex: null, nextBranch: state.nextBranch });
+      } else if (target.generation === state.branch || (target.generation === state.baseBranch && (state.baseIndex === null || target.messageIndex <= state.baseIndex))) {
+        s.messages = [...s.messages.slice(0, Math.min(target.messageIndex, s.messages.length)), marker];
+        history = "truncated";
+        await mgr.saveHistoryState({ branch: state.nextBranch, baseBranch: target.generation, baseIndex: target.messageIndex, nextBranch: state.nextBranch + 1 });
+      } else {
+        s.messages = [marker];
+        history = "reset";
+        await mgr.saveHistoryState({ branch: state.nextBranch, baseBranch: target.generation, baseIndex: 0, nextBranch: state.nextBranch + 1 });
+      }
+      // 文件状态变了：改动追踪的原始快照和读去重缓存都作废，免得 diff/短提示指向旧内容
+      s.changes.clear();
+      s.readCache.clear();
+      this.emit(s, { type: "changes.updated", files: [] });
+      this.emit(s, { type: "checkpoint.rewound", checkpointId: target.id, safetyCheckpointId: safety.id, restored, deleted, kept: kept.length, history });
+      this.emit(s, { type: "checkpoints.updated", checkpoints: await mgr.list() });
+      const histText = history === "restored" ? "对话历史已恢复到倒带前" : history === "truncated" ? "对话历史已截断到该回合之前" : "该检查点属于已分叉的旧对话，历史已重置（只留倒带说明）";
+      this.emit(s, {
+        type: "notice", level: errors.length ? "error" : "info",
+        text: `已倒带到「${target.label}」：恢复 ${restored} 个、删除新增 ${deleted} 个${kept.length ? `、保留 ${kept.length} 个超大/特殊新增文件（${kept.slice(0, 3).join("、")}）` : ""}；${histText}。想撤销这次倒带，就倒带到「倒带前自动检查点」${errors.length ? `。有 ${errors.length} 处失败：${errors.slice(0, 3).join("；")}` : ""}`,
+      });
+    } catch (e) {
+      this.emit(s, { type: "notice", level: "error", text: `倒带失败：${e instanceof Error ? e.message : e}` });
+    } finally {
+      this.rewinding.delete(s);
+    }
+  }
+
   /* ---- 内部 ---- */
-  private startTurn(s: Session, provider: Provider, text: string, images: ImagePart[] = []) {
+  private startTurn(s: Session, provider: Provider, text: string, images: ImagePart[] = [], label?: string) {
+    // 压缩模型解耦：单独配了且服务在，就用它；否则同主模型
+    const cm = this.opts.compactModel;
+    const compactProvider = cm ? this.opts.providers[cm.provider] : undefined;
     s.running = runTurn({
       session: s, provider, registry: this.registryFor(s), contextLimit: this.opts.contextLimit ?? contextLimitForModel(s.model.model),
       emit: (d) => this.emit(s, d), newId: (p) => `${p}_${randomUUID().slice(0, 8)}`,
+      ...(compactProvider && cm ? { compactProvider, compactModel: migrateRef(cm).model } : {}),
+      ...(this.opts.cacheLedgerDir ? {
+        onCacheLedger: (entry) => appendCacheLedger(this.opts.cacheLedgerDir!, entry),
+      } : {}),
+      // 每回合开始建检查点（仅主会话；子 agent 改动随主回合一起倒带）
+      ...(!s.parent && this.opts.checkpoints !== false ? {
+        onTurnStart: (turnId: string) => this.checkpointTurn(s, turnId, label ?? text),
+      } : {}),
     }, text, images).finally(() => { s.running = undefined; });
   }
 
@@ -216,6 +428,7 @@ export class Kernel implements KernelLike {
     const child = newSession(randomUUID(), parent.cwd, parent.model, parent.effort);
     child.parent = { sessionId: parentId, agentId, mode: a.mode };
     child.permission = parent.permission;
+    inheritPlan(parent, child); // 主会话在 Plan 里：子会话同样只读受限（general 的写会被拦，explore 本来只读）
     child.alwaysAllow = parent.alwaysAllow; // 用户对主会话点过的“总是允许”，子 agent 同样适用
     this.sessions.set(child.id, child);
     let finish!: () => void;
@@ -283,7 +496,18 @@ export class Kernel implements KernelLike {
   }
 
   private emitSettings(s: Session) {
-    this.emit(s, { type: "session.updated", cwd: s.cwd, model: s.model, effort: s.effort, permission: s.permission });
+    this.emit(s, { type: "session.updated", cwd: s.cwd, model: s.model, effort: s.effort, permission: s.permission, mode: s.mode });
+  }
+
+  /** 主会话进/出 Plan 时，正在跑的子 agent 会话同步受限/解除（general 子 agent 不能绕过拦截） */
+  private syncChildrenPlan(parent: Session, on: boolean) {
+    for (const r of this.agents.values()) {
+      if (r.parentId !== parent.id || r.status !== "running") continue;
+      const child = this.sessions.get(r.childId);
+      if (!child) continue;
+      if (on) enterPlan(child, { child: true });
+      else leavePlan(child, "approve");
+    }
   }
 
   private emit(s: Session, d: Draft) {

@@ -13,9 +13,13 @@ export const COMMANDS: SlashInfo[] = [
   { name: "/model", desc: "切换模型，例如 /model deepseek/deepseek-v4-pro；不带参数列出可选" },
   { name: "/effort", desc: "思考强度：off（关）| low（低）| high（高，默认）| max（极高）" },
   { name: "/permission", desc: "权限：ask | auto-edit | full-auto" },
+  { name: "/plan", desc: "Plan 只读计划模式：/plan 进入 · /plan approve 批准执行 · /plan reject 意见 打回修改 · /plan off 退出" },
   { name: "/clear", desc: "清空屏幕上的历史（会话不变）" },
+  { name: "/usage", desc: "查看本回合/本会话用量累计与估算花费" },
   { name: "/diff", desc: "显示/收起本次改动的 diff" },
   { name: "/undo", desc: "撤销本次所有改动" },
+  { name: "/checkpoints", desc: "列出检查点（每回合开始自动建，可倒带回该回合之前）" },
+  { name: "/rewind", desc: "倒带到某检查点：/rewind 序号 先看确认说明，再 /rewind 序号 confirm 执行" },
   { name: "/commit", desc: "提交本次改动，例如 /commit 修复登录" },
   { name: "/review", desc: "代码审查：检查当前未提交的改动，找 bug 与风险；可附重点，例如 /review 关注并发" },
   { name: "/init", desc: "生成 AGENTS.md（项目说明，供之后每次会话读取）" },
@@ -37,9 +41,15 @@ export type SlashResult =
   | { type: "set-model"; model: ModelRef }
   | { type: "set-effort"; effort: Effort }
   | { type: "set-permission"; mode: PermissionMode }
+  /** Plan 模式：进入 / 批准执行 / 打回（可带修改意见）/ 手动退出 */
+  | { type: "plan"; action: "enter" | "approve" | "reject" | "exit"; feedback?: string }
   | { type: "clear" }
+  | { type: "usage" }
   | { type: "toggle-diff" }
   | { type: "undo" }
+  | { type: "checkpoints" }
+  /** 倒带：target 是 /checkpoints 里的序号或检查点 id；confirmed=false 时只出确认说明不执行 */
+  | { type: "rewind"; target: string; confirmed: boolean }
   | { type: "commit"; message?: string }
   | { type: "exit" }
   /** 把一段预置提示当作用户消息发出去（/review、/init） */
@@ -59,8 +69,15 @@ export function parseSlash(line: string, models: ModelRef[]): SlashResult {
     case "/help": case "/?": return { type: "help" };
     case "/exit": case "/quit": return { type: "exit" };
     case "/clear": return { type: "clear" };
+    case "/usage": return { type: "usage" };
     case "/diff": return { type: "toggle-diff" };
     case "/undo": return { type: "undo" };
+    case "/checkpoints": case "/checkpoint": return { type: "checkpoints" };
+    case "/rewind": {
+      const parts = arg.split(/\s+/).filter(Boolean);
+      if (!parts.length) return { type: "error", text: "用法：先 /checkpoints 看序号，再 /rewind 序号（会先出确认说明）" };
+      return { type: "rewind", target: parts[0]!, confirmed: parts[1] === "confirm" };
+    }
     case "/review": return { type: "prompt", text: REVIEW_PROMPT + (arg ? `\n\n额外关注：${arg}` : "") };
     case "/init": return { type: "prompt", text: INIT_PROMPT };
     case "/commit": return arg ? { type: "commit", message: arg } : { type: "commit" };
@@ -72,6 +89,14 @@ export function parseSlash(line: string, models: ModelRef[]): SlashResult {
     case "/effort": {
       const e = EFFORTS.find((x) => x === arg) ?? (arg === "medium" ? "high" as Effort : undefined); // 旧 medium 兼容
       return e ? { type: "set-effort", effort: e } : { type: "error", text: `思考强度可选：${EFFORTS.join(" | ")}` };
+    }
+    case "/plan": {
+      const [sub = "", ...more] = arg.split(/\s+/).filter(Boolean);
+      if (!sub || sub === "on" || sub === "enter") return { type: "plan", action: "enter" };
+      if (sub === "approve" || sub === "ok") return { type: "plan", action: "approve" };
+      if (sub === "off" || sub === "exit") return { type: "plan", action: "exit" };
+      if (sub === "reject" || sub === "no") { const feedback = more.join(" "); return { type: "plan", action: "reject", ...(feedback ? { feedback } : {}) }; }
+      return { type: "error", text: "用法：/plan 进入 · /plan approve 批准执行 · /plan reject 修改意见 打回 · /plan off 退出" };
     }
     case "/permission": {
       const m = PERMS.find((x) => x === arg);

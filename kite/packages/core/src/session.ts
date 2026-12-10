@@ -1,8 +1,9 @@
 /** 会话：一次对话的全部状态。内核里每个 sessionId 对应一个。 */
 import type { ChatMessage } from "@kite/providers";
-import type { AgentMode, Effort, ModelRef, PermissionMode, KiteEvent } from "@kite/protocol";
+import type { AgentMode, Effort, ModelRef, PermissionMode, PlanItem, SessionMode, KiteEvent } from "@kite/protocol";
 import { ChangeTracker } from "./changes.ts";
 import type { ReadCacheEntry } from "@kite/tools";
+import { AppendixDelta, type CacheLedgerEntry } from "./cache.ts";
 
 export interface Session {
   id: string;
@@ -10,6 +11,11 @@ export interface Session {
   model: ModelRef;
   effort: Effort;
   permission: PermissionMode;
+  /** 会话模式：plan 时后端拦截一切写/执行类工具（见 plan.ts），与权限档位正交 */
+  mode: SessionMode;
+  /** Plan 模式下模型已提交、等用户批准的计划；批准/打回/退出后清空 */
+  planProposed?: PlanItem[];
+  /** 模式变更提示走 appendix 增量队列（kind=mode，见 plan.ts / cache.ts），不在这里另存 */
   /** 发给模型的完整历史（不含 system，system 每轮现拼） */
   messages: ChatMessage[];
   changes: ChangeTracker;
@@ -25,9 +31,20 @@ export interface Session {
   promptCache?: string;
   /**
    * promptCache 里写明的审批档位。用户中途切档时不重拼系统提示词（保缓存前缀），
-   * 由 agent 在下一轮前追加一条档位变更提示进历史（只追加，不改已发内容）。
+   * 由 agent 在下一个 user 边界把切档增量合并追加进历史（只追加，不改已发内容）。
    */
   promptPermission?: PermissionMode;
+  /**
+   * 动态内容增量队列（审批切档/模式切换/提醒）：回合内挂起、user 边界合并，
+   * 绝不重写 promptCache 冻结前缀（见 cache.ts appendixDelta）。
+   */
+  appendix: AppendixDelta;
+  /** 最近命中率（EMA，CacheAdvisor 的 protection 输入）；压缩后清空（旧前缀已作废） */
+  cacheHitRate?: number;
+  /** 上一轮模型请求时刻（warmth 热度判断；resume 时用存盘时刻近似） */
+  lastRequestAt?: number;
+  /** 本会话缓存 ledger（内存里最近 200 条；落盘版在 cacheLedgerDir，见 kernel） */
+  cacheLedger: CacheLedgerEntry[];
   /** 用户点过“总是允许”的工具名 */
   alwaysAllow: Set<string>;
   /** 正在等用户回复的审批：approvalId → 哪个工具 + 回调 */
@@ -49,8 +66,11 @@ export function newSession(id: string, cwd: string, model: ModelRef, effort: Eff
   return {
     id, cwd, model, effort,
     permission: "ask",
+    mode: "normal",
     messages: [],
     readCache: new Map(),
+    appendix: new AppendixDelta(),
+    cacheLedger: [],
     changes: new ChangeTracker(cwd),
     alwaysAllow: new Set(),
     pending: new Map(),

@@ -3,10 +3,11 @@
  * 一个会话一个文件：<目录>/<会话id>.json。写入先写临时文件再改名，中途断电不会留下半截文件。
  * 内核不直接依赖它——前端（CLI/桌面）在回合结束时调用 save，想恢复时调用 load/latest。
  */
-import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ChatMessage } from "@kite/providers";
-import { migrateModelId, normalizeEffort, type Effort, type ModelRef, type PermissionMode } from "@kite/protocol";
+import { migrateModelId, normalizeEffort, type Effort, type ModelRef, type PermissionMode, type PlanItem, type SessionMode } from "@kite/protocol";
+import { verifyFrozen, type FrozenSnapshot, type PendingDelta } from "./cache.ts";
 
 /** 一份可存盘、可恢复的会话快照 */
 export interface SessionSnapshot {
@@ -20,6 +21,17 @@ export interface SessionSnapshot {
   savedAt: number;
   /** 列表里显示的标题：第一句用户的话 */
   title: string;
+  /**
+   * 冻结快照（resume 继承冻结前缀用）：存盘时单独写 `<id>.frozen.json`，
+   * 不进主文件；读回时 sha256 逐条校验，对不上就丢弃（内核重拼）。
+   */
+  frozen?: FrozenSnapshot;
+  /** 挂起未合并的动态增量（切档/模式/提醒），resume 后下个 user 边界合并 */
+  pendingDeltas?: PendingDelta[];
+  /** 会话模式（plan=只读计划）；可选为兼容旧存档，缺失按 normal 恢复 */
+  mode?: SessionMode;
+  /** Plan 模式下待批准的计划，resume 后批准按钮还在 */
+  planProposed?: PlanItem[];
 }
 
 /** 从历史里取标题：第一条用户消息的前 40 个字 */
@@ -35,12 +47,23 @@ export class SessionStore {
   constructor(dir: string) { this.dir = dir; }
 
   private file(id: string) { return join(this.dir, `${id}.json`); }
+  private frozenFile(id: string) { return join(this.dir, `${id}.frozen.json`); }
 
   async save(snap: SessionSnapshot): Promise<void> {
     await mkdir(this.dir, { recursive: true });
+    // 冻结快照单独落 .frozen.json（天枢同款布局），主文件不带它
+    const { frozen, ...main } = snap;
     const tmp = this.file(snap.id) + ".tmp";
-    await writeFile(tmp, JSON.stringify(snap), "utf8");
+    await writeFile(tmp, JSON.stringify(main), "utf8");
     await rename(tmp, this.file(snap.id));
+    if (frozen) {
+      const ftmp = this.frozenFile(snap.id) + ".tmp";
+      await writeFile(ftmp, JSON.stringify(frozen), "utf8");
+      await rename(ftmp, this.frozenFile(snap.id));
+    } else {
+      // 这次没冻结快照（还没发过请求）：旧旁车文件删掉，免得 resume 继承过期前缀
+      await rm(this.frozenFile(snap.id), { force: true });
+    }
   }
 
   /** 读一个会话；不存在或文件坏了返回 undefined */
@@ -49,7 +72,14 @@ export class SessionStore {
       const s = JSON.parse(await readFile(this.file(id), "utf8")) as SessionSnapshot;
       if (!Array.isArray(s.messages) || !s.id) return undefined;
       // 旧存档兼容：medium→high，退役模型名→flash（只在内存里映射，不改写存档文件）
-      return { ...s, effort: normalizeEffort(s.effort), model: s.model?.provider?.startsWith("deepseek") ? { ...s.model, model: migrateModelId(s.model.model) } : s.model };
+      const snap: SessionSnapshot = { ...s, effort: normalizeEffort(s.effort), model: s.model?.provider?.startsWith("deepseek") ? { ...s.model, model: migrateModelId(s.model.model) } : s.model };
+      // 冻结快照旁车：读回并逐条密封校验；坏了/对不上就丢弃，resume 时重拼（不报错）
+      try {
+        const frozen = JSON.parse(await readFile(this.frozenFile(id), "utf8")) as FrozenSnapshot;
+        if (verifyFrozen(frozen, snap.messages, snap.cwd).ok) snap.frozen = frozen;
+        else delete snap.frozen;
+      } catch { delete snap.frozen; }
+      return snap;
     } catch { return undefined; }
   }
 
@@ -59,7 +89,7 @@ export class SessionStore {
     try { names = await readdir(this.dir); } catch { return []; }
     const all: SessionSnapshot[] = [];
     for (const n of names) {
-      if (!n.endsWith(".json")) continue;
+      if (!n.endsWith(".json") || n.endsWith(".frozen.json")) continue; // 旁车文件不是会话
       const s = await this.load(n.slice(0, -5));
       if (s && (!cwd || s.cwd === cwd)) all.push(s);
     }

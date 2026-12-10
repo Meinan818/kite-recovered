@@ -28,7 +28,12 @@ export interface ProviderEntry {
   preset?: string; kind?: string; baseUrl?: string; apiKey?: string; apiKeyEnv?: string; models?: string[];
   [k: string]: unknown;
 }
-export interface ConfigFile { default?: string; providers?: Record<string, ProviderEntry>; [k: string]: unknown }
+export interface ConfigFile {
+  default?: string;
+  /** 压缩专用模型 "服务/模型"（与主模型解耦，改默认模型不动它；不配 = 同主模型） */
+  compactModel?: string;
+  providers?: Record<string, ProviderEntry>; [k: string]: unknown;
+}
 
 interface SecretsFile { version: 1; entries: Record<string, { enc: string }> }
 
@@ -100,6 +105,8 @@ export interface SetupStatus {
   canStoreSecrets: boolean;
   /** 当前默认模型 "服务/模型"，没有可用服务时缺省 */
   default?: string;
+  /** 当前压缩专用模型 "服务/模型"（单独配置才有；没有 = 同主模型） */
+  compactModel?: string;
 }
 
 /** 判断配置状态（只读，不改任何文件） */
@@ -140,7 +147,11 @@ export async function setupStatus(o: { configFile: string; home: string; env: No
       ...(isDefault ? { defaultModel: def!.slice(id.length + 1) } : {}),
     };
   });
-  return { needsSetup: !providers.some((p) => p.hasKey && p.models.length > 0), providers, canStoreSecrets, ...(def ? { default: def } : {}) };
+  return {
+    needsSetup: !providers.some((p) => p.hasKey && p.models.length > 0), providers, canStoreSecrets,
+    ...(def ? { default: def } : {}),
+    ...(typeof cfg.compactModel === "string" && cfg.compactModel ? { compactModel: cfg.compactModel } : {}),
+  };
 }
 
 function safeSecrets(home: string): SecretsFile { try { return readSecrets(home); } catch { return { version: 1, entries: {} }; } }
@@ -360,6 +371,34 @@ export function setDefaultModel(o: { configFile: string }, providerRaw: string, 
   const def = `${provider}/${model}`;
   writeJsonAtomic(o.configFile, { ...cfg, default: def });
   return { default: def };
+}
+
+/**
+ * 设置/清除压缩专用模型（与主模型解耦）：value 为 "服务/模型"，传 null/空串清除
+ * （清除后压缩同主模型）。只动 compactModel 字段，default 和各服务条目原样保留；
+ * 反过来 setDefaultModel/saveApiKey 等改主模型的路径也不会动它（都走 {...cfg} 保留）。
+ */
+export function setCompactModel(o: { configFile: string }, value: string | null): { compactModel?: string } {
+  const cfg: ConfigFile = readJson<ConfigFile>(o.configFile) ?? {};
+  const v = typeof value === "string" ? value.trim() : "";
+  if (!v) {
+    const out: ConfigFile = { ...cfg };
+    delete out.compactModel;
+    writeJsonAtomic(o.configFile, out);
+    return {};
+  }
+  const slash = v.indexOf("/");
+  if (slash <= 0) throw new Error('压缩模型要写成 "服务/模型"，例如 deepseek/deepseek-flash');
+  const provider = checkProviderName(v.slice(0, slash));
+  const entry = cfg.providers?.[provider];
+  if (!entry) throw new Error(`找不到服务 ${provider}，可能已经被删掉了`);
+  let model = v.slice(slash + 1).trim();
+  if (provider.startsWith("deepseek") || entry.preset?.startsWith("deepseek"))
+    model = migrateModels([model])[0] ?? model;
+  if (!modelsOf(provider, entry).includes(model)) throw new Error(`模型 ${v.slice(slash + 1)} 不在服务 ${provider} 的模型列表里`);
+  const compactModel = `${provider}/${model}`;
+  writeJsonAtomic(o.configFile, { ...cfg, compactModel });
+  return { compactModel };
 }
 
 /**

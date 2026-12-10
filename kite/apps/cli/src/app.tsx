@@ -5,9 +5,9 @@
 import React, { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { Box, Text, useApp, useInput, useStdout } from "ink";
 import type { KernelLike, SessionSnapshot, SessionStore } from "@kite/core";
-import type { Command, Effort, KiteEvent, ModelRef, PermissionMode } from "@kite/protocol";
+import type { CheckpointInfo, Command, Effort, KiteEvent, ModelRef, PermissionMode } from "@kite/protocol";
 import { parseSlash, suggest, COMMANDS } from "./slash.ts";
-import { reduce, initialState, addUserMessage, addNotice, clearEntries, restoreEntries, resolveApproval, type UiState } from "./state.ts";
+import { reduce, initialState, addUserMessage, addNotice, clearEntries, restoreEntries, resolveApproval, formatUsage, type UiState } from "./state.ts";
 import { expandMentions, suggestFiles, completeMention } from "./mentions.ts";
 import { drawScreen, toAnsiLines, makeChalk, phaseOf, type RecentSession, type ScreenModel } from "./screen/index.ts";
 import { gatherProject, type ProjectInfo } from "./project.ts";
@@ -95,6 +95,8 @@ export function App(props: AppProps) {
   const [now, setNow] = useState(Date.now());
   const start = useRef(Date.now());
   const sessionRef = useRef<string | undefined>(undefined);
+  /** 检查点清单（新到旧）：checkpoints.updated 事件更新，/checkpoints 与 /rewind 序号靠它 */
+  const checkpointsRef = useRef<CheckpointInfo[]>([]);
   const chalk = useMemo(() => makeChalk(props.colorLevel), [props.colorLevel]);
   // 连按方向键时界面还没来得及刷新，所以档位用 ref 同步记着，避免按两下只动一格
   const effortRef = useRef<Effort>(props.effort);
@@ -116,6 +118,9 @@ export function App(props: AppProps) {
   useEffect(() => {
     const off = kernel.subscribe((e) => {
       dispatch({ type: "event", e });
+      if (e.type === "checkpoints.updated") checkpointsRef.current = e.checkpoints;
+      // 回合结束刷新检查点清单（本回合开始建的那个要能立刻 /rewind）
+      if (e.type === "turn.finished") void kernel.handle({ type: "checkpoint.list", sessionId: e.sessionId });
       if (e.type === "approval.request") setApprovalSel(0);
       if (e.type === "turn.finished") refreshProject();
       // 回合结束：等内核真正收尾（历史写完）再存盘；存盘失败不打断使用，只提示一次
@@ -132,6 +137,7 @@ export function App(props: AppProps) {
       if (props.resume && !restored?.existed) { dispatch({ type: "restore", messages: props.resume.messages }); setSentAt(Date.now() - 10_000); }
       if (restored?.existed) setSentAt(Date.now() - 10_000);
       sessionRef.current = r?.sessionId;
+      if (r) void kernel.handle({ type: "checkpoint.list", sessionId: r.sessionId }); // 恢复的会话把旧检查点列出来
       if (r && props.permission) await kernel.handle({ type: "session.setPermission", sessionId: r.sessionId, mode: props.permission });
       if (r && props.initialPrompt) send(r.sessionId, props.initialPrompt);
     })();
@@ -169,9 +175,36 @@ export function App(props: AppProps) {
       case "set-model": cmd({ type: "session.setModel", sessionId: sid, model: r.model }); say(`已切换到 ${r.model.provider}/${r.model.model}`); break;
       case "set-effort": effortRef.current = r.effort; cmd({ type: "session.setEffort", sessionId: sid, effort: r.effort }); break;
       case "set-permission": cmd({ type: "session.setPermission", sessionId: sid, mode: r.mode }); break;
+      case "plan":
+        if (r.action === "enter") cmd({ type: "plan.enter", sessionId: sid });
+        else if (r.action === "approve") cmd({ type: "plan.approve", sessionId: sid });
+        else if (r.action === "exit") cmd({ type: "plan.exit", sessionId: sid });
+        else cmd({ type: "plan.reject", sessionId: sid, ...(r.feedback ? { feedback: r.feedback } : {}) });
+        break;
       case "clear": dispatch({ type: "clear" }); break;
+      case "usage": say(formatUsage(state)); break;
       case "toggle-diff": setShowDiff((v) => !v); break;
       case "undo": cmd({ type: "changes.revert", sessionId: sid }); break;
+      case "checkpoints": {
+        cmd({ type: "checkpoint.list", sessionId: sid });
+        const list = checkpointsRef.current;
+        say(list.length
+          ? list.map((c, i) => `${i + 1}. [${c.kind === "pre-rewind" ? "倒带前" : c.kind === "manual" ? "手动" : "回合"}] ${c.label}（${new Date(c.createdAt).toLocaleTimeString()}，${c.fileCount} 个文件${c.status !== "ok" ? `，${c.status === "skipped" ? "未建起来" : "不完整"}` : ""}）${c.note ? `\n   ${c.note}` : ""}`).join("\n") + "\n倒带：/rewind 序号"
+          : "还没有检查点（每回合开始会自动建一个）");
+        break;
+      }
+      case "rewind": {
+        const list = checkpointsRef.current;
+        const cp = /^\d+$/.test(r.target) ? list[Number(r.target) - 1] : list.find((c) => c.id === r.target);
+        if (!cp) { say(`没有这个检查点：${r.target}。先 /checkpoints 看序号`, "error"); break; }
+        if (cp.status === "skipped") { say(`这个检查点没建起来，不能倒带：${cp.note ?? ""}`, "error"); break; }
+        if (!r.confirmed) {
+          say(`确认倒带到「${cp.label}」（该回合开始前）？\n· 被改/被删的文件恢复原样；\n· 那个时刻之后新增的文件会被删除（超大文件除外，会保留并报告）；\n· 对话历史截断到该回合之前；\n· 倒带前会自动建一个安全检查点，这次倒带可以撤销。\n确定就输入：/rewind ${r.target} confirm`);
+          break;
+        }
+        cmd({ type: "checkpoint.rewind", sessionId: sid, checkpointId: cp.id });
+        break;
+      }
       case "commit": cmd({ type: "changes.commit", sessionId: sid, ...(r.message ? { message: r.message } : {}) }); break;
       case "prompt": send(sid, r.text); break;
       case "exit": exit(); break;

@@ -10,9 +10,9 @@
  */
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import type { Command, Effort, KiteEvent } from "@kite/protocol";
+import type { CheckpointInfo, Command, Effort, KiteEvent } from "@kite/protocol";
 import { EFFORT_ORDER } from "@kite/assets";
-import { reduce, initial, type State } from "./store.ts";
+import { reduce, initial, usageLine, type State } from "./store.ts";
 import { DEFAULT_LAYOUT, LIMITS, clamp as clampW, parse, type Layout } from "./layout.ts";
 import { connect } from "./client.ts";
 import { demoScript, DEMO_PROMPT, DEMO_WORKSPACE, MODELS, modelName, type ModelInfo, type Timed, type DemoRun } from "./demo.ts";
@@ -71,6 +71,8 @@ export function App() {
   const [s, dispatch] = useReducer(reduce, initial);
   const [, force] = useReducer((x: number) => x + 1, 0);
   const [text, setText] = useState("");
+  const [usageOpen, setUsageOpen] = useState(false);
+  const [checkpoints, setCheckpoints] = useState<CheckpointInfo[]>([]);
   const [setupOpen, setSetupOpen] = useState(() => !DEMO && !!window.kite && params.get("setup") === "1");
   const [modelList, setModelList] = useState<{ provider: string; model: string }[] | null>(null);
   const [realSessions, setRealSessions] = useState<{ id: string; title: string; cwd: string; savedAt?: number }[]>([]);
@@ -177,6 +179,9 @@ export function App() {
     if (e.type === "turn.finished" && sRef.current.changes.length) auto(2);
     if (e.type === "session.updated") { const i = EFFORT_ORDER.indexOf(e.effort); if (!u.pop.open && i >= 0) u.level = { from: i, to: i, at: -9 }; }
     if (e.type === "notice") toast(e.text, e.level === "error");
+    if (e.type === "checkpoints.updated") setCheckpoints(e.checkpoints);
+    // 回合结束刷新检查点清单（本回合开始建的那个要能立刻倒带）
+    if (e.type === "turn.finished" && !DEMO && sid.current) send({ type: "checkpoint.list", sessionId: sid.current });
   };
   const demoEmit = (e: Timed["e"], at = now()) => onEvent({ sessionId: "demo", seq: ++u.seq, at: Date.now(), ...e } as KiteEvent, at);
   const pump = () => {
@@ -213,6 +218,7 @@ export function App() {
       api.current = connect(base, token, id, (e) => onEvent(e), () => {
         if (Date.now() - lastErrToast > 10000) { lastErrToast = Date.now(); toast(`和内核的连接断了（${base}），正在自动重连…`, true); }
       });
+      void api.current.send({ type: "checkpoint.list", sessionId: id }); // 恢复的会话把旧检查点列出来
     };
     if (sid.current) open(sid.current);
     else {
@@ -291,6 +297,18 @@ export function App() {
   };
   const revert = (path?: string) => { act(); if (DEMO) toast(path ? `已撤销 ${basename(path)}（演示）` : "已撤销全部改动（演示）"); else send({ type: "changes.revert", sessionId: sid.current, path }); };
   const commit = () => { act(); if (DEMO) toast("已提交到 main（演示）"); else send({ type: "changes.commit", sessionId: sid.current }); };
+  /** 倒带二次确认：明说新增文件会被删、历史会截断；倒带前内核自动建安全检查点可撤销 */
+  const rewind = (cp: CheckpointInfo) => {
+    act();
+    if (DEMO) { toast("演示模式不能倒带"); return; }
+    const ok = window.confirm(
+      `确认倒带到「${cp.label}」（该回合开始前）？\n\n` +
+      `· 被改/被删的文件恢复原样；\n` +
+      `· 那个时刻之后新增的文件会被删除（超大文件除外，会保留并报告）；\n` +
+      `· 对话历史截断到该回合之前；\n` +
+      `· 倒带前会自动建一个安全检查点，这次倒带可以撤销。`);
+    if (ok) send({ type: "checkpoint.rewind", sessionId: sid.current, checkpointId: cp.id });
+  };
 
   /* ---------- 审批：Enter 允许 / Esc 拒绝 / Ctrl+Enter 总是允许 ---------- */
   const reply = (allow: boolean, always = false) => {
@@ -795,9 +813,23 @@ export function App() {
                 )}
               </div>
             </div>
+            {usageOpen && s.usage?.totals && (
+              <div className="foot" style={{ opacity: footV, flexWrap: "wrap", rowGap: 2 }}>
+                {s.usage.turnTotals && s.usage.turnTotals.calls !== s.usage.totals.calls && <span>{usageLine("本回合", s.usage.turnTotals)}</span>}
+                <span>{usageLine("本会话", s.usage.totals)}</span>
+                <span>花费按 DeepSeek 峰谷价估算（北京时间工作日 9–12/14–18 高峰），以账单为准</span>
+              </div>
+            )}
             <div className="foot" style={{ opacity: footV }}>
               <span><b>{s.usage ? s.usage.tps.toFixed(1) : "—"}</b> tok/s</span><span>缓存 <b>{s.usage ? Math.round(s.usage.cache * 100) : 0}%</b></span>
-              <span className="grow" /><button className={"fx petpill" + (psetV > 0.01 ? " on" : "")} onClick={(e) => { e.stopPropagation(); if (u.pset.open) closePset(); else openPset(); }}><Canvas w={13} h={8} draw={drawCrabIcon} />桌宠</button><button className="fx petpill" title="点击切换权限：询问 / 自动改文件 / 全部自动" onClick={() => { const modes = ["ask", "auto-edit", "full-auto"] as const; const next = modes[(modes.indexOf(s.permission) + 1) % 3]!; if (DEMO) toast(`演示模式：权限会切到「${PERMISSION_LABEL[next]}」`); else { send({ type: "session.setPermission", sessionId: sid.current, mode: next }); toast(`权限：${PERMISSION_LABEL[next]}`); } }}><Icon name="lock" size={11} />{PERMISSION_LABEL[s.permission]}</button>{branch && <span className="fx"><Icon name="branch" size={11} />{branch}</span>}
+              {s.usage?.totals && <button className="fx petpill" title="点击展开/收起用量累计（花费为峰谷价估算）" onClick={() => setUsageOpen((v) => !v)}>累计 ↓<b>{s.usage.totals.outputTokens.toLocaleString()}</b>{s.usage.totals.costUsd !== undefined ? <> · <b>${s.usage.totals.costUsd < 0.01 ? s.usage.totals.costUsd.toFixed(4) : s.usage.totals.costUsd.toFixed(2)}</b></> : ""}</button>}
+              <span className="grow" />
+              {s.mode === "plan" && s.planProposed && !busy && <>
+                <button className="fx petpill on" title="批准计划：退出 Plan 模式并开始执行" onClick={() => { if (DEMO) toast("演示模式：会批准计划并执行"); else send({ type: "plan.approve", sessionId: sid.current }); }}>批准计划</button>
+                <button className="fx petpill" title="不批准，留在 Plan 模式继续改（输入框里的文字会作为修改意见发过去）" onClick={() => { const fb = text.trim(); if (DEMO) toast("演示模式：会打回计划继续改"); else { send({ type: "plan.reject", sessionId: sid.current, ...(fb ? { feedback: fb } : {}) }); if (fb) setText(""); else toast("未批准，仍在 Plan 模式：在输入框写修改意见再点「继续修改」，或直接发消息"); } }}>继续修改</button>
+              </>}
+              <button className={"fx petpill" + (s.mode === "plan" ? " on" : "")} title={s.mode === "plan" ? "Plan 只读计划模式中（写/执行被拦截）；点击退出（不执行计划）" : "进入 Plan 只读计划模式：先探索出计划，批准后再执行"} onClick={() => { if (DEMO) toast(s.mode === "plan" ? "演示模式：会退出 Plan 模式" : "演示模式：会进入 Plan 只读计划模式"); else send({ type: s.mode === "plan" ? "plan.exit" : "plan.enter", sessionId: sid.current }); }}>{s.mode === "plan" ? "PLAN 只读" : "Plan"}</button>
+              <button className={"fx petpill" + (psetV > 0.01 ? " on" : "")} onClick={(e) => { e.stopPropagation(); if (u.pset.open) closePset(); else openPset(); }}><Canvas w={13} h={8} draw={drawCrabIcon} />桌宠</button><button className="fx petpill" title="点击切换权限：询问 / 自动改文件 / 全部自动" onClick={() => { const modes = ["ask", "auto-edit", "full-auto"] as const; const next = modes[(modes.indexOf(s.permission) + 1) % 3]!; if (DEMO) toast(`演示模式：权限会切到「${PERMISSION_LABEL[next]}」`); else { send({ type: "session.setPermission", sessionId: sid.current, mode: next }); toast(`权限：${PERMISSION_LABEL[next]}`); } }}><Icon name="lock" size={11} />{PERMISSION_LABEL[s.permission]}</button>{branch && <span className="fx"><Icon name="branch" size={11} />{branch}</span>}
             </div>
           </div>
         </main>
@@ -809,7 +841,8 @@ export function App() {
               tree={tree} changes={s.changes} changesAt={s.changesAt} browser={s.browser} browsing={browsing}
               term={s.termLines} running={runStep && !s.approval ? { title: runStep.title, at: runStep.startedAt } : undefined}
               termDone={lastRun ? { ok: lastRun.ok, secs: (lastRun.durationMs ?? 0) / 1000 } : undefined}
-              project={project} branch={branch} width={R} focus={u.focusFile} onRevert={revert} onCommit={commit} showBrowser={DEMO} />
+              project={project} branch={branch} width={R} focus={u.focusFile} onRevert={revert} onCommit={commit} showBrowser={DEMO}
+              checkpoints={checkpoints} onRewind={rewind} />
           </div>
         </div>
 

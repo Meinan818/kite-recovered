@@ -5,7 +5,7 @@
  * v2 新增：计划（plan）、命令实时输出（out）、输出速度流水（flow，画速度图用）、
  * 本回合工具调用计数（turn）、回合完成汇总条（done 条目）、带行号的 diff。
  */
-import { normalizeEffort, type KiteEvent, StepKind, FileChange, ModelRef, Effort, PermissionMode, PlanItem } from "@kite/protocol";
+import { normalizeEffort, normalizeSessionMode, type KiteEvent, StepKind, FileChange, ModelRef, Effort, PermissionMode, PlanItem, SessionMode, UsageTotals } from "@kite/protocol";
 
 export interface DiffLine {
   t: "+" | "-" | " " | "@";
@@ -69,12 +69,18 @@ export interface UiState {
   model?: ModelRef;
   effort: Effort;
   permission: PermissionMode;
+  /** 会话模式（旧内核不发 mode 时按 normal） */
+  mode: SessionMode;
+  /** Plan 模式下已有待批准计划（底栏提示 /plan approve） */
+  planProposed: boolean;
   entries: Entry[];
   busy: boolean;
   turnId?: string;
   approval?: { id: string; description: string; command?: string; at: number };
   changes: FileChange[];
-  usage?: { tokensPerSecond: number; cacheHitRate: number; contextUsed: number; contextLimit: number };
+  usage?: { tokensPerSecond: number; cacheHitRate: number; contextUsed: number; contextLimit: number;
+    /** 内核逐轮累计（/usage 用）；旧内核不发就没有 */
+    totals?: UsageTotals; turnTotals?: UsageTotals };
   /** 上一次出现的 seq，用于忽略重复/乱序事件 */
   lastSeq: number;
   /** 本回合结束的时刻（小家伙“跳起庆祝”动画用） */
@@ -92,8 +98,35 @@ export interface UiState {
 }
 
 export const initialState = (cwd: string): UiState => ({
-  cwd, effort: "high", permission: "ask", entries: [], busy: false, changes: [], lastSeq: 0, plan: [], flow: [], tpsHist: [],
+  cwd, effort: "high", permission: "ask", mode: "normal", planProposed: false, entries: [], busy: false, changes: [], lastSeq: 0, plan: [], flow: [], tpsHist: [],
 });
+
+const fmtTok = (n: number) => n.toLocaleString("en-US");
+const fmtUsd = (n: number) => `$${n < 0.01 ? n.toFixed(4) : n.toFixed(2)}`;
+
+/** 一份累计 → 一行人话（/usage 用） */
+function usageLine(label: string, t: UsageTotals): string {
+  const extra = [
+    t.bySource.compact ? `含压缩 ${t.bySource.compact} 次` : "",
+    t.bySource.subagent ? `含子 agent ${t.bySource.subagent} 次` : "",
+  ].filter(Boolean).join("、");
+  const cost = t.costUsd === undefined
+    ? "花费未知（模型不在定价表，只报 token）"
+    : `估算花费 ${fmtUsd(t.costUsd)}（高峰 ${fmtUsd(t.peakCostUsd ?? 0)} / 低谷 ${fmtUsd(t.offPeakCostUsd ?? 0)}）`
+      + (t.unpricedCalls ? `，另有 ${t.unpricedCalls} 次未知模型未计价` : "");
+  return `${label}：${t.calls} 次模型调用${extra ? `（${extra}）` : ""} · 输入 ${fmtTok(t.inputTokens)}（缓存命中 ${fmtTok(t.cachedTokens)}，命中率 ${Math.round(t.cacheHitRate * 100)}%）· 输出 ${fmtTok(t.outputTokens)} · ${cost}`;
+}
+
+/** /usage 的全文：本回合 + 本会话累计；没数据时说明口径而不是报 0 */
+export function formatUsage(s: UiState): string {
+  const totals = s.usage?.totals, turn = s.usage?.turnTotals;
+  if (!totals) return "暂无用量累计：还没完成过报 usage 的模型调用（或服务商没报 usage）。";
+  return [
+    ...(turn && turn.calls !== totals.calls ? [usageLine("本回合", turn)] : []),
+    usageLine("本会话", totals),
+    "花费为按 DeepSeek 峰谷价（北京时间工作日 9–12/14–18 高峰）的估算，以服务商账单为准；没报 usage 的调用不计入。",
+  ].join("\n");
+}
 
 /** 文字 → 估算 token（中文约 0.7 个/字，其他约 4 字符 1 个）。只用于速度图和状态行，不是计费口径 */
 export function estTokens(text: string): number {
@@ -281,8 +314,14 @@ export function reduce(s: UiState, e: KiteEvent): UiState {
   if (e.seq <= s.lastSeq) return s;
   s = { ...s, lastSeq: e.seq };
   switch (e.type) {
-    case "session.updated":
-      return { ...s, sessionId: e.sessionId, cwd: e.cwd, model: e.model, effort: normalizeEffort(e.effort), permission: e.permission };
+    case "session.updated": {
+      const mode = normalizeSessionMode(e.mode);
+      return { ...s, sessionId: e.sessionId, cwd: e.cwd, model: e.model, effort: normalizeEffort(e.effort), permission: e.permission, mode, planProposed: mode === "plan" ? s.planProposed : false };
+    }
+    case "plan.proposed":
+      return { ...s, plan: e.items, planProposed: true };
+    case "plan.rejected":
+      return { ...s, planProposed: false };
     case "notice":
       return { ...s, entries: [...s.entries, { kind: "notice", level: e.level, text: e.text }] };
     case "turn.started":
@@ -350,7 +389,8 @@ export function reduce(s: UiState, e: KiteEvent): UiState {
       return {
         ...s, ...(turn ? { turn } : {}),
         tpsHist: e.tokensPerSecond > 0 ? [...s.tpsHist, e.tokensPerSecond].slice(-12) : s.tpsHist,
-        usage: { tokensPerSecond: e.tokensPerSecond, cacheHitRate: e.cacheHitRate, contextUsed: e.contextUsed, contextLimit: e.contextLimit },
+        usage: { tokensPerSecond: e.tokensPerSecond, cacheHitRate: e.cacheHitRate, contextUsed: e.contextUsed, contextLimit: e.contextLimit,
+          ...(e.totals ? { totals: e.totals } : {}), ...(e.turnTotals ? { turnTotals: e.turnTotals } : {}) },
       };
     }
     case "turn.finished": {

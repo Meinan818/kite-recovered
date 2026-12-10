@@ -33,7 +33,15 @@ export interface ProviderEntry {
   /** 这个服务下可切换的模型 */
   models?: string[];
 }
-export interface ConfigFile { default?: string; providers?: Record<string, ProviderEntry> }
+export interface ConfigFile {
+  default?: string;
+  /**
+   * 压缩专用模型 "服务/模型"（与主模型解耦）：单独配了就用它做上下文压缩摘要，
+   * 改 default / 界面里切主模型都不动它；不配就同主模型。环境变量 KITE_COMPACT_MODEL 优先。
+   */
+  compactModel?: string;
+  providers?: Record<string, ProviderEntry>;
+}
 
 /** 解析完成、可以直接用的配置 */
 export interface Resolved {
@@ -42,6 +50,8 @@ export interface Resolved {
   models: ModelRef[];
   /** 默认模型 */
   model: ModelRef;
+  /** 压缩专用模型（单独配置才有；没有 = 同主模型） */
+  compactModel?: ModelRef;
 }
 
 /** Kite 的家目录：配置、会话都放这里 */
@@ -151,7 +161,11 @@ export function resolveConfig(file: ConfigFile | undefined, env: NodeJS.ProcessE
   const want = env.KITE_MODEL ? parseModelRef(env.KITE_MODEL, models) : undefined;
   const fromFile = file?.default ? parseModelRef(file.default, models) : undefined;
   if (file?.default && !fromFile) throw new Error(`default 指向的模型 ${file.default} 不在 providers 里`);
-  return { providers, models, model: want ?? fromFile ?? models[0]! };
+  // 压缩模型单独解析：改主模型（default/KITE_MODEL）不许误改它
+  const compactWant = env.KITE_COMPACT_MODEL ?? file?.compactModel;
+  const compactModel = compactWant ? parseModelRef(compactWant, models) : undefined;
+  if (compactWant && !compactModel) throw new Error(`compactModel 指向的模型 ${compactWant} 不在 providers 里`);
+  return { providers, models, model: want ?? fromFile ?? models[0]!, ...(compactModel ? { compactModel } : {}) };
 }
 
 /** 入口用：读文件 + 合并 */
@@ -198,8 +212,10 @@ export const HELP = `Kite — 你自己的 coding agent
   --standalone           不连本机共享后台服务，用私有内核（默认会自动找到或拉起共享服务，
                          多个终端/桌面看到同一批会话）
 子命令：kite serve（只起后台服务）、kite exec "任务"（非交互，同样默认走共享服务）、
-        kite providers（列出已配置的模型服务）、kite providers test [服务名]（拉模型列表测连接，不打印 key）
-配置：~/.kite/config.json（多个模型服务、可在界面里 /model 切换）；
+        kite providers（列出已配置的模型服务）、kite providers test [服务名]（拉模型列表测连接，不打印 key）、
+        kite cache [会话id]（看缓存命中率与压缩决策记录）
+配置：~/.kite/config.json（多个模型服务、可在界面里 /model 切换；
+      "compactModel": "服务/模型" 可单独指定上下文压缩用的模型，不配则同主模型）；
       没有配置文件时读环境变量 KITE_PROVIDER / KITE_BASE_URL / KITE_API_KEY / KITE_MODEL / KITE_KIND，或 DEEPSEEK_API_KEY
 界面内输入 / 查看命令；输入 @ 可引用文件，例如 “看看 @src/app.ts 有什么问题”。
 会话自动存到 ~/.kite/sessions（可用 KITE_HOME 改位置）。

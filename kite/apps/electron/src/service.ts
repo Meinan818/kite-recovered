@@ -62,14 +62,19 @@ export async function startLocalService(o: LocalOptions): Promise<ServiceHandle>
   let providers: ConstructorParameters<typeof Kernel>[0]["providers"] = {};
   let models: { provider: string; model: string }[] = [];
   let model: { provider: string; model: string } | undefined;
+  let compactModel: { provider: string; model: string } | undefined;
   let configError: string | undefined;
   try {
     const r = resolveConfig(loadConfigFile(o.configFile), o.env);
-    providers = r.providers; models = r.models; model = r.model;
+    providers = r.providers; models = r.models; model = r.model; compactModel = r.compactModel;
   } catch (e) { configError = e instanceof Error ? e.message : String(e); }
 
   const token = randomBytes(16).toString("hex");
-  const kernel = new Kernel({ providers });
+  const kernel = new Kernel({
+    providers,
+    ...(compactModel ? { compactModel } : {}),
+    cacheLedgerDir: path.join(o.home, "cache-ledger"),
+  });
   const store = new SessionStore(path.join(o.home, "sessions"));
   // 共享服务统一存盘：回合结束、历史写完后存一次（同 kite serve）
   kernel.subscribe((e) => {

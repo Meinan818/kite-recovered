@@ -44,10 +44,13 @@ export function drawFooter(g: Grid, m: ScreenModel, y: number, phase: Phase): vo
     [S("⚡", C.t3), S(` ${sp ? sp.toFixed(0) : "—"}`, C.t1), S(" tok/s", C.t3)],
     [S("缓存 ", C.t3), S(`${Math.round(cache * 100)}%`, C.t1)],
     [S(ring, C.ac), S(` ${Math.round(used * 100)}%`, C.t1), S(" 上下文", C.t3)],
-    [S(` ⏵⏵ ${PERM_LABEL[s.permission]} `, C.t1, { bg: C.slab3 })],
+    [S(` ⏵⏵ ${PERM_LABEL[s.permission]}${s.mode === "plan" ? " · PLAN 只读" : ""} `, C.t1, { bg: C.slab3 })],
     branchSegs(m.project),
   ];
-  const hints = phase === "wait" ? [["y", "允许"], ["a", "总是允许"], ["n", "拒绝"]] : phase === "busy" ? [["esc", "打断"], ["ctrl+o", "展开"], ["ctrl+t", "计划"]] : [["/", "命令"], ["@", "文件"], ["tab", "思考"], ["shift+tab", "权限"]];
+  const hints = phase === "wait" ? [["y", "允许"], ["a", "总是允许"], ["n", "拒绝"]] : phase === "busy" ? [["esc", "打断"], ["ctrl+o", "展开"], ["ctrl+t", "计划"]]
+    : s.mode === "plan" && s.planProposed ? [["/plan approve", "批准执行"], ["/plan reject 意见", "打回修改"], ["/plan off", "退出"]]
+    : s.mode === "plan" ? [["PLAN", "只读计划中"], ["/plan off", "退出"], ["/", "命令"]]
+    : [["/", "命令"], ["@", "文件"], ["tab", "思考"], ["shift+tab", "权限"]];
   const lw = segsWidth(left) + 3;
   // 先保证右边放得下：放不下就依次丢掉分支、tok/s、上下文
   const order = [4, 0, 2, 3];

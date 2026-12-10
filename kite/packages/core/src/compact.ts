@@ -3,6 +3,7 @@
  * 只保留最近几轮原文。思路借鉴 Codex（compact → 摘要替换历史）与 OpenCode（先裁旧工具输出再总结）。
  */
 import type { Provider, ChatMessage } from "@kite/providers";
+import { estimateTokens } from "./cache.ts";
 
 export const COMPACT_RATIO = 0.8;
 const KEEP_USER_TURNS = 2;
@@ -83,4 +84,19 @@ export async function compactMessages(
   summary = summary.trim();
   if (!summary) return null;
   return [{ role: "user", content: SUMMARY_PREFIX + summary }, ...recent];
+}
+
+/**
+ * 预计这次压缩能回收多少 token（CacheAdvisor 最小回收量判断用）：
+ * 被摘要替代的那段历史的粗估 token 数。无可压缩段返回 0。
+ */
+export function estimateReclaimTokens(messages: ChatMessage[], limit = 0): number {
+  const cut = cutIndex(messages, compactPolicy(limit).keepUserTurns);
+  if (cut <= 0) return 0;
+  let chars = 0;
+  for (const m of messages.slice(0, cut)) {
+    chars += String(m.content).length;
+    if (m.role === "assistant") for (const c of m.toolCalls ?? []) chars += JSON.stringify(c.args ?? {}).length;
+  }
+  return estimateTokens(chars);
 }

@@ -3,7 +3,7 @@
  * 标签下的滑动胶囊用弹簧追位置和宽度；切换时新视图带一点上浮 + 虚化淡入。
  */
 import { useLayoutEffect, useRef, useState } from "react";
-import type { FileChange } from "@kite/protocol";
+import type { CheckpointInfo, FileChange } from "@kite/protocol";
 import type { Stamped } from "./store.ts";
 import { eo, prog, spr, Spring } from "./anim.ts";
 import { parseDiff, pairWords } from "./diff.ts";
@@ -27,6 +27,9 @@ export interface PanelProps {
   /** 命令面板里选中的文件：文件树高亮它 */
   focus?: string;
   onRevert: (path?: string) => void; onCommit: () => void;
+  /** 检查点清单（新到旧，每回合开始自动建）；改动标签顶部列出，可倒带 */
+  checkpoints?: CheckpointInfo[];
+  onRewind?: (cp: CheckpointInfo) => void;
 }
 
 /** 文件树：从路径列表建出带缩进引导线的树；改过的文件标 M / 新文件标 A */
@@ -88,12 +91,32 @@ function BrowserView({ browser, browsing, t }: Pick<PanelProps, "browser" | "bro
   );
 }
 
-function ChangesView({ changes, changesAt, t, onRevert, onCommit }: Pick<PanelProps, "changes" | "changesAt" | "t" | "onRevert" | "onCommit">) {
+/** 检查点列表（最小入口）：每回合开始自动建，点倒带回该回合之前；确认文案在 App 里 */
+function Checkpoints({ checkpoints, onRewind }: Pick<PanelProps, "checkpoints" | "onRewind">) {
+  if (!checkpoints?.length) return null;
+  return (
+    <div style={{ padding: "6px 10px", borderBottom: "1px solid var(--line, rgba(128,128,128,.25))" }}>
+      <div className="mute" style={{ fontSize: 11, marginBottom: 4 }}>检查点（每回合开始自动建，可倒带）</div>
+      {checkpoints.slice(0, 8).map((c) => (
+        <div key={c.id} style={{ display: "flex", alignItems: "center", gap: 6, padding: "2px 0", fontSize: 12 }} title={c.note ?? ""}>
+          <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            {c.kind === "pre-rewind" ? "↩ " : ""}{c.label}
+            <span className="mute"> · {new Date(c.createdAt).toLocaleTimeString()} · {c.fileCount} 文件{c.status === "skipped" ? " · 未建起来" : c.status === "degraded" ? " · 不完整" : ""}</span>
+          </span>
+          <button className="b sm" disabled={c.status === "skipped"} onClick={() => onRewind?.(c)}>倒带</button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ChangesView({ changes, changesAt, t, onRevert, onCommit, checkpoints, onRewind }: Pick<PanelProps, "changes" | "changesAt" | "t" | "onRevert" | "onCommit" | "checkpoints" | "onRewind">) {
   const [closed, setClosed] = useState<Set<string>>(new Set());
-  if (!changes.length) return <Empty icon="diff" title="还没有改动" sub="Kite 改文件后，每一处差异都会在这里逐行出现" />;
+  if (!changes.length) return <div className="changes"><Checkpoints checkpoints={checkpoints} onRewind={onRewind} /><Empty icon="diff" title="还没有改动" sub="Kite 改文件后，每一处差异都会在这里逐行出现" /></div>;
   const add = changes.reduce((a, f) => a + f.added, 0), del = changes.reduce((a, f) => a + f.removed, 0);
   return (
     <div className="changes">
+      <Checkpoints checkpoints={checkpoints} onRewind={onRewind} />
       <div className="vhd"><span className="t1">{changes.length} 个文件</span><span className="n add">+{add}</span><span className="n del">−{del}</span><span className="grow" />
         <button className="b sm" onClick={() => onRevert()}><Icon name="undo" size={11} />全部撤销</button><button className="b sm pri" onClick={onCommit}>提交</button></div>
       {changes.map((c, fi) => {

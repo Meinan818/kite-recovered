@@ -71,6 +71,12 @@ test("斜杠命令解析", () => {
   assert.deepEqual(parseSlash("/effort medium", models), { type: "set-effort", effort: "high" }); // 旧档兼容
   assert.equal(parseSlash("/effort 9", models).type, "error");
   assert.deepEqual(parseSlash("/permission full-auto", models), { type: "set-permission", mode: "full-auto" });
+  assert.deepEqual(parseSlash("/plan", models), { type: "plan", action: "enter" });
+  assert.deepEqual(parseSlash("/plan approve", models), { type: "plan", action: "approve" });
+  assert.deepEqual(parseSlash("/plan reject 先加 测试", models), { type: "plan", action: "reject", feedback: "先加 测试" });
+  assert.deepEqual(parseSlash("/plan reject", models), { type: "plan", action: "reject" });
+  assert.deepEqual(parseSlash("/plan off", models), { type: "plan", action: "exit" });
+  assert.equal(parseSlash("/plan wat", models).type, "error");
   assert.deepEqual(parseSlash("/commit 修复 登录", models), { type: "commit", message: "修复 登录" });
   assert.equal(parseSlash("/quit", models).type, "exit");
   assert.equal(parseSlash("/wat", models).type, "error");
@@ -89,4 +95,22 @@ test("/review 和 /init 变成预置提示", () => {
   assert.equal(r.type, "prompt");
   assert.ok(r.type === "prompt" && r.text.includes("关注并发") && r.text.includes("git diff"));
   assert.equal(parseSlash("/init", models).type, "prompt");
+});
+
+test("compactModel：单独配置与主模型解耦，改主模型不误改；环境变量优先；写错报错", () => {
+  const withCompact = { ...file, compactModel: "deepseek/deepseek-flash" };
+  const r = resolveConfig(withCompact, {});
+  assert.deepEqual(r.model, { provider: "relay", model: "gpt-4.1" });
+  assert.deepEqual(r.compactModel, { provider: "deepseek", model: "deepseek-flash" });
+  // 改主模型（KITE_MODEL / default）不动压缩模型
+  const r2 = resolveConfig(withCompact, { KITE_MODEL: "deepseek/deepseek-v4-pro" });
+  assert.deepEqual(r2.model, { provider: "deepseek", model: "deepseek-v4-pro" });
+  assert.deepEqual(r2.compactModel, { provider: "deepseek", model: "deepseek-flash" });
+  // 环境变量 KITE_COMPACT_MODEL 优先于文件
+  const r3 = resolveConfig(withCompact, { KITE_COMPACT_MODEL: "relay/gpt-4.1" });
+  assert.deepEqual(r3.compactModel, { provider: "relay", model: "gpt-4.1" });
+  // 不配 = 没有（内核同主模型）
+  assert.equal(resolveConfig(file, {}).compactModel, undefined);
+  // 指向不存在的服务 → 中文报错，不静默
+  assert.throws(() => resolveConfig({ ...file, compactModel: "zzz/q" }, {}), /compactModel/);
 });

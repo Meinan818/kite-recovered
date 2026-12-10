@@ -44,7 +44,11 @@ export async function runServe(argv: string[]): Promise<void> {
   const loopback = a.host === "127.0.0.1" || a.host === "localhost" || a.host === "::1";
   // demo 用的也是真工具，必须有令牌（以前 loopback demo 无令牌，任意网页可借它写文件）
   const token = a.token ?? randomBytes(16).toString("hex");
-  const kernel = new Kernel({ providers, ...(a.demo ? { registry: demoRegistry() } : {}) });
+  const kernel = new Kernel({
+    providers, ...(a.demo ? { registry: demoRegistry() } : {}),
+    ...(resolved?.compactModel ? { compactModel: resolved.compactModel } : {}),
+    ...(a.demo ? {} : { cacheLedgerDir: join(kiteHome(), "cache-ledger") }),
+  });
   const store = new SessionStore(join(kiteHome(), "sessions"));
   if (!a.demo) { // 共享服务统一存盘：回合结束、历史写完后存一次
     kernel.subscribe((e) => {
