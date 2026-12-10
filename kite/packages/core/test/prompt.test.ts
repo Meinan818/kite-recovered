@@ -45,12 +45,12 @@ test("shell 描述与 run_command 真实 shell 一致：Windows 是 cmd 不是 P
 });
 
 test("审批档位人话：三档标签与说明齐全", () => {
-  for (const [mode, label] of [["ask", "询问档"], ["auto-edit", "自动编辑档"], ["full-auto", "全自动档"]] as const) {
+  for (const [mode, label] of [["ask", "询问档"], ["auto-edit", "自动编辑档"], ["full-auto", "自动档"]] as const) {
     const p = systemPrompt("/proj", { permission: mode, platform: "linux", date: DATE, agentsMd: "" });
     assert.match(p, new RegExp(`- 审批档位：${label}`));
     assert.match(p, /询问档：写文件和跑命令前系统会弹审批/);
     assert.match(p, /自动编辑档：改文件直接放行/);
-    assert.match(p, /全自动档：不弹审批/);
+    assert.match(p, /自动档：工作区内改文件、跑命令直接放行/);
   }
 });
 
@@ -81,6 +81,7 @@ test("冻结+切档：两轮 system 字节一致；中途切档只追加提示�
   const provider = scripted([[text("一"), done()], [text("二"), done()]]);
   const kernel = new Kernel({ providers: { fake: provider } });
   const { sessionId } = (await kernel.handle({ type: "session.create", cwd, model: { provider: "fake", model: "m" }, effort: "high" }))!;
+  await kernel.handle({ type: "session.setPermission", sessionId, mode: "ask" }); // 默认已是自动档，先切回询问档再验证切档
   await kernel.handle({ type: "message.send", sessionId, text: "第一句" });
   await kernel.idle(sessionId);
   await kernel.handle({ type: "session.setPermission", sessionId, mode: "full-auto" });
@@ -92,7 +93,7 @@ test("冻结+切档：两轮 system 字节一致；中途切档只追加提示�
   assert.equal(sys1, sys2, "冻结的系统提示词两轮字节一致");
   assert.match(sys1, /- 审批档位：询问档/, "首轮档位写进环境段");
   assert.ok(sys1.startsWith(FIXED_PROMPT));
-  const note = r2!.messages.find((m) => m.role === "user" && String(m.content).includes("审批档位已切换为全自动档"));
+  const note = r2!.messages.find((m) => m.role === "user" && String(m.content).includes("审批档位已切换为自动档"));
   assert.ok(note, "切档后追加了变更提示");
   // 历史只追加：第二轮以第一轮消息为前缀（系统提示在最前、未被改写）
   assert.deepEqual(r2!.messages.slice(0, r1!.messages.length), r1!.messages);

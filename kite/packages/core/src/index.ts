@@ -9,6 +9,7 @@ export {
 export {
   sandboxDecision, sandboxNote, checkCommandSandbox, fallbackCheckCommandSandbox, usingToolsSandboxCheck,
   type SandboxVerdict, type SandboxDecision, type CheckCommandSandbox,
+  isProtectedPath, writeTargets,
 } from "./sandbox.ts";
 export { ChangeTracker } from "./changes.ts";
 export { CheckpointManager, DEFAULT_CHECKPOINT_LIMITS, type CheckpointLimits, type CheckpointManifest, type RewindOutcome } from "./checkpoint.ts";

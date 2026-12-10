@@ -42,7 +42,8 @@ export interface Turn {
   /** 用户刚发出、内核还没确认开回合的乐观回合；被内核拒绝时据此标记出错，不残留假回合 */
   pending?: boolean;
 }
-export interface Approval { id: string; description: string; command?: string; at: number }
+/** diff：要改的补丁预览（统一 diff）。当前内核不发，前端兼容读取：将来内核在 approval.request 带上 diff 即可显示 */
+export interface Approval { id: string; description: string; command?: string; diff?: string; at: number }
 export interface State {
   lastSeq: number; cwd: string;
   /** 会话标题（内核 session.updated/forked 带；分叉会话带分叉标注，旧内核不带则缺席） */
@@ -73,7 +74,7 @@ export interface State {
     /** 内核逐轮累计（底栏用量面板用）；旧内核不发就没有 */
     totals?: UsageTotals; turnTotals?: UsageTotals };
 }
-export const initial: State = { lastSeq: 0, cwd: "", modelAt: -9, effort: "high", permission: "ask", mode: "normal", planProposed: false, sandbox: "workspace-write", queued: [], skills: [], turns: [], busy: false, alwaysAllow: [], changes: [], changesAt: 0, terminal: "", termLines: [] };
+export const initial: State = { lastSeq: 0, cwd: "", modelAt: -9, effort: "high", permission: "full-auto", mode: "normal", planProposed: false, sandbox: "workspace-write", queued: [], skills: [], turns: [], busy: false, alwaysAllow: [], changes: [], changesAt: 0, terminal: "", termLines: [] };
 
 const fmtTok = (n: number) => n.toLocaleString("en-US");
 const fmtUsd = (n: number) => `$${n < 0.01 ? n.toFixed(4) : n.toFixed(2)}`;
@@ -221,7 +222,7 @@ export function reduce(s: State, a: Action): State {
         return { ...x, plan: { stepId: old?.stepId ?? e.stepId, items: e.items, at: t, firstAt: old?.firstAt ?? t, since } };
       });
     }
-    case "approval.request": return { ...s, approval: { id: e.approvalId, description: e.description, command: e.command, at: t } };
+    case "approval.request": { const diff = (e as { diff?: unknown }).diff; return { ...s, approval: { id: e.approvalId, description: e.description, command: e.command, ...(typeof diff === "string" && diff ? { diff } : {}), at: t } }; }
     case "changes.updated": {
       const s2 = { ...s, changes: e.files, changesAt: t };
       // 本步改动挂到对应步骤上；累计表只驱动改动面板/回合收尾条

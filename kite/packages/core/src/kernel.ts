@@ -6,7 +6,7 @@
 import { randomUUID } from "node:crypto";
 import type { ChatMessage, ImagePart, Provider } from "@kite/providers";
 import { readImages } from "./images.ts";
-import { closeExecSessions, createDefaultRegistry, type ToolRegistry } from "@kite/tools";
+import { createDefaultRegistry, type ToolRegistry } from "@kite/tools";
 import { migrateModelId, normalizeEffort, normalizeSandboxMode, normalizeSessionMode, type Command, type KiteEvent, type ModelRef, type SandboxMode } from "@kite/protocol";
 import { runTurn, type Draft, type TurnOutcome } from "./agent.ts";
 import {
@@ -81,9 +81,6 @@ export function historyTurnsOf(messages: ChatMessage[]): { user?: string; answer
 }
 
 export type Listener = (e: KiteEvent) => void;
-
-/** 单会话事件日志上限（断线补发只补最近这些；浏览器截图帧本身不入日志，避免几十 MB base64 堆内存） */
-const MAX_EVENT_LOG = 5000;
 
 /**
  * 前端眼里的“内核”：进程内的 Kernel 和连共享后台服务的 RemoteKernel 都长这样，
@@ -441,20 +438,6 @@ export class Kernel implements KernelLike {
     s.title = cleanSessionTitle(title);
     this.emitSettings(s);
     return s.title;
-  }
-
-  /**
-   * 删掉一个会话的运行态（存盘由调用方删）。
-   * 正在跑的会话拒绝删除，必须先中断；删的时候连同它拥有的后台 exec 进程一起清掉，
-   * 否则会话没了、dev server 还在后台占端口。
-   */
-  dropSession(sessionId: string): "missing" | "running" | "dropped" {
-    const s = this.sessions.get(sessionId);
-    if (!s) return "missing";
-    if (s.running) return "running";
-    try { closeExecSessions(sessionId); } catch { /* 清理失败不挡删除 */ }
-    this.sessions.delete(sessionId);
-    return "dropped";
   }
 
   /** 从快照恢复一个会话（沿用原 id，所以继续存盘会覆盖同一个文件）。已存在同 id 的会话时直接返回它。 */
@@ -902,11 +885,7 @@ export class Kernel implements KernelLike {
 
   private emit(s: Session, d: Draft) {
     const e = { ...d, sessionId: s.id, seq: ++s.seq, at: Date.now() } as KiteEvent;
-    // 截图帧体积大且只对实时界面有用：不写进可回放日志，避免长会话/断线补发把内存撑爆。
-    if (e.type !== "browser.frame") {
-      s.log.push(e);
-      if (s.log.length > MAX_EVENT_LOG) s.log.splice(0, s.log.length - MAX_EVENT_LOG);
-    }
+    s.log.push(e);
     for (const l of this.listeners) if (l.sessionId ? l.sessionId === s.id : !s.parent) l.fn(e);
     if (s.parent) this.relay(s, e);
   }

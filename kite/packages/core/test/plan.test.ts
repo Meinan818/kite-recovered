@@ -248,6 +248,7 @@ test("审批等待中进入 Plan：点了允许也拦下，不执行", async () 
   const events: KiteEvent[] = [];
   kernel.subscribe((e) => events.push(e));
   const { sessionId } = (await kernel.handle({ type: "session.create", cwd, model: { provider: "fake", model: "m" }, effort: "high" }))!;
+  await kernel.handle({ type: "session.setPermission", sessionId, mode: "ask" });
   await kernel.handle({ type: "message.send", sessionId, text: "写 a.txt" }); // ask 档：write 先弹审批
   for (let i = 0; i < 200 && !events.some((e) => e.type === "approval.request"); i++)
     await new Promise((r) => setTimeout(r, 10));

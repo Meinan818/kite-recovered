@@ -32,6 +32,7 @@ async function setup(rounds: StreamEvent[][]) {
   const events: KiteEvent[] = [];
   kernel.subscribe((e) => events.push(e));
   const { sessionId } = (await kernel.handle({ type: "session.create", cwd, model: { provider: "fake", model: "m" }, effort: "high" }))!;
+  await kernel.handle({ type: "session.setPermission", sessionId, mode: "ask" }); // 这些用例验证询问档的审批流程（新会话默认是自动档）
   const types = () => events.map((e) => e.type);
   return { cwd, provider, kernel, events, sessionId, types };
 }
@@ -231,17 +232,12 @@ test("整改1：模型输出截断时半截工具调用不执行，报错让模�
   }
 });
 
-test("整改1：改动追踪不跟随指向工作区外的符号链接", async (t) => {
+test("整改1：改动追踪不跟随指向工作区外的符号链接", async () => {
   const { ChangeTracker } = await import("../src/changes.ts");
   const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "kite-ch-"));
   const outside = await fs.mkdtemp(path.join(os.tmpdir(), "kite-ch-out-"));
   await fs.writeFile(path.join(outside, "s.txt"), "secret");
-  try {
-    await fs.symlink(path.join(outside, "s.txt"), path.join(cwd, "link.txt"), "file");
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "EPERM") { t.skip("Windows 当前账户没有创建符号链接的权限"); return; }
-    throw e;
-  }
+  await fs.symlink(path.join(outside, "s.txt"), path.join(cwd, "link.txt"), "file");
   const tracker = new ChangeTracker(cwd);
   await assert.rejects(tracker.snapshot("link.txt"), /工作目录之外/);
   assert.equal(await fs.readFile(path.join(outside, "s.txt"), "utf8"), "secret");

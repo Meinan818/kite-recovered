@@ -114,3 +114,33 @@ test("compactModel：单独配置与主模型解耦，改主模型不误改；�
   // 指向不存在的服务 → 中文报错，不静默
   assert.throws(() => resolveConfig({ ...file, compactModel: "zzz/q" }, {}), /compactModel/);
 });
+
+test("可用模型只算有 key 的服务；默认模型没 key 时不给界面", async () => {
+  const none = resolveConfig(undefined, {});
+  assert.deepEqual(none.usable, [], "没 key：界面显示“还没配置模型”");
+  assert.equal(none.usableDefault, undefined);
+  const withKey = resolveConfig(undefined, { DEEPSEEK_API_KEY: "sk-x" });
+  assert.deepEqual(withKey.usableDefault, { provider: "deepseek", model: "deepseek-flash" });
+  const local = resolveConfig({ default: "ollama/q", providers: { deepseek: { preset: "deepseek" }, ollama: { baseUrl: "http://127.0.0.1:11434/v1", models: ["q"] } } }, {});
+  assert.deepEqual(local.usable, [{ provider: "ollama", model: "q" }], "本机服务不需要 key");
+  assert.deepEqual(local.usableDefault, { provider: "ollama", model: "q" });
+});
+
+test("网页版存 key：写进 config.json（0600），保留其它服务，没默认时设默认", async () => {
+  const { saveKeyToConfigFile } = await import("../src/config.ts");
+  const { readFileSync, statSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "kite-key-"));
+  const file = join(dir, "config.json");
+  writeFileSync(file, JSON.stringify({ providers: { relay: { baseUrl: "http://x/v1", models: ["g"] } }, mcpServers: { a: { command: "x" } } }));
+  saveKeyToConfigFile(file, "deepseek", "  sk-abc ");
+  const cfg = JSON.parse(readFileSync(file, "utf8"));
+  assert.equal(cfg.providers.deepseek.apiKey, "sk-abc");
+  assert.equal(cfg.providers.deepseek.preset, "deepseek");
+  assert.ok(cfg.providers.relay, "其它服务保留");
+  assert.ok(cfg.mcpServers.a, "MCP 配置保留");
+  assert.equal(cfg.default, "deepseek/deepseek-flash");
+  if (process.platform !== "win32") assert.equal(statSync(file).mode & 0o777, 0o600);
+  assert.throws(() => saveKeyToConfigFile(file, "deepseek", " "), /不能为空/);
+  const r = resolveConfig(loadConfigFile(file), {});
+  assert.ok(r.usable.some((m) => m.provider === "deepseek"));
+});

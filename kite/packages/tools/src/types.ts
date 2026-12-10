@@ -22,8 +22,6 @@ export interface ToolContext {
   sessionId?: string;
   /** 流式输出（运行命令时，终端标签实时显示用） */
   onOutput?: (chunk: string) => void;
-  /** 浏览器截图帧：url + base64 PNG，内核转成 browser.frame 事件给界面 */
-  onBrowserFrame?: (url: string, imageBase64: string) => void;
   /**
    * 会话级读文件去重缓存（内核按会话持有、每轮传入；不传则不去重）。
    * 重复读未修改的同范围文件只回一句短提示，省得全文在历史里贴第二遍、白烧 token。

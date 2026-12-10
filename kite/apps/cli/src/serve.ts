@@ -10,7 +10,7 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { Kernel, SessionStore } from "@kite/core";
 import { createServer, writeLock, removeLock, discover, lockPath } from "@kite/server";
-import { resolveFromDisk, kiteHome } from "./config.ts";
+import { resolveFromDisk, kiteHome, configPath, saveKeyToConfigFile, type Resolved } from "./config.ts";
 import { demoProvider, demoRegistry } from "./demo.ts";
 import { wireMcp } from "./mcp.ts";
 
@@ -40,7 +40,7 @@ export async function runServe(argv: string[]): Promise<void> {
     const other = await discover(lockPath(kiteHome()));
     if (other) { console.log(`已有共享后台服务在运行：http://${other.host}:${other.port}（pid ${other.pid}），不再重复启动`); process.exit(0); }
   }
-  const resolved = a.demo ? undefined : resolveFromDisk();
+  let resolved: Resolved | undefined = a.demo ? undefined : resolveFromDisk();
   const providers = resolved ? resolved.providers : { demo: demoProvider() };
   const loopback = a.host === "127.0.0.1" || a.host === "localhost" || a.host === "::1";
   // demo 用的也是真工具，必须有令牌（以前 loopback demo 无令牌，任意网页可借它写文件）
@@ -60,7 +60,22 @@ export async function runServe(argv: string[]): Promise<void> {
       if (e.type === "turn.finished") void kernel.idle(e.sessionId).then(() => store.save(kernel.snapshot(e.sessionId))).catch(() => {});
     });
   }
-  const server = createServer({ kernel, models: resolved?.models ?? [], store, ...(token ? { token } : {}), ...(a.origin ? { allowOrigin: a.origin } : {}) });
+  // 界面只列真能用（有 key）的模型；demo 列出假模型。设置页存 key 后热更新：providers 原地替换，内核下一条消息就用新 key
+  const demoModels = [{ provider: "demo", model: "demo" }];
+  const saveApiKey = a.demo ? undefined : (provider: string, key: string) => {
+    saveKeyToConfigFile(configPath(), provider, key);
+    const next = resolveFromDisk();
+    for (const k of Object.keys(providers)) delete (providers as Record<string, unknown>)[k];
+    Object.assign(providers, next.providers);
+    resolved = next;
+  };
+  const server = createServer({
+    kernel, store,
+    models: () => (a.demo ? demoModels : resolved?.usable ?? []),
+    defaultModel: () => (a.demo ? demoModels[0] : resolved?.usableDefault),
+    ...(saveApiKey ? { saveApiKey } : {}),
+    ...(token ? { token } : {}), ...(a.origin ? { allowOrigin: a.origin } : {}),
+  });
   const listen = (port: number) => new Promise<void>((ok, bad) => { server.once("error", bad); server.listen(port, a.host, () => { server.off("error", bad); ok(); }); });
   try { await listen(a.port); } catch (e) {
     // 共享服务：默认端口被占就换个随机端口（客户端从锁文件读端口，不受影响）

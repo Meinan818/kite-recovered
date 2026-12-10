@@ -103,3 +103,48 @@ export const SKY_SUN: Grid = [".SSS.", "SSSSS", "SSSSS", "SSSSS", ".SSS."];
 export const SKY_MOON: Grid = ["..MMM..", ".MM....", "MM.....", "MM.....", "MM.....", ".MM....", "..MMM.."];
 export const PIX_HEART: Grid = [".X.X.", "XXXXX", "XXXXX", ".XXX.", "..X.."];
 export const PIX_Z: Grid = ["XXX", "..X", ".X.", "XXX"];
+
+/* =====================================================================
+ * 三只迷你蟹各有性格（2026-12-11 第一批）：0 学霸 / 1 懒虫 / 2 活宝。
+ * 体型不同（学霸 7×5 端正、懒虫 9×5 圆胖、活宝 7×4 最小）+ 配饰/表情不同（学霸小圆眼镜、懒虫耷拉眼皮、活宝亮晶晶眼 + 钳子总举着）。
+ * 每套：n 站 / a 走路换脚 / up 双钳举 / L 单钳举（R 由 L 左右镜像）/ sleep / held 被拎起挣扎 4 帧；eyes = 眼睛格子 [列, 行]。
+ * ===================================================================== */
+export type MiniPersona = "nerd" | "lazy" | "buddy";
+export const MINI_PERSONA: readonly MiniPersona[] = ["nerd", "lazy", "buddy"];
+export const MINI_NAME: Record<MiniPersona, string> = { nerd: "学霸", lazy: "懒虫", buddy: "活宝" };
+export interface MiniSet { n: Grid; a: Grid; up: Grid; L: Grid; sleep: Grid; held: readonly [Grid, Grid, Grid, Grid]; eyes: readonly [readonly [number, number], readonly [number, number]]; sleepEyes: readonly [readonly [number, number], readonly [number, number]] }
+export const MINI_SET: Record<MiniPersona, MiniSet> = {
+  nerd: {
+    n: ["..XHX..", ".XXXXX.", "XXXXXXX", "X.SSS.X", ".S.S.S."], a: ["..XHX..", ".XXXXX.", "XXXXXXX", "X.SSS.X", "S.S.S.."],
+    up: ["X.XHX.X", "XXXXXXX", ".XXXXX.", ".SSSSS.", ".S.S.S."], L: ["X.XHX..", "XXXXXX.", ".XXXXXX", ".SSSS.X", ".S.S.S."],
+    sleep: [".......", ".......", "..XHX..", "XXXXXXX", ".SSSSS."],
+    held: [["X.XHX.X", "XXXXXXX", ".XXXXX.", ".SSSSS.", "S.S.S.S"], ["..XHX..", "XXXXXXX", "XXXXXXX", ".SSSSS.", ".S.S.S."], ["X.XHX.X", "XXXXXXX", ".XXXXX.", ".SSSSS.", ".S...S."], ["..XHX..", "XXXXXXX", "XXXXXXX", ".SSSSS.", "S..S..S"]],
+    eyes: [[2, 1], [4, 1]], sleepEyes: [[2, 3], [4, 3]],
+  },
+  lazy: {
+    n: ["..XXHXX..", ".XXXXXXX.", "XXXXXXXXX", "XXSSSSSXX", "..S.S.S.."], a: ["..XXHXX..", ".XXXXXXX.", "XXXXXXXXX", "XXSSSSSXX", "...S.S.S."],
+    up: ["X.XXHXX.X", "XXXXXXXXX", ".XXXXXXX.", ".SSSSSSS.", "..S.S.S.."], L: ["X.XXHXX..", "XXXXXXXX.", ".XXXXXXXX", ".SSSSSSXX", "..S.S.S.."],
+    sleep: [".........", ".........", "..XXHXX..", "XXXXXXXXX", ".SSSSSSS."],
+    held: [["X.XXHXX.X", "XXXXXXXXX", ".XXXXXXX.", ".SSSSSSS.", "S.S...S.S"], ["..XXHXX..", ".XXXXXXX.", "XXXXXXXXX", "XXSSSSSXX", ".S.S.S.S."], ["X.XXHXX.X", "XXXXXXXXX", ".XXXXXXX.", ".SSSSSSS.", ".S.S.S.S."], ["..XXHXX..", ".XXXXXXX.", "XXXXXXXXX", "XXSSSSSXX", "S.S...S.S"]],
+    eyes: [[3, 1], [5, 1]], sleepEyes: [[3, 3], [5, 3]],
+  },
+  buddy: {
+    n: ["X.XHX.X", "XXXXXXX", ".SSSSS.", ".S.S.S."], a: ["X.XHX.X", "XXXXXXX", ".SSSSS.", "S.S.S.S"],
+    up: ["X.XHX.X", "XXXXXXX", ".SSSSS.", ".S.S.S."], L: ["X.XHXX.", "XXXXXXX", ".SSSSSX", ".S.S.S."],
+    sleep: [".......", ".XXHXX.", "XXXXXXX", ".SSSSS."],
+    held: [["X.XHX.X", "XXXXXXX", ".SSSSS.", "S.S.S.S"], [".XXHXX.", "XXXXXXX", "XSSSSSX", ".S.S.S."], ["X.XHX.X", "XXXXXXX", ".SSSSS.", ".S...S."], [".XXHXX.", "XXXXXXX", "XSSSSSX", "S..S..S"]],
+    eyes: [[2, 1], [4, 1]], sleepEyes: [[2, 2], [4, 2]],
+  },
+};
+/** 迷你蟹各自的配色：都是螃蟹橙一家（深浅略不同），不加别的颜色 */
+export const MINI_PAL: Record<MiniPersona, PetPal> = {
+  nerd: { X: "#d97757", S: "#b25d40", H: "#eb9c7d", E: "#141417" },
+  lazy: { X: "#cf6e51", S: "#a8563b", H: "#e28b6d", E: "#141417" },
+  buddy: { X: "#e2876a", S: "#bb6649", H: "#f2a88b", E: "#141417" },
+};
+/** 大螃蟹被拎起来乱蹬的另两帧（和 dA、dB 凑成 4 帧） */
+export const CRAB_LEG_HELD: readonly Grid[] = [CRAB_LEG.dA, CRAB_LEG.dB, ["..S.S...S.S..", "S...S...S...S"], [".S.S...S.S...", "...S.S...S.S."]];
+/** 小鱼干 8×4（1u 一格）：F 鱼身 / D 鱼背 / K 眼睛；按咬掉几口从右往左裁 */
+export const PIX_FISH: Grid = ["..DDDD..", "DFFFFFFD", "FKFFFFF.", ".FFFFF.D"];
+/** 小星星 4 帧闪：点 → 十字 → 大十字 → 十字 */
+export const PIX_STAR: readonly Grid[] = [[".....", ".....", "..X..", ".....", "....."], [".....", "..X..", ".XXX.", "..X..", "....."], ["..X..", "..X..", "XXXXX", "..X..", "..X.."], [".....", "..X..", ".X.X.", "..X..", "....."]];

@@ -5,7 +5,6 @@
  */
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
 import type { ChatMessage } from "@kite/providers";
 import { migrateModelId, normalizeEffort, type Effort, type ModelRef, type PermissionMode, type PlanItem, type SandboxMode, type SessionGoal, type SessionMode } from "@kite/protocol";
 import { verifyFrozen, type FrozenSnapshot, type PendingDelta } from "./cache.ts";
@@ -60,32 +59,20 @@ export function cleanSessionTitle(title: string): string {
 
 export class SessionStore {
   private readonly dir: string;
-  /** 同一进程内按会话串行写：自动存盘和手动改名同时发生时不会互相覆盖/抢临时文件 */
-  private writes = new Map<string, Promise<void>>();
   constructor(dir: string) { this.dir = dir; }
 
   private file(id: string) { return join(this.dir, `${id}.json`); }
   private frozenFile(id: string) { return join(this.dir, `${id}.frozen.json`); }
 
   async save(snap: SessionSnapshot): Promise<void> {
-    const prev = this.writes.get(snap.id) ?? Promise.resolve();
-    const next = prev.catch(() => { /* 上一次失败不挡这一次 */ }).then(() => this.writeSnapshot(snap));
-    this.writes.set(snap.id, next);
-    try { await next; }
-    finally { if (this.writes.get(snap.id) === next) this.writes.delete(snap.id); }
-  }
-
-  private async writeSnapshot(snap: SessionSnapshot): Promise<void> {
     await mkdir(this.dir, { recursive: true });
     // 冻结快照单独落 .frozen.json（天枢同款布局），主文件不带它
     const { frozen, ...main } = snap;
-    // 临时文件名带随机后缀：即使两个进程（桌面服务 + CLI standalone）同时存同一会话，
-    // 也不会一个把另一个的临时文件 rename 走，留下 ENOENT。
-    const tmp = `${this.file(snap.id)}.${randomUUID()}.tmp`;
+    const tmp = this.file(snap.id) + ".tmp";
     await writeFile(tmp, JSON.stringify(main), "utf8");
     await rename(tmp, this.file(snap.id));
     if (frozen) {
-      const ftmp = `${this.frozenFile(snap.id)}.${randomUUID()}.tmp`;
+      const ftmp = this.frozenFile(snap.id) + ".tmp";
       await writeFile(ftmp, JSON.stringify(frozen), "utf8");
       await rename(ftmp, this.frozenFile(snap.id));
     } else {

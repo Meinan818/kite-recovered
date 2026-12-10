@@ -7,7 +7,7 @@
  * 固定 60Hz 模拟 + 种子随机数（mulberry32）：同一种子、同一事件序列 → 每一步完全一样（测试、录屏都靠这个）。
  * 单位 u：1u = 2 CSS px；宠物 1 像素 = 2u。y 向上为正（站在地面 y=0）。
  */
-import type { TailMode } from "../sprites.ts";
+import { MINI_PERSONA, type TailMode, type MiniPersona } from "../sprites.ts";
 
 export type PetKind = "crab" | "cat" | "mini";
 export type Pose = "stand" | "sit" | "walk" | "push" | "held" | "up" | "L" | "R" | "sleep" | "stretch" | "pawUp" | "pawDown" | "crouch";
@@ -32,7 +32,14 @@ export interface Pet {
   blinkAt: number; blinkUntil: number; lookAt: Look; idleGaze: Vec; gdx: number; gdy: number; bob: number; shakeX: number;
   eyeClosed: boolean; oneEye: boolean; tailMode: TailMode | "shim" | null; carry: "file" | "ball" | "sign" | null; dots: boolean;
   lean: number; wig: number; zAt: number; pawUntil: number; show: number;
+  /** 迷你蟹的性格（学霸 / 懒虫 / 活宝）；大螃蟹、小猫为 null */
+  persona: MiniPersona | null;
+  /** 每帧由行为重设的表情与小道具：表情、嘴（0 闭 / 1 小 / 2 张大）、头顶省略号、小键盘（0 无 / 1–4 敲到第几帧）、手里小鱼干（-1 无 / 剩几口）、小牌子、眼镜反光 */
+  emo: Emo; mouth: number; think: boolean; kbd: number; fish: number; msign: boolean; glint: boolean;
+  /** 下一次性格小动作（打哈欠 / 推眼镜 / 挥手）的时间 */
+  quirkAt: number;
 }
+export type Emo = "happy" | "shock" | "doze" | null;
 export interface Flake { x: number; y: number; vy: number; ph: number; amp: number; w: number; sz: number; a: number; kind: Season; life: number }
 export interface Part { type: string; x: number; y: number; vx: number; vy: number; life: number; age: number; [k: string]: unknown }
 export interface Zone { id: string; x0: number; x1: number }
@@ -40,6 +47,10 @@ export interface Cap { x0: number; x1: number; y: number; d: Float32Array }
 export interface KiteFx { t0: number; holder: Pet; x: number; y: number; phase: "rise" | "fly" | "away"; ta: number; tail: Vec[] }
 
 export const SH = 120, GY = 117, SP = 2, G = 520, DT = 1 / 60;
+/** 两次点击间隔不超过这个算“连着点”（双击投喂、三连晕） */
+export const CLICK_GAP = 0.3;
+/** 懒虫空闲多少秒就开始站着打盹（其他宠物 40 秒才睡） */
+export const LAZY_DOZE = 12;
 const clamp = (v: number, a = 0, b = 1) => Math.min(b, Math.max(a, v));
 const sgn = (x: number) => (x < 0 ? -1 : 1);
 const lerp = (a: number, b: number, x: number) => a + (b - a) * x;
@@ -63,8 +74,8 @@ export const WEIGHTS: Record<"crab" | "cat", Record<string, number>> = {
   cat: { wander: 24, look: 24, groom: 10, stretch: 6, catchSnow: 14, pair: 12, nap: 6 },
 };
 
-export function topH(p: Pet) { if (p.kind === "crab") return p.pose === "sleep" ? 12 : 16; if (p.kind === "cat") return p.pose === "sleep" ? 10 : 15; return p.pose === "sleep" ? 6 : 10; }
-export function halfW(p: Pet) { return p.kind === "crab" ? 11 : p.kind === "cat" ? 9 : 6; }
+export function topH(p: Pet) { if (p.kind === "crab") return p.pose === "sleep" ? 12 : 16; if (p.kind === "cat") return p.pose === "sleep" ? 10 : 15; return p.pose === "sleep" ? 6 : p.persona === "buddy" ? 8 : 10; }
+export function halfW(p: Pet) { return p.kind === "crab" ? 11 : p.kind === "cat" ? 9 : p.persona === "lazy" ? 8 : 6; }
 export const topOf = (p: Pet) => { let q = p; while (q.rider) q = q.rider; return q; };
 export const baseOf = (p: Pet) => { let q = p; while (q.ride) q = q.ride; return q; };
 export const depthOf = (p: Pet) => { let n = 0, q = p; while (q.ride) { q = q.ride; n++; } return n; };
@@ -75,16 +86,19 @@ function mkPet(kind: PetKind, x: number, idx = 0): Pet {
     kind, idx, x, y: 0, vx: 0, vy: 0, air: false, face: kind === "cat" ? -1 : 1, pose: kind === "cat" ? "sit" : "stand", walkPh: 0, speed: 34, act: null, forced: false,
     ride: null, rider: null, rideDx: 0, held: false, sqT: -9, sqA: 0, snow: 0, blinkAt: 1 + idx * 0.7 + (kind === "cat" ? 0.9 : 0), blinkUntil: 0, lookAt: null, idleGaze: [0, 0],
     gdx: 0, gdy: 0, bob: 0, shakeX: 0, eyeClosed: false, oneEye: false, tailMode: null, carry: null, dots: false, lean: 0, wig: 0, zAt: 0, pawUntil: 0, show: 1,
+    persona: kind === "mini" ? MINI_PERSONA[idx] ?? "nerd" : null, emo: null, mouth: 0, think: false, kbd: 0, fish: -1, msign: false, glint: false, quirkAt: 4 + idx * 2.5,
   };
 }
 
-export interface WorldInit { width: number; seed?: number; settings?: Partial<PetSettings>; season?: Season; hour?: number; memory?: PetMemory; rimInset?: number }
+export interface WorldInit { width: number; seed?: number; settings?: Partial<PetSettings>; season?: Season; hour?: number; memory?: PetMemory; rimInset?: number; extWeather?: boolean }
 
 export class PetWorld {
   t = 0; rng: () => number; L: StageLayout; acc = 0; wind = 0; rateMul = 1;
   flakes: Flake[] = []; parts: Part[] = []; depth: Float32Array; caps: Record<string, Cap> = {};
   /** 由氛围层统一画雪（雪线 + 飘雪）时，像素舞台只保留宠物/雪人，避免两层雪错位 */
   ambientSnow = false;
+  /** 天气由外面的季节感氛围层（桌面 vendor/seasonal-touches）来下：这里不再自己下雪，render 不画雪花和上沿积雪 */
+  extWeather = false;
   sm = { x: 70, base: 0, head: 0, face: false, ball: null as null | { x: number; r: number; rot: number } };
   files = { a: 0, b: 0 }; kb = { vis: 0 };
   agent: PetAgent = "idle"; set: PetSettings; season: Season; hour: number; night = 0; shim = 0;
@@ -100,7 +114,7 @@ export class PetWorld {
   constructor(o: WorldInit) {
     this.rng = mulberry(o.seed ?? 20261210);
     this.set = { ...DEFAULT_PET_SETTINGS, ...o.settings };
-    this.season = o.season ?? "snow"; this.hour = o.hour ?? 15.5;
+    this.season = o.season ?? "snow"; this.hour = o.hour ?? 15.5; this.extWeather = !!o.extWeather;
     this.memory = { kiteStar: false, ...o.memory }; this.kiteStar = this.memory.kiteStar;
     this.L = stageLayout(Math.max(300, Math.round(o.width)), o.rimInset);
     this.depth = new Float32Array(this.L.SW + 2);
@@ -111,7 +125,7 @@ export class PetWorld {
     this.layoutProps();
     if (this.memory.snowman && this.memory.snowman === this.snowmanKey()) { this.sm.base = 5.2; this.sm.head = 3.4; this.sm.face = true; }
     this.night = this.nightOf(this.hour);
-    for (let i = 0; i < 70 && this.seasonRate() > 0 && this.season !== "firefly"; i++) this.spawnFlake(this.rng() * SH * 0.95);
+    for (let i = 0; i < (this.extWeather ? 3 : 70) && this.seasonRate() > 0 && this.season !== "firefly"; i++) this.spawnFlake(this.rng() * SH * 0.95);
   }
 
   /* ---------------- 外部接口 ---------------- */
@@ -165,8 +179,8 @@ export class PetWorld {
     if (prev === "idle") for (const p of this.activePets().filter((q) => q.ride).sort((a, b) => depthOf(b) - depthOf(a))) this.jump(p, 90 + depthOf(p) * 10, (p.x < this.L.cx ? -1 : 1) * (30 + depthOf(p) * 12));
     if (s === "approval") this.zones.push({ id: "appr", x0: this.L.cx - 85, x1: this.L.cx + 85 });
     for (const p of this.activePets()) {
-      if (p.kind === "mini" && s !== "approval") { if (prev === "approval") { p.act = null; p.forced = false; } continue; }
       const a = this.agentAct(p, s);
+      if (p.kind === "mini" && a.name === "follow") { if (p.forced) { p.act = null; p.forced = false; } continue; }
       this.force(p, prev === "approval" && p.kind !== "mini" && this.set.motion !== "off" ? this.seq(this.hop(60), a) : a);
     }
   }
@@ -177,7 +191,7 @@ export class PetWorld {
     if (e === "error") [C, K, ...M].forEach((p, i) => this.force(p, this.flinch(i * 0.06)));
     if (e === "done") {
       this.agent = "idle"; this.zones = this.zones.filter((z) => z.id !== "appr"); this.clearProps();
-      [C, K, ...M].forEach((p) => this.force(p, this.celebrate(p.kind === "cat" ? 0.12 : p.kind === "mini" ? 0.2 + p.idx * 0.08 : 0, p.kind === "mini" ? 90 : 140)));
+      [C, K, ...M].forEach((p) => this.force(p, this.celebrate(p.kind === "cat" ? 0.12 : p.kind === "mini" ? 0.2 + p.idx * 0.08 : 0, p.kind === "mini" ? 90 : 140, p)));
       this.fireworks(this.L.cx, GY - 64, this.t + 0.35);
     }
   }
@@ -221,16 +235,57 @@ export class PetWorld {
     if (p.rider) { const r = p.rider; r.ride = null; p.rider = null; r.air = true; r.vy = 0; }
     if (p.ride) { p.ride.rider = null; p.ride = null; }
   }
+  /** 点击先记下来，停 0.3 秒没有下一下再结算：单击 = 摸头、双击 = 投喂小鱼干、连点 3 下 = 晕 */
   private click(p: Pet) {
     this.idleT = 0;
-    const arr = (this.clicks.get(p) ?? []).filter((x) => this.t - x < 1.2); arr.push(this.t); this.clicks.set(p, arr);
-    const eyeY = GY - p.y - topH(p);
-    if (arr.length >= 3) { this.clicks.set(p, []); this.force(p, this.A.do(1.2, (q, e) => { q.pose = rest(q); q.eyeClosed = true; q.shakeX = Math.round(Math.sin(e * 14) * 1.4); }, "dizzy")); return; }
-    if (p.pose === "sleep") { this.force(p, this.A.do(0.5, (q) => { q.pose = rest(q); })); return; }
-    if (p.kind === "cat") this.force(p, this.A.do(0.9, (q, e, _dt, me) => { q.pose = "sit"; q.eyeClosed = true; q.tailMode = "up"; if (!me.s) { me.s = 1; q.sqT = this.t; q.sqA = 0.5; this.part("heart", q.x, eyeY - 6, 0, -16, 1.1); } void e; }, "pet"));
-    else if (p.kind === "crab") this.force(p, this.seq(this.hop(80), this.A.do(0.6, (q, e) => { q.pose = Math.floor(e * 9) % 2 ? "L" : "R"; }, "snip")));
-    else this.force(p, this.seq(this.A.call((q) => this.part("spark", q.x, eyeY - 3, 0, 0, 0.35)), this.hop(70)));
+    const arr = (this.clicks.get(p) ?? []).filter((x) => this.t - x < CLICK_GAP); arr.push(this.t); this.clicks.set(p, arr);
+    if (arr.length >= 3) { this.clicks.delete(p); this.tap(p, 3); }
   }
+  private stepClicks() {
+    for (const [p, arr] of this.clicks) { const last = arr[arr.length - 1]; if (last === undefined) { this.clicks.delete(p); continue; } if (this.t - last >= CLICK_GAP) { this.clicks.delete(p); this.tap(p, arr.length); } }
+  }
+  /** 点击结算（也给演示/测试直接用）：1 摸头、2 投喂、3+ 晕 */
+  tap(p: Pet, n: number) {
+    if (p.held) return;
+    if (n >= 3) { this.force(p, this.A.do(1.2, (q, e) => { q.pose = rest(q); q.eyeClosed = true; q.shakeX = Math.round(Math.sin(e * 14) * 1.4); }, "dizzy")); return; }
+    if (n === 2) { this.force(p, this.feed()); return; }
+    if (p.pose === "sleep") { this.force(p, this.A.do(0.5, (q) => { q.pose = rest(q); })); return; }
+    this.force(p, this.pat(p));
+  }
+  /** 摸头：被按两下（压扁两次）、眯眼开心、冒爱心；然后各有各的小尾巴 */
+  pat(p: Pet): Act {
+    const A = this.A;
+    const happy = A.do(0.8, (q, e, _dt, me) => {
+      q.pose = rest(q); q.emo = "happy"; if (q.kind === "cat") q.tailMode = "up";
+      const f = Math.min(3, Math.floor(e * 5)); if (f !== me.f) { me.f = f; if (f % 2 === 0) { q.sqT = this.t; q.sqA = 0.45; } }
+      if (!me.h && e > 0.12) { me.h = 1; this.part("heart", q.x, GY - q.y - topH(q) - 6, 0, -16, 1.1); }
+    }, "pat");
+    if (p.kind === "crab") return this.seq(happy, A.do(0.5, (q, e) => { q.pose = Math.floor(e * 9) % 2 ? "L" : "R"; q.emo = "happy"; }, "snip"));
+    if (p.persona === "nerd") return this.seq(happy, this.pushGlasses(0.8));
+    if (p.persona === "buddy") return this.seq(happy, A.call((q) => this.part("spark", q.x, GY - q.y - topH(q) - 3, 0, 0, 0.35)), this.hop(80), this.hop(55));
+    return happy;
+  }
+  /** 双击投喂：小鱼干从上面掉下来，举钳接住，一口一口吃完（4 帧：剩 3/2/1/0 口），吃完开心 */
+  feed(): Act {
+    const A = this.A;
+    const holdPose = (q: Pet): Pose => (q.kind === "cat" ? "pawUp" : "up");
+    return this.seq(
+      A.call((q) => { this.part("fishdrop", q.x, GY - q.y - topH(q) - 24, 0, 60, 0.35); }),
+      A.do(0.35, (q) => { q.pose = holdPose(q); q.lookAt = [q.x, 0]; q.emo = null; }, "catch"),
+      A.do(1.6, (q, e, _dt, me) => {
+        const bite = Math.min(3, Math.floor(e / 0.4)); q.pose = holdPose(q); q.fish = 3 - bite; q.mouth = Math.floor(e * 7) % 2 ? 2 : 1; q.lookAt = [q.x, GY + 10];
+        if (bite !== me.b) { me.b = bite; q.sqT = this.t; q.sqA = 0.2; for (let i = 0; i < 2; i++) this.part("bit", q.x + (this.rng() - 0.5) * 6, GY - q.y - topH(q) + 4, (this.rng() - 0.5) * 30, 20, 0.5); }
+      }, "eat"),
+      A.do(0.7, (q, _e, _dt, me) => { q.pose = rest(q); q.emo = "happy"; q.mouth = 1; if (!me.h) { me.h = 1; this.part("heart", q.x, GY - q.y - topH(q) - 6, 0, -16, 1.1); } }, "yum"));
+  }
+  /** 学霸推眼镜：抬钳 → 推 → 镜片一闪 → 放下（4 帧） */
+  private pushGlasses(d: number): Act { return this.A.do(d, (q, e) => { const f = Math.min(3, Math.floor((e / d) * 4)); q.pose = f === 1 || f === 2 ? "L" : "stand"; q.glint = f === 2; }, "glasses"); }
+  /** 懒虫打哈欠：张嘴 → 举钳伸懒腰张大 → 张大 → 合上（4 帧） */
+  private yawn(d = 1.4): Act { return this.A.do(d, (q, e) => { const f = Math.min(3, Math.floor((e / d) * 4)); q.pose = f === 1 || f === 2 ? "up" : "stand"; q.mouth = f === 0 || f === 3 ? 1 : 2; q.eyeClosed = f > 0; }, "yawn"); }
+  /** 活宝原地蹦两下：只抬画面（bob），不走物理，免得蹦到旁边谁头上叠起来 */
+  private bounce(): Act { const H = [0, 3, 5, 3, 0, 2, 3, 2, 0]; return this.A.do(0.75, (q, e, _dt, me) => { const f = Math.min(H.length - 1, Math.floor(e * 12)); q.bob = H[f]!; q.pose = q.bob > 0 ? "up" : "stand"; q.emo = "happy"; if (f === 2 && !me.s) { me.s = 1; this.part("spark", q.x, GY - q.y - topH(q) - 6, 0, 0, 0.3); } }, "bounce"); }
+  /** 活宝挥手：单钳一举一放（4 帧） */
+  private wave(d = 1.1): Act { return this.A.do(d, (q, e) => { const f = Math.floor(e * 7) % 4; q.pose = f === 0 || f === 2 ? "L" : "up"; q.emo = "happy"; q.bob = f === 1 ? 1 : 0; }, "wave"); }
 
   /* ---------------- 物理 ---------------- */
   private jump(p: Pet, vy: number, vx = 0) { if (p.ride) { p.ride.rider = null; p.ride = null; } p.air = true; p.vy = vy; p.vx = vx; }
@@ -322,10 +377,19 @@ export class PetWorld {
   }
   /** 迷你蟹：默认跟着大螃蟹排队走（像小鸭子），大螃蟹看哪它们看哪；睡觉时挨着挤成一排 */
   private follow(): Act {
-    return this.A.until((p, _e, dt) => {
+    return this.A.until((p, _e, dt, me) => {
       p.forced = false;
-      if (p.ride || p.rider) { p.pose = "stand"; p.idleGaze = this.crab.idleGaze; return false; } // 叠在塔里就乖乖待着
+      if (p.ride || p.rider) { me.q = null; p.pose = "stand"; p.idleGaze = this.crab.idleGaze; return false; } // 叠在塔里就乖乖待着
       const Lc = this.crab, K = this.cat, L = this.L; const gap = 22 + p.idx * 15;
+      const free = this.agent === "idle" && this.set.motion === "full" && Lc.pose !== "sleep" && !Lc.held && !Lc.air;
+      // 性格小动作做到一半：做完再跟（大螃蟹睡了、开始干活就停）
+      if (me.q) { if (!free) me.q = null; else { if ((me.q as Act).up(p, dt)) me.q = null; return false; } }
+      // 学霸：有人在打字就走到光标底下，盯着看代码（时不时推一下眼镜）
+      if (p.persona === "nerd" && free && this.t - this.caret.at < 2.5 && this.caret.x > 0) {
+        const tx = clamp(this.caret.x - 10, L.XMIN, L.XMAX);
+        if (Math.abs(tx - p.x) > 2) { this.walkTo(p, tx, 46, dt); return false; }
+        p.pose = "stand"; p.face = 1; p.lookAt = [this.caret.x, GY + 6]; const f = Math.floor(this.t * 0.8) % 4; p.glint = f === 3; return false;
+      }
       let side = -Lc.face; const dc = K.x - Lc.x; if (dc * side > 0 && Math.abs(dc) < 70) side = -side;
       if (Lc.x + side * (22 + 2 * 15) > L.XMAX - 4 || Lc.x + side * (22 + 2 * 15) < L.XMIN + 30) side = -side;
       let tx = Lc.x + side * gap; if (Lc.held || Lc.air) tx = Lc.x - (p.idx - 1) * 14;
@@ -333,19 +397,35 @@ export class PetWorld {
       tx = clamp(tx, L.XMIN, L.XMAX);
       const d = tx - p.x;
       if (Math.abs(d) > 3) this.walkTo(p, tx, Math.max(30, (Lc.speed || 34) * 1.15) + Math.abs(d) * 0.5, dt);
-      else { p.pose = Lc.pose === "sleep" ? "sleep" : "stand"; p.face = sgn(Lc.x - p.x); p.lookAt = Lc.lookAt || null; p.idleGaze = Lc.idleGaze; if (Lc.pose === "sleep") p.eyeClosed = true; }
+      else {
+        p.pose = Lc.pose === "sleep" ? "sleep" : "stand"; p.face = sgn(Lc.x - p.x); p.lookAt = Lc.lookAt || null; p.idleGaze = Lc.idleGaze; if (Lc.pose === "sleep") p.eyeClosed = true;
+        // 懒虫：空闲十来秒就站着打盹（点头 4 帧 + 小 z），一有动静（打字、干活、大螃蟹走开）就醒
+        if (p.persona === "lazy" && free && this.idleT > LAZY_DOZE) {
+          p.emo = "doze"; p.eyeClosed = true; p.bob = [0, 1, 1, 0][Math.floor(this.t * 1.6) % 4]!;
+          if (this.t > p.zAt) { p.zAt = this.t + 1.8; this.part("z", p.x + 3, GY - p.y - topH(p) - 1, 5, -7, 1.8, { big: false }); }
+          return false;
+        }
+        if (free && this.t > p.quirkAt) {
+          const r = this.rng();
+          if (p.persona === "nerd") { p.quirkAt = this.t + 7 + r * 5; me.q = this.pushGlasses(1); }
+          else if (p.persona === "lazy") { p.quirkAt = this.t + 6 + r * 4; me.q = this.yawn(1.4); }
+          else { p.quirkAt = this.t + 3.5 + r * 2.5; me.q = r < 0.55 ? this.wave(1.1) : this.bounce(); }
+        }
+      }
       return false;
     }, 1e9, "follow");
   }
   private flinch(delay = 0): Act {
     const A = this.A;
     return this.seq(A.do(delay, (p) => { p.pose = rest(p); }), A.call((p) => { this.jump(p, 70, -18 * p.face); this.sweat(p); if (p.kind !== "mini") this.part("bang", p.x + (p.kind === "cat" ? -2 : 0), GY - p.y - topH(p) - 10, 0, 0, 0.6); }), this.land2(),
-      A.do(0.6, (p, e) => { p.pose = rest(p); p.eyeClosed = e < 0.28; p.shakeX = e < 0.35 ? (Math.floor(e * 30) % 2 ? 1 : 0) : 0; }),
+      A.do(0.8, (p, e, _dt, me) => { p.pose = rest(p); p.emo = "shock"; p.mouth = 1; p.shakeX = e < 0.4 ? (Math.floor(e * 30) % 2 ? 1 : 0) : 0; if (!me.s && e > 0.4) { me.s = 1; this.sweat(p); } }, "stunned"),
       A.do(0.5, (p) => { p.pose = rest(p); if (p.kind !== "mini") p.lookAt = this.eyeOf(p === this.crab ? this.cat : this.crab); }, "glance"));
   }
-  private celebrate(delay: number, vy = 140): Act {
+  private celebrate(delay: number, vy = 140, who?: Pet): Act {
     const A = this.A;
-    return this.seq(A.do(delay, (p) => { p.pose = rest(p); }), A.call((p) => { this.jump(p, vy); if (p.kind !== "mini") this.part("heart", p.x, GY - p.y - topH(p) - 6, 0, -16, 1.1); }), this.land2(), A.do(0.08), this.hop(vy * 0.6), A.do(0.5, (p) => { p.pose = p.kind === "crab" ? "up" : rest(p); }));
+    const stars = (p: Pet) => { const top = GY - p.y - topH(p); for (let i = 0; i < (p.kind === "mini" ? 2 : 3); i++) this.part("star", p.x + (i - 1) * (halfW(p) + 3) + (this.rng() - 0.5) * 4, top - 4 - this.rng() * 8, 0, -8, 0.9 + this.rng() * 0.3, { c: i % 2 }); };
+    return this.seq(A.do(delay, (p) => { p.pose = rest(p); }), A.call((p) => { this.jump(p, p.persona === "lazy" ? vy * 0.7 : vy); stars(p); if (p.kind !== "mini") this.part("heart", p.x, GY - p.y - topH(p) - 6, 0, -16, 1.1); }), this.land2(), A.do(0.08, (p) => { p.emo = "happy"; }), this.hop(vy * 0.6), ...(who?.persona === "buddy" ? [A.do(0.06), this.hop(vy * 0.5)] : []),
+      A.do(0.6, (p, e, _dt, me) => { p.pose = p.kind === "crab" || p.kind === "mini" ? (p.persona === "lazy" ? (Math.floor(e * 5) % 2 ? "up" : "stand") : "up") : rest(p); p.emo = "happy"; if (!me.s) { me.s = 1; stars(p); } }, "cheer"));
   }
   private sleepAct(): Act {
     return this.A.do(1e9, (p, _e, dt, me) => {
@@ -363,7 +443,7 @@ export class PetWorld {
   private pick(w: Record<string, number>) { let s = 0; for (const k in w) s += w[k]!; let r = this.rng() * s; for (const k in w) { r -= w[k]!; if (r <= 0) return k; } return Object.keys(w)[0]!; }
   private brain(p: Pet): Act {
     const A = this.A, L = this.L;
-    if (p.kind === "mini") return this.follow();
+    if (p.kind === "mini") return this.agent !== "idle" ? this.agentAct(p, this.agent) : this.follow();
     if (this.set.motion === "off") return A.do(2, (q) => { q.pose = rest(q); });
     if (this.agent !== "idle") return this.agentAct(p, this.agent);
     // 夜里：空闲久了大家走到台灯下挤在一起睡；白天空闲 40 秒就地睡
@@ -461,10 +541,16 @@ export class PetWorld {
     if (this.set.motion === "off") return A.do(1e9, (q) => { q.pose = rest(q); q.lookAt = s === "thinking" ? [q.x, 0] : null; }, "still");
     const gait = this.set.motion === "reduced" ? 0.6 : 1;
     if (p.kind === "mini") {
-      if (s === "approval") return this.seq(A.walk(cx + 106 + p.idx * 10, 120 * gait), this.sitWatch(1e9, () => [cx + 30, GY - 30]));
+      const per = p.persona;
+      // 等批准：跑到右边各举一块小“!”牌，看着审批卡，一上一下错开晃
+      if (s === "approval") return this.seq(A.walk(Math.max(L.XMIN + 21 + (2 - p.idx) * 16, cx - 127 - [0, 16, 32][p.idx]!), 120 * gait), A.do(1e9, (q, e) => { q.pose = "stand"; q.msign = true; q.face = 1; q.lookAt = [cx, GY - 30]; q.bob = this.set.motion === "full" ? [0, 1, 1, 0][Math.floor(e * 3 + q.idx) % 4]! : 0; }, "msign"));
+      // 思考：凑到大螃蟹左边，头顶小省略号，单钳挠头（4 帧；学霸挠完推眼镜，懒虫慢吞吞，活宝快）
+      if (s === "thinking") { const rate = per === "lazy" ? 1.4 : per === "buddy" ? 3.4 : 2.2; return this.seq(A.walk(cx - 58 - p.idx * 17, 70 * gait), A.do(1e9, (q, e) => { const f = Math.floor(e * rate + q.idx) % 4; q.pose = f === 1 || f === 2 ? "L" : "stand"; q.face = 1; q.think = true; q.lookAt = [q.x + 6, 0]; q.glint = per === "nerd" && f === 3; if (per === "lazy") q.eyeClosed = f === 3; }, "ponder")); }
+      // 敲代码：每只面前一个小键盘，左钳-停-右钳-停（4 帧）；读改时活宝还是跟着大螃蟹搬文件
+      if (s === "run" || (s === "edit" && per !== "buddy")) return this.seq(A.walk(s === "run" ? cx - 46 - p.idx * 21 : cx + 66 + p.idx * 22, 70 * gait), this.miniType(per === "lazy" ? 4 : per === "buddy" ? 11 : 7));
       return this.follow();
     }
-    if (s === "thinking") return p === C ? this.seq(A.walk(cx - 30, 60 * gait), this.sitWatch(1e9, (q) => [q.x + 8, 0])) : this.seq(A.walk(cx + 4, 60 * gait), this.sitWatch(1e9, (q) => [q.x - 14, 0], { tail: "shim" }));
+    if (s === "thinking") return p === C ? this.seq(A.walk(cx - 30, 60 * gait), A.do(1e9, (q, e) => { const f = Math.floor(e * 2) % 4; q.pose = f === 1 || f === 2 ? "L" : "stand"; q.face = 1; q.think = true; q.lookAt = [q.x + 8, 0]; }, "ponder")) : this.seq(A.walk(cx + 4, 60 * gait), this.sitWatch(1e9, (q) => [q.x - 14, 0], { tail: "shim" }));
     if (s === "edit") return p === C ? (this.set.motion === "reduced" ? this.sitWatch(1e9, [L.pileB, GY - 10]) : this.carryLoop()) : this.seq(A.walk(cx - 15, 50 * gait), this.sitWatch(1e9, () => this.eyeOf(this.crab), { tail: "mid" }));
     if (s === "run") return p === C ? this.seq(A.walk(L.kb, 60 * gait), this.typeAct(1e9)) : this.seq(A.walk(cx - 15, 50 * gait), this.sitWatch(1e9, () => [L.kb, GY - 30], { tail: "mid" }));
     if (s === "approval") return p === C ? this.signAct() : this.peekAct();
@@ -479,13 +565,22 @@ export class PetWorld {
       if (q.up(p, dt)) q = null; return false;
     }, 1e9, "carry");
   }
-  private typeAct(d: number): Act { return this.A.do(d, (p, e) => { p.pose = Math.floor(e * 9) % 2 ? "L" : "R"; p.face = 1; p.dots = true; p.lookAt = [p.x, GY - 4]; }, "type"); }
+  private typeAct(d: number): Act { return this.A.do(d, (p, e) => { p.pose = (["L", "stand", "R", "stand"] as const)[Math.floor(e * 14) % 4]!; p.face = 1; p.dots = true; p.lookAt = [p.x, GY - 4]; }, "type"); }
+  /** 迷你蟹敲小键盘：kbd = 1–4 是第几帧（画键盘时亮对应的键）；懒虫敲一会儿打个哈欠 */
+  private miniType(rate: number): Act {
+    return this.A.do(1e9, (p, e) => {
+      if (p.persona === "lazy" && e % 9 > 7.6) { const f = Math.min(3, Math.floor(((e % 9) - 7.6) / 0.35)); p.pose = f === 1 || f === 2 ? "up" : "stand"; p.mouth = f === 0 || f === 3 ? 1 : 2; p.eyeClosed = true; p.kbd = 1; return; }
+      const f = this.set.motion === "full" ? Math.floor(e * rate) % 4 : 1; p.pose = (["L", "stand", "R", "stand"] as const)[f]!; p.kbd = f + 1; p.face = 1; p.lookAt = [p.x, GY + 4];
+      if (p.persona === "buddy") p.bob = f === 1 ? 1 : 0;
+    }, "minitype");
+  }
   private signAct(): Act { const cx = this.L.cx; return this.seq(this.A.walk(cx - 108, 115), this.A.do(1e9, (p, e) => { p.pose = "L"; p.face = 1; p.carry = "sign"; p.lookAt = [cx, GY - 30]; p.bob = this.set.motion === "full" ? Math.floor(e * 2.2) % 2 : 0; }, "sign")); }
   private peekAct(): Act { const cx = this.L.cx; return this.seq(this.A.walk(cx + 89, 90), this.A.do(1e9, (p, e) => { p.pose = "sit"; p.face = -1; p.lookAt = [cx + 10, GY - 30]; p.tailMode = Math.floor(e * 1.6) % 2 ? "upL" : "up"; p.lean = Math.floor(e * 0.9) % 2 ? -1 : 0; }, "peek")); }
   private fireworks(x: number, y: number, at: number) { this.parts.push({ type: "fwq", x, y, at, life: 99, age: 0, vx: 0, vy: 0 }); }
 
   /* ---------------- 天气 ---------------- */
   seasonRate() {
+    if (this.extWeather) return 0; // 雪由桌面的季节感氛围层下，这里不再自己下
     if (!this.set.weather || this.set.motion === "off" || this.season === "none") return 0;
     let r = ({ idle: 16, thinking: 5, edit: 5, run: 5, approval: 5 } as Record<PetAgent, number>)[this.agent];
     if (this.agent === "idle" && this.parts.some((q) => q.type === "fwq" || q.type === "fw")) r = 9; // 完成后 55%
@@ -575,6 +670,7 @@ export class PetWorld {
     const zones = [...this.zones, ...this.extZones];
     for (const p of pets) {
       p.lookAt = null; p.idleGaze = [0, 0]; p.bob = 0; p.shakeX = 0; p.eyeClosed = false; p.oneEye = false; p.tailMode = null; p.dots = false; p.lean = 0; p.wig = 0;
+      p.emo = null; p.mouth = 0; p.think = false; p.kbd = 0; p.fish = -1; p.msign = false; p.glint = false;
       if (p.held) { p.x = clamp(this.cur.x, L.XMIN - 20, L.XMAX + 20); p.y = clamp(GY - this.cur.y - topH(p) + 3, 0, GY - 12); p.pose = "held"; continue; }
       if (p.air) {
         p.vy -= G * dt; p.x += p.vx * dt; const ny = p.y + p.vy * dt;
@@ -621,14 +717,14 @@ export class PetWorld {
       let tgt = p.lookAt; if (typeof tgt === "function") tgt = tgt(p);
       if (this.kite && this.kite.phase !== "away" && p !== this.kite.holder) tgt = [this.kite.x, this.kite.y];
       const [ex, ey] = this.eyeOf(p);
-      if (c.vis > 0.5 && p.pose !== "sleep" && Math.hypot(c.x - ex, c.y - ey) < 140 && !p.held) tgt = [c.x, c.y];
+      if (c.vis > 0.5 && p.pose !== "sleep" && p.emo !== "doze" && Math.hypot(c.x - ex, c.y - ey) < (p.persona === "nerd" ? 400 : 140) && !p.held) tgt = [c.x, c.y];
       if (tgt) { const dx = tgt[0] - ex, dy = tgt[1] - ey; p.gdx = Math.abs(dx) > 6 ? sgn(dx) : 0; p.gdy = dy < -12 ? -1 : 0; if (!p.forced && p.pose !== "walk" && Math.abs(dx) > 24 && p.kind === "cat") p.face = sgn(dx); }
       else { p.gdx = p.idleGaze[0]; p.gdy = p.idleGaze[1]; }
       if (this.t >= p.blinkAt) { p.blinkUntil = this.t + 0.12; p.blinkAt = this.t + 2.2 + this.rng() * 3.2; }
     }
     // 堆到一半被叫走（干活、被拎起）：滚了一半的雪球散掉，下次再堆
     const sb = this.sm.ball; if (sb && this.crab.act?.name !== "roll") { for (let i = 0; i < 6; i++) this.part("bit", sb.x + (this.rng() - 0.5) * sb.r * 2, GY - sb.r, (this.rng() - 0.5) * 40, 20 + this.rng() * 30, 0.6); this.sm.ball = null; }
-    this.stepWeather(dt); this.stepParts(dt); this.stepKite(dt);
+    this.stepClicks(); this.stepWeather(dt); this.stepParts(dt); this.stepKite(dt);
     this.shim = (this.t * 1.05) % 1;
     this.night = this.nightOf(this.hour);
     this.t += dt;

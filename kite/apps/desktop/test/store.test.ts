@@ -41,6 +41,9 @@ test("栏宽：限幅、双击复原、收起、坏数据回默认", () => {
   assert.equal(l.right, 452);
   assert.equal(toggle(l, "left").leftOpen, false);
   assert.deepEqual(parse("乱码"), DEFAULT_LAYOUT);
+  assert.equal(DEFAULT_LAYOUT.rightOpen, false, "右栏默认收起");
+  assert.equal(parse(null).rightOpen, false);
+  assert.equal(parse(JSON.stringify({ rightOpen: true })).rightOpen, true, "用户自己打开过的记住");
 });
 
 import { parseDiff } from "../src/diff.ts";

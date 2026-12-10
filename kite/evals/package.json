@@ -2,6 +2,7 @@
   "name": "@kite/evals",
   "private": true,
   "version": "0.0.1",
+  "license": "GPL-3.0-only",
   "type": "module",
   "scripts": {
     "eval": "node --experimental-strip-types src/cli.ts",

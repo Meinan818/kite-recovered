@@ -1,0 +1,53 @@
+Kite — license and third-party notices
+======================================
+
+Kite
+Copyright (C) 2026 Kite contributors / Meinan818
+License: GPL-3.0-only — full text in LICENSE at the repository root.
+
+Why GPL-3.0-only and not GPL-3.0-or-later: Kite bundles code ported from
+Obsidian Prism (item 2 below), which is licensed GPL-3.0-only. "Or later"
+cannot be offered for a combined work that contains GPL-3.0-only code, so
+every Kite package is marked GPL-3.0-only to keep the declared license
+accurate.
+
+Packaged builds (electron-builder) ship LICENSE, this NOTICE and the vendor
+license files under resources/licenses/.
+
+This file lists third-party code bundled in Kite, its license, and where the
+full license text lives. Modified files carry a "modified + date" note in their
+own header.
+
+1. Seasonal Touches v1.0.0
+   Copyright (c) 2026 YttriumWillow
+   https://github.com/YttriumWillow/agent-seasonal-animation
+   License: MIT — apps/desktop/src/vendor/LICENSE-seasonal-touches.txt
+   Files:
+     - apps/desktop/src/vendor/seasonal-touches.ts (copied from src/seasonal-touches.js;
+       Kite changes marked [Kite] inside the file)
+     - apps/desktop/src/vendor/seasonal-touches-kite.ts (Kite wrapper; reuses the
+       plugin's drawFern / _drawOverlay structure; modified 2026-12-11)
+
+2. Obsidian Prism (黑曜棱镜) v1.0.9
+   Copyright (C) 2026 RMvdesi
+   https://github.com/RMvdesi/obsidian-prism
+   License: GPL-3.0-only — apps/desktop/src/vendor/prism/LICENSE
+   Prism's own NOTICE and THIRD_PARTY_NOTICES.md are kept unmodified in
+   apps/desktop/src/vendor/prism/.
+   Files:
+     - apps/desktop/src/vendor/prism/holiday-snow-shed.ts — typing mist / snow-dust
+       layer ported from src/runtime/holiday-snow-enhancer.js (MODIFIED by Kite,
+       2026-12-11; see the file header for what changed)
+     - apps/desktop/src/vendor/seasonal-touches-kite.ts — frost brightening filter
+       values taken from Prism style.css (brightness(1.22) contrast(1.14);
+       light: contrast(1.12) saturate(1.1)), 2026-12-11
+   Kite is not an official Obsidian Prism release and is not endorsed by
+   Obsidian Prism or RMvdesi.
+
+3. OpenAI Codex (planned, not bundled yet)
+   Copyright 2025 OpenAI
+   https://github.com/openai/codex
+   License: Apache-2.0
+   Kite plans to integrate Codex. No Codex code is included in this release;
+   when it is, its LICENSE and NOTICE will be added here and shipped with the
+   build.

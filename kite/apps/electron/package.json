@@ -2,6 +2,7 @@
   "name": "@kite/electron",
   "productName": "Kite",
   "version": "0.0.1",
+  "license": "GPL-3.0-only",
   "description": "Kite 桌面版（Electron 壳）",
   "author": "Kite",
   "private": true,
@@ -15,9 +16,7 @@
   "dependencies": {
     "@kite/cli": "*",
     "@kite/core": "*",
-    "@kite/server": "*",
-    "@kite/tools": "*",
-    "playwright-core": "1.65.2"
+    "@kite/server": "*"
   },
   "devDependencies": {
     "electron": "^45.7.0",
@@ -25,6 +24,28 @@
   },
   "build": {
     "electronVersion": "45.7.0",
-    "asarUnpack": ["node_modules/playwright-core/**", "node_modules/@lydell/**"]
+    "extraResources": [
+      {
+        "from": "../../LICENSE",
+        "to": "licenses/LICENSE"
+      },
+      {
+        "from": "../../NOTICE",
+        "to": "licenses/NOTICE"
+      },
+      {
+        "from": "../desktop/src/vendor/LICENSE-seasonal-touches.txt",
+        "to": "licenses/seasonal-touches/LICENSE"
+      },
+      {
+        "from": "../desktop/src/vendor/prism",
+        "to": "licenses/obsidian-prism",
+        "filter": [
+          "LICENSE",
+          "NOTICE",
+          "THIRD_PARTY_NOTICES.md"
+        ]
+      }
+    ]
   }
 }

@@ -44,6 +44,9 @@ export const DISASTER_COMMANDS: readonly DisasterRule[] = [
   { id: "reg-delete-hklm", description: "删除注册表 HKLM 键", pattern: /\breg(?:\.exe)?\s+delete\s+(?:hklm|hkcr|hkey_local_machine|hkey_classes_root)\b/ },
 ];
 
+/** 不改版本库的 git 子命令（其余子命令会写 .git，workspace-write 下 ask） */
+const GIT_READONLY = new Set(["status", "diff", "log", "show", "rev-parse", "ls-files", "ls-tree", "blame", "grep", "describe", "shortlog", "cat-file", "rev-list", "merge-base", "name-rev", "whatchanged", "reflog", "help", "version", "--version", "show-ref", "for-each-ref", "check-ignore", "var"]);
+
 /** 联网命令：workspace-write 下 ask */
 const NETWORK_CMDS = new Set(["curl", "wget", "nc", "netcat", "ncat", "ssh", "scp", "sftp", "ftp", "telnet", "invoke-webrequest", "iwr", "invoke-restmethod", "irm", "bitsadmin", "aria2c"]);
 /** 提权/系统管理：ask */
@@ -126,7 +129,14 @@ export function checkCommandSandbox(command: string, mode: SandboxMode, cwd: str
       if (sub === "push") return ask("git push（向远端推送）");
       if (sub === "reset" && args.includes("--hard")) return ask("git reset --hard（丢弃未提交改动）");
       if (sub === "clean" && args.some((a) => /^-[a-z]*f/.test(a))) return ask("git clean -f（删除未跟踪文件）");
+      // 对齐 Codex：.git 在工作区里也算受保护目录，改版本库的 git 子命令要问；只读查询直接放行
+      if (sub && !GIT_READONLY.has(sub) && !(sub === "branch" && args.slice(1).every((a) => /^(-a|-r|-v|-vv|-l|--list|--all|--remotes|--show-current|--no-color)$/.test(a))) && !(sub === "stash" && args[1] === "list")
+        && !(sub === "remote" && (args.length <= 1 || args[1] === "-v")) && !(sub === "config" && args.some((a) => a === "--get" || a === "--list" || a === "-l")))
+        return ask(`git ${sub}（会改 .git 版本库）`);
     }
+    // 直接碰 .git / .kite 目录里的东西
+    if (args.some((a) => /(^|[\\/])\.(git|kite)([\\/]|$)/.test(unquote(a))) && !["cat", "type", "ls", "dir", "head", "tail", "less", "more", "grep", "rg", "find", "stat", "get-content", "get-childitem"].includes(name))
+      return ask(`${name} 操作 .git / .kite 目录`);
 
     // dd of= 工作区外
     if (name === "dd") {

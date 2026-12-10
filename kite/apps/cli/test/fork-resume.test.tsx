@@ -71,9 +71,8 @@ test("App：/resume 列表选择切到旧会话接着聊；/fork 1 分叉切新�
   try {
     await until(() => app.lastFrame(), /描述你想做的事/);
     app.stdin.write("/resume"); await new Promise((r) => setTimeout(r, 60)); app.stdin.write("\r");
-    // 等 resume 列表自己的标记，不能等“旧问一”：欢迎页的“继续上次”卡片也会出现旧问一，会假通过/假失败
-    await until(() => app.lastFrame(), /\/resume 序号/);
-    assert.match(app.lastFrame()!, /旧问一/);
+    await until(() => app.lastFrame(), /旧问一/);
+    assert.match(app.lastFrame()!, /\/resume 序号/);
     app.stdin.write("/resume 1"); await new Promise((r) => setTimeout(r, 60)); app.stdin.write("\r");
     await until(() => app.lastFrame(), /已恢复上次会话（2 轮对话）/);
     // 在恢复的会话里接着聊：模型看到旧历史

@@ -52,12 +52,33 @@ export function forkSessionBody(sessionId: string, turnIndex?: number): { sessio
   return turnIndex === undefined ? { sessionId } : { sessionId, turnIndex };
 }
 
-/** 没指定会话时向内核新建：cwd/provider/model 来自地址参数（切换项目后 cwd 即新项目） */
-export function sessionCreateCommand(q: URLSearchParams): CreateCommand {
-  return {
-    type: "session.create",
-    cwd: q.get("cwd") ?? ".",
-    model: { provider: q.get("provider") ?? "deepseek", model: q.get("model") ?? "deepseek-flash" },
-    effort: "high",
-  };
+type ModelRef = CreateCommand["model"];
+const same = (a?: ModelRef, b?: ModelRef) => !!a && !!b && a.provider === b.provider && a.model === b.model;
+
+/**
+ * 启动时选模型（不再写死 deepseek-flash）：只在内核给的可用清单里选。
+ * 顺序：配置里的默认模型 → 地址栏 ?provider&model（桌面壳带的）→ 上次用的（localStorage）→ 清单第一个。
+ * 清单为空返回 undefined：界面显示“还没配置模型”并禁用发送。
+ */
+export function pickModel(list: ModelRef[], o: { def?: ModelRef | undefined; url?: ModelRef | undefined; last?: ModelRef | undefined } = {}): ModelRef | undefined {
+  if (!list.length) return undefined;
+  for (const want of [o.def, o.url, o.last]) { const hit = list.find((m) => same(m, want)); if (hit) return hit; }
+  return list[0];
+}
+
+/** 地址栏里的 ?provider=&model=（两个都有才算） */
+export function urlModel(q: URLSearchParams): ModelRef | undefined {
+  const provider = q.get("provider"), model = q.get("model");
+  return provider && model ? { provider, model } : undefined;
+}
+
+/** localStorage 里存的上次模型（坏数据当没有） */
+export function parseLastModel(raw: string | null): ModelRef | undefined {
+  try { const o = JSON.parse(raw ?? "") as Partial<ModelRef>; return typeof o.provider === "string" && typeof o.model === "string" ? { provider: o.provider, model: o.model } : undefined; }
+  catch { return undefined; }
+}
+
+/** 新建会话命令：cwd 来自地址参数（切换项目后即新项目；缺省交给内核落成它的当前目录），模型由 pickModel 选好传入 */
+export function sessionCreateCommand(q: URLSearchParams, model: ModelRef): CreateCommand {
+  return { type: "session.create", cwd: q.get("cwd") ?? ".", model, effort: "high" };
 }

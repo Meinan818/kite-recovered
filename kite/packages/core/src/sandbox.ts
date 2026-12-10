@@ -61,6 +61,16 @@ export function sandboxDecision(
     if (!tool || tool.risk === "read") return {};
     return { block: blocked(`工具 ${name}（${tool.risk === "write" ? "写" : "执行"}类操作）`) };
   }
+  // workspace-write：工作区内放行，越界才问（对齐 Codex 默认档）。
+  // 写文件工具本身已拒绝工作区外路径（resolveInside）；这里补上“动 .git / .kite”和“外部 MCP 工具”两类越界。
+  if (mode === "workspace-write") {
+    if (tool?.risk === "write") {
+      const hit = writeTargets(name, args).find(isProtectedPath);
+      if (hit) return { forceAsk: `改受保护目录里的文件：${hit}（.git / .kite）` };
+    }
+    if (name.startsWith("mcp__") && !s.alwaysAllow.has(name))
+      return { forceAsk: `外部 MCP 工具 ${name}（能力未知）` };
+  }
   // workspace-write / full-access：shell 命令过命令沙箱检查
   if (SHELL_TOOLS.has(name) && typeof args.command === "string" && args.command.trim()) {
     let verdict: SandboxVerdict;
@@ -75,6 +85,22 @@ export function sandboxDecision(
   return {};
 }
 
+/** 写类工具要写的路径（write_file/edit_file 的 path；apply_patch 补丁里的文件头） */
+export function writeTargets(name: string, args: Record<string, unknown>): string[] {
+  if (typeof args.path === "string") return [args.path];
+  if (name === "apply_patch" && typeof args.patch === "string") {
+    const out: string[] = [];
+    for (const m of args.patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File:\s*(.+)$|^\*\*\* Move to:\s*(.+)$/gm)) out.push((m[1] ?? m[2] ?? "").trim());
+    return out.filter(Boolean);
+  }
+  return [];
+}
+
+/** 路径里有 .git / .kite 这一段（工作区内也算越界：改版本库元数据、改 Kite 自己的配置） */
+export function isProtectedPath(p: string): boolean {
+  return p.split(/[\\/]+/).some((seg) => seg === ".git" || seg === ".kite");
+}
+
 /** 沙箱档位的人话说明（appendix 增量告知模型用） */
 export function sandboxNote(mode: SandboxMode): string {
   switch (mode) {
@@ -83,7 +109,7 @@ export function sandboxNote(mode: SandboxMode): string {
     case "full-access":
       return "（系统提示：沙箱档位已切换为 full-access（完全访问）。命令不再受工作区沙箱限制（灾难命令仍会被拒），你更要自己把关，汇报里说清做了什么。）";
     default:
-      return "（系统提示：沙箱档位已切换为 workspace-write（工作区可写）。工作区内正常干活；shell 命令越出工作区或有风险时系统会要求用户审批，灾难命令会被直接拒绝。）";
+      return "（系统提示：沙箱档位已切换为 workspace-write（工作区可写）。工作区内正常干活；越出工作区、联网、改 .git 或外部 MCP 工具时系统会要求用户审批，灾难命令会被直接拒绝。）";
   }
 }
 

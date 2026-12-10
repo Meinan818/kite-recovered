@@ -4,7 +4,8 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { newChatUrl, openSessionUrl, switchProjectUrl, stripSetupParam, sessionCreateCommand } from "../src/nav.ts";
+import { newChatUrl, openSessionUrl, switchProjectUrl, stripSetupParam, sessionCreateCommand, pickModel, urlModel, parseLastModel } from "../src/nav.ts";
+import { accessOf, ACCESS_INFO, DEFAULT_ACCESS } from "../src/access.ts";
 import { reduce, initial } from "../src/store.ts";
 import type { KiteEvent } from "@kite/protocol";
 
@@ -43,10 +44,10 @@ test("切换项目：cwd 换新项目、去掉 session/setup、URL 必变（新�
   assert.equal(u.searchParams.get("setup"), null, "选完项目不许弹设置");
   assert.notEqual(u.toString(), BASE + "&session=old-id");
   // session.create 的 cwd 真的来自 URL 参数（切换后新会话的归属）
-  const cmd = sessionCreateCommand(u.searchParams);
+  const cmd = sessionCreateCommand(u.searchParams, { provider: "p", model: "m" });
   assert.equal(cmd.type, "session.create");
   assert.equal(cmd.cwd, "D:\\work\\proj-b");
-  assert.deepEqual(cmd.model, { provider: "deepseek", model: "deepseek-flash" });
+  assert.deepEqual(cmd.model, { provider: "p", model: "m" });
 });
 
 test("设置关闭后清掉 URL 里的 setup，防复发；没 setup 时原样", () => {
@@ -57,11 +58,34 @@ test("设置关闭后清掉 URL 里的 setup，防复发；没 setup 时原样",
   assert.equal(stripSetupParam(plain), plain);
 });
 
-test("session.create 缺省：cwd 回落 .，模型回落 deepseek-flash", () => {
-  const cmd = sessionCreateCommand(new URLSearchParams(""));
+test("session.create：模型由调用方选好传入（不再写死 deepseek-flash）；cwd 缺省 .", () => {
+  const cmd = sessionCreateCommand(new URLSearchParams(""), { provider: "demo", model: "demo" });
   assert.equal(cmd.cwd, ".");
-  assert.deepEqual(cmd.model, { provider: "deepseek", model: "deepseek-flash" });
+  assert.deepEqual(cmd.model, { provider: "demo", model: "demo" });
   assert.equal(cmd.effort, "high");
+});
+
+test("启动选模型：配置默认 → 地址栏 → 上次 → 第一个；清单为空返回 undefined", () => {
+  const a = { provider: "deepseek", model: "deepseek-flash" }, b = { provider: "deepseek", model: "deepseek-v4-pro" }, c = { provider: "relay", model: "gpt" };
+  assert.equal(pickModel([], { def: a }), undefined, "没模型就不选，界面提示去配置");
+  assert.deepEqual(pickModel([a, b, c], { def: b, url: c, last: a }), b);
+  assert.deepEqual(pickModel([a, b, c], { def: { provider: "x", model: "y" }, url: c, last: a }), c, "默认不在清单里就跳过");
+  assert.deepEqual(pickModel([a, b, c], { last: b }), b);
+  assert.deepEqual(pickModel([c], { def: a, url: a, last: a }), c, "都不可用 → 第一个可用的，绝不选不在清单里的");
+  assert.deepEqual(urlModel(new URLSearchParams("provider=p&model=m")), { provider: "p", model: "m" });
+  assert.equal(urlModel(new URLSearchParams("provider=p")), undefined);
+  assert.equal(parseLastModel("坏数据"), undefined);
+  assert.deepEqual(parseLastModel(JSON.stringify(a)), a);
+});
+
+test("权限四档：两个 dial 合成一个下拉，默认“自动”= 工作区可写 + 不逐个问", () => {
+  assert.equal(DEFAULT_ACCESS, "auto");
+  assert.equal(accessOf("full-auto", "workspace-write"), "auto");
+  assert.equal(accessOf("ask", "workspace-write"), "ask");
+  assert.equal(accessOf("auto-edit", "workspace-write"), "ask");
+  assert.equal(accessOf("ask", "read-only"), "read-only");
+  assert.equal(accessOf("full-auto", "full-access"), "full");
+  for (const a of ["read-only", "ask", "auto", "full"] as const) assert.equal(accessOf(ACCESS_INFO[a].permission, ACCESS_INFO[a].sandbox), a, `${a} 往返一致`);
 });
 
 test("store：session.history 回放成已结束回合（用户原话+回答可见，不忙）", () => {

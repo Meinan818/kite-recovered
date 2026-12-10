@@ -12,14 +12,9 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const files = (pattern) => globSync(pattern, { cwd: root }).sort();
 
 const suites = [
-  // --test-force-exit：原生 PTY 模块会留下已 unref 的管道 handle，Node 测试子进程
-  // 等不到事件循环自然清空；测试全部跑完后强制退出，避免整套测试挂住。
-  // packages 里有真实 PTY/浏览器/端口测试，并行跑会互相抢进程和端口，偶发假失败；统一串行。
-  ["packages", ["--test", "--test-force-exit", "--test-concurrency=1", "--experimental-strip-types", ...files("packages/*/test/*.test.ts"), ...files("packages/core/src/*.test.ts")]],
-  // apps 里有会渲染整块 CLI 画面、等异步 UI 更新的测试；并行跑时容易互相抢资源造成假超时，
-  // 因此这一组串行执行（packages/evals 仍并行）。
-  ["apps", ["--import", "tsx", "--test", "--test-force-exit", "--test-concurrency=1", ...files("apps/*/test/*.test.ts*")]],
-  ["evals", ["--test", "--test-force-exit", "--experimental-strip-types", ...files("evals/test/*.test.ts")]],
+  ["packages", ["--test", "--experimental-strip-types", ...files("packages/*/test/*.test.ts"), ...files("packages/core/src/*.test.ts")]],
+  ["apps", ["--import", "tsx", "--test", ...files("apps/*/test/*.test.ts*")]],
+  ["evals", ["--test", "--experimental-strip-types", ...files("evals/test/*.test.ts")]],
 ];
 
 let failed = 0;

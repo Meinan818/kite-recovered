@@ -1,1 +1,7 @@
-{"name":"@kite/tools","version":"0.0.1","type":"module","main":"src/index.ts","dependencies":{"@lydell/node-pty":"1.2.0-beta.18","playwright-core":"1.65.2"}}
+{
+  "name": "@kite/tools",
+  "version": "0.0.1",
+  "license": "GPL-3.0-only",
+  "type": "module",
+  "main": "src/index.ts"
+}

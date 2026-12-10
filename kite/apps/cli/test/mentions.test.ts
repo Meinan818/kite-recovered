@@ -47,18 +47,13 @@ test("补全：替换末尾片段；文件补空格，目录不补", () => {
   assert.equal(completeMention("看 @src/a", "src/app.ts"), "看 @src/app.ts ");
 });
 
-test("整改1：@引用不能用符号链接读工作区外文件", async (t) => {
+test("整改1：@引用不能用符号链接读工作区外文件", async () => {
   const { symlink, writeFile: wf, mkdtemp: mk } = await import("node:fs/promises");
   const d = await project();
   const outside = await mk(join(tmpdir(), "kite-men-out-"));
   await wf(join(outside, "secret.txt"), "secret");
-  try {
-    await symlink(join(outside, "secret.txt"), join(d, "link.txt"), "file");
-    await symlink(outside, join(d, "linkdir"), "junction");
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "EPERM") { t.skip("Windows 当前账户没有创建符号链接的权限"); return; }
-    throw e;
-  }
+  await symlink(join(outside, "secret.txt"), join(d, "link.txt"), "file");
+  await symlink(outside, join(d, "linkdir"), "junction");
   const r = expandMentions("看 @link.txt 和 @linkdir/secret.txt", d);
   assert.deepEqual(r.attached, []);
   assert.deepEqual(r.missing, ["link.txt", "linkdir/secret.txt"]);

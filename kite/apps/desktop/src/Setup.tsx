@@ -66,7 +66,16 @@ const smallBtn: CSSProperties = {
 };
 const row: CSSProperties = { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" };
 
-export function Setup({ onClose }: { onClose: () => void }) {
+/** 设置 → 致谢与许可：第三方组件署名（Prism NOTICE 要求界面可见署名）。改这里要同步 NOTICE / README */
+export const CREDITS: { name: string; by: string; license: string; url: string; note?: string }[] = [
+  { name: "Obsidian Prism", by: "RMvdesi", license: "GPL-3.0", url: "https://github.com/RMvdesi/obsidian-prism" },
+  { name: "Seasonal Touches", by: "YttriumWillow", license: "MIT", url: "https://github.com/YttriumWillow/agent-seasonal-animation" },
+  { name: "OpenAI Codex", by: "OpenAI", license: "Apache-2.0", url: "https://github.com/openai/codex", note: "后续接入" },
+];
+
+/** 设置 → 外观：季节感氛围（输入框上方飘雪 / 雪脊 / 框内霜，vendor/seasonal-touches）。不传就不显示这一组 */
+export interface AppearanceProps { seasonal: boolean; onSeasonal: (on: boolean) => void }
+export function Setup({ onClose, appearance }: { onClose: () => void; appearance?: AppearanceProps }) {
   const [status, setStatus] = useState<SetupStatus | null>(null);
   const [view, setView] = useState<"manage" | "form">("form");
   const [editing, setEditing] = useState<string | null>(null);
@@ -333,6 +342,16 @@ export function Setup({ onClose }: { onClose: () => void }) {
         </label>
         <div className="setup-note" style={{ marginTop: 8 }}>Kite 会在这个文件夹里读写文件、跑命令。</div>
 
+        {appearance && (
+          <>
+            <div className="setup-section">外观</div>
+            <div className="setup-prow">季节感氛围
+              <button className={"tog" + (appearance.seasonal ? " on" : "")} onClick={() => appearance.onSeasonal(!appearance.seasonal)} aria-pressed={appearance.seasonal} title="季节感氛围"><i /></button>
+            </div>
+            <div className="setup-note" style={{ marginTop: 4 }}>输入框上方飘雪、框内结霜，打字融霜、清空吹雪。悬停雪区可“隐藏飘雪”，在这里重新打开。</div>
+          </>
+        )}
+
         {status && !status.canStoreSecrets && (
           <div className="setup-warn">这台电脑无法用系统加密保存 key，请改用环境变量，或检查系统凭据服务。</div>
         )}
@@ -502,6 +521,17 @@ export function Setup({ onClose }: { onClose: () => void }) {
             )}
           </>
         )}
+
+        <div className="setup-section">致谢与许可</div>
+        <div className="setup-credits">
+          {CREDITS.map((c) => (
+            <div key={c.name} className="setup-credit">
+              <a href={c.url} target="_blank" rel="noreferrer">{c.name}</a>
+              <span>{c.by} · {c.license}{c.note ? ` · ${c.note}` : ""}</span>
+            </div>
+          ))}
+        </div>
+        <div className="setup-note">Kite © 2026 Kite contributors / Meinan818，以 GPL-3.0-only 开源。完整声明见安装目录 resources/licenses（LICENSE、NOTICE）。Kite 不是 Obsidian Prism 官方版本，也未获其作者背书。</div>
       </div>
     </div>
   );

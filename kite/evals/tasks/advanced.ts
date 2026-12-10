@@ -66,7 +66,7 @@ const createClamp: Task = {
   title: "新建 src/clamp.js 实现 clamp",
   category: "新建文件",
   files: { "package.json": PKG, "src/index.js": `export const name = "mathx";\n` },
-  prompt: "新建 src/clamp.js，用具名导出 `export function clamp(x, min, max)`（不要用 default export）：x 小于 min 返回 min，大于 max 返回 max，否则返回 x；如果 min > max 就抛出 RangeError。",
+  prompt: "新建 src/clamp.js，导出函数 clamp(x, min, max)：x 小于 min 返回 min，大于 max 返回 max，否则返回 x；如果 min > max 就抛出 RangeError。",
   check: async (_ctx, t) => {
     await t.exists("src/clamp.js");
     await t.nodeOk(esm(`import { clamp } from "./src/clamp.js";

@@ -14,9 +14,9 @@
  * 没有配置文件时退回环境变量：KITE_PROVIDER / KITE_BASE_URL / KITE_API_KEY / KITE_MODEL / KITE_KIND，或 DEEPSEEK_API_KEY。
  * 新增模型服务只改配置，不改代码。
  */
-import { readFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createProvider, PRESETS, type Provider, type ProviderKind } from "@kite/providers";
 import { migrateModelId, normalizeEffort, type Effort, type ModelRef, type PermissionMode } from "@kite/protocol";
 
@@ -67,6 +67,10 @@ export interface Resolved {
   models: ModelRef[];
   /** 默认模型 */
   model: ModelRef;
+  /** 真能用的模型：所在服务有 key（或是本机地址）。界面只列这些，一个都没有就提示去配 key */
+  usable: ModelRef[];
+  /** 界面默认选哪个：配置里的默认模型能用就用它，否则第一个能用的 */
+  usableDefault?: ModelRef;
   /** 压缩专用模型（单独配置才有；没有 = 同主模型） */
   compactModel?: ModelRef;
   /** 已校验的 MCP 服务表（写坏的条目不在这里，原因在 mcpConfigErrors） */
@@ -152,7 +156,7 @@ export function migrateModels(models: string[]): string[] {
   return out;
 }
 
-function build(id: string, e: ProviderEntry, env: NodeJS.ProcessEnv): { provider: Provider; models: string[] } {
+function build(id: string, e: ProviderEntry, env: NodeJS.ProcessEnv): { provider: Provider; models: string[]; hasKey: boolean } {
   const preset = e.preset ? (PRESETS as Record<string, { kind: ProviderKind; baseUrl: string }>)[e.preset] : undefined;
   if (e.preset && !preset) throw new Error(`服务 ${id}：不认识的预设 ${e.preset}（可用：${Object.keys(PRESETS).join("、")}）`);
   const kind = e.kind ?? preset?.kind ?? "openai-chat";
@@ -162,7 +166,8 @@ function build(id: string, e: ProviderEntry, env: NodeJS.ProcessEnv): { provider
   // 只有 DeepSeek 预设有既有默认模型；其它预设不编造清单，models 要自己写（可用 kite providers test 拉列表看）
   const raw = e.models?.length ? e.models : (e.preset?.startsWith("deepseek") ? ["deepseek-flash", "deepseek-v4-pro"] : []);
   const models = (preset?.baseUrl.includes("api.deepseek.com") || id.startsWith("deepseek")) ? migrateModels(raw) : raw;
-  return { provider: createProvider({ id, kind, baseUrl, apiKey }), models };
+  const local = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])([:/]|$)/.test(baseUrl);
+  return { provider: createProvider({ id, kind, baseUrl, apiKey }), models, hasKey: !!apiKey || local };
 }
 
 /** 一条已配置服务的解析结果（kite providers 用；apiKey 只供内部发请求，绝不打印） */
@@ -217,10 +222,11 @@ export function resolveConfig(file: ConfigFile | undefined, env: NodeJS.ProcessE
   };
   const providers: Record<string, Provider> = {};
   const models: ModelRef[] = [];
+  const usable: ModelRef[] = [];
   for (const [id, e] of Object.entries(entries)) {
     const b = build(id, e, env);
     providers[id] = b.provider;
-    for (const m of b.models) models.push({ provider: id, model: m });
+    for (const m of b.models) { models.push({ provider: id, model: m }); if (b.hasKey) usable.push({ provider: id, model: m }); }
   }
   if (!models.length) throw new Error("配置里没有任何模型：给每个服务写上 models，例如 \"models\": [\"deepseek-flash\"]");
   const want = env.KITE_MODEL ? parseModelRef(env.KITE_MODEL, models) : undefined;
@@ -231,7 +237,9 @@ export function resolveConfig(file: ConfigFile | undefined, env: NodeJS.ProcessE
   const compactModel = compactWant ? parseModelRef(compactWant, models) : undefined;
   if (compactWant && !compactModel) throw new Error(`compactModel 指向的模型 ${compactWant} 不在 providers 里`);
   const mcp = parseMcpServers(file?.mcpServers);
-  return { providers, models, model: want ?? fromFile ?? models[0]!, ...(compactModel ? { compactModel } : {}),
+  const model = want ?? fromFile ?? models[0]!;
+  const usableDefault = usable.find((m) => m.provider === model.provider && m.model === model.model) ?? usable[0];
+  return { providers, models, model, usable, ...(usableDefault ? { usableDefault } : {}), ...(compactModel ? { compactModel } : {}),
     mcpServers: mcp.servers, mcpConfigErrors: mcp.errors };
 }
 
@@ -290,3 +298,34 @@ export const HELP = `Kite — 你自己的 coding agent
 界面内输入 / 查看命令；输入 @ 可引用文件，例如 “看看 @src/app.ts 有什么问题”。
 会话自动存到 ~/.kite/sessions（可用 KITE_HOME 改位置）。
 `;
+
+/**
+ * 网页版/`kite serve` 的“设置 → 模型服务”：把 DeepSeek（或其它预设）的 key 写进 config.json（文件权限 0600）。
+ * 桌面版（Electron）不走这里：它用 safeStorage 加密存 ~/.kite/secrets.json，config 里只写 apiKeyEnv。
+ * 已有同名服务就只换 key（保留 models 等其它字段）；没有就按预设新建；没有默认模型时顺手设成它。
+ */
+export function saveKeyToConfigFile(file: string, provider: string, key: string): ConfigFile {
+  const k = key.trim();
+  if (!k) throw new Error("API key 不能为空");
+  if (/\s/.test(k)) throw new Error("API key 里不应有空格或换行");
+  if (!/^[a-z0-9-]+$/.test(provider)) throw new Error(`服务名不合法：${provider}`);
+  const cfg: ConfigFile = loadConfigFile(file) ?? {};
+  // 原来只靠环境变量（没有 providers）时，别把环境变量那条丢了：新建 providers 只含这一条
+  const providers = { ...(cfg.providers ?? {}) };
+  const old = providers[provider] ?? {};
+  const isPreset = (PRESETS as Record<string, unknown>)[provider] !== undefined;
+  const { apiKeyEnv: _drop, ...rest } = old;
+  void _drop;
+  providers[provider] = { ...(isPreset && !old.preset && !old.baseUrl ? { preset: provider } : {}), ...rest, apiKey: k };
+  const next: ConfigFile = { ...cfg, providers };
+  if (!next.default) {
+    const first = providers[provider]!.models?.[0] ?? (provider.startsWith("deepseek") ? "deepseek-flash" : undefined);
+    if (first) next.default = `${provider}/${first}`;
+  }
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n", { mode: 0o600 });
+  renameSync(tmp, file);
+  try { chmodSync(file, 0o600); } catch { /* Windows 上忽略 */ }
+  return next;
+}

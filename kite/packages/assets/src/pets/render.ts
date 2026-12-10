@@ -3,7 +3,7 @@
  * 画布 1 像素 = 1u；放到页面上按 2 倍 + image-rendering:pixelated 显示。
  * 层次：摆件（天体/星星/盆栽/杯子/台灯/文件堆）→ 上沿积雪 → 雪人 → 宠物（按叠罗汉层数）→ 小键盘 → 天气 → 粒子 → 风筝。
  */
-import { CRAB_TOP, CRAB_MID, CRAB_LEG, CRAB_SLEEP, CAT_POSE, CAT_TAIL, MINI_CRAB, PET_PAL, PROP_PLANT, PROP_MUG, PROP_LAMP, SKY_SUN, SKY_MOON, PIX_HEART, PIX_Z, type Grid, type PetTokens, type PetPal, type TailMode } from "../sprites.ts";
+import { CRAB_TOP, CRAB_MID, CRAB_LEG, CRAB_LEG_HELD, CRAB_SLEEP, CAT_POSE, CAT_TAIL, MINI_SET, MINI_PAL, PIX_FISH, PIX_STAR, PET_PAL, PROP_PLANT, PROP_MUG, PROP_LAMP, SKY_SUN, SKY_MOON, PIX_HEART, PIX_Z, type Grid, type PetTokens, type PetPal, type TailMode } from "../sprites.ts";
 import { PetWorld, GY, SH, SP, depthOf, topH, type Pet } from "./world.ts";
 
 /** 画布最小接口（CanvasRenderingContext2D 满足它） */
@@ -77,7 +77,7 @@ export function renderPets(w: PetWorld, ctx: PetCtx, PR: PetTokens) {
 
   /* ---------- 上沿积雪：连续的一层，顶上一排更亮；两端顺着圆角收薄 ---------- */
   const snowy = w.season === "snow" && w.set.weather;
-  if (snowy && !w.ambientSnow) for (let x = L.RIM0; x <= L.RIM1; x++) {
+  if (snowy && !w.ambientSnow && !w.extWeather) for (let x = L.RIM0; x <= L.RIM1; x++) {
     const sm = (w.depth[x - 1]! + 2 * w.depth[x]! + w.depth[x + 1]!) / 4; const d = sm * Math.min(1, (x - L.RIM0) / 6, (L.RIM1 - x) / 6); if (d < 0.35) continue;
     const k = Math.max(1, Math.round(d)); px(x, GY - k, alpha(PR.snow, 0.6), 1, k); px(x, GY - k, alpha(PR.snow, 0.85), 1, 1);
   }
@@ -101,7 +101,7 @@ export function renderPets(w: PetWorld, ctx: PetCtx, PR: PetTokens) {
   }
 
   /* ---------- 天气 ---------- */
-  if (!w.ambientSnow) for (const f of w.flakes) {
+  if (!w.ambientSnow && !w.extWeather) for (const f of w.flakes) {
     const fade = clamp(f.y / 26) * f.a;
     if (f.kind === "snow") { if (f.sz === 2) { const a2 = alpha(PR.snow, fade * 0.45); px(f.x, f.y, alpha(PR.snow, fade)); px(f.x - 1, f.y, a2); px(f.x + 1, f.y, a2); px(f.x, f.y - 1, a2); px(f.x, f.y + 1, a2); } else px(f.x, f.y, alpha(PR.snow, fade)); }
     else if (f.kind === "rain") px(f.x, f.y, alpha(PR.rain, fade * 0.6), 1, 3);
@@ -119,6 +119,8 @@ export function renderPets(w: PetWorld, ctx: PetCtx, PR: PetTokens) {
     else if (q.type === "sweat") { px(q.x, q.y, alpha("rgba(160,196,236,A)", a * 0.95), 1, 1); px(q.x - 1, q.y + 1, alpha("rgba(160,196,236,A)", a * 0.95), 2, 2); }
     else if (q.type === "bang") { const s = u < 0.15 ? u / 0.15 : 1; if (s > 0.5) { const c = alpha(PR.dots, a); px(q.x, q.y, c, 1, 4); px(q.x, q.y + 5, c, 1, 1); } }
     else if (q.type === "bit") px(q.x, q.y, alpha(PR.snow, a * 0.9));
+    else if (q.type === "star") grid(PIX_STAR[Math.min(3, Math.floor(u * 4))]!, q.x - 2, q.y - 2, { X: alpha(q.c ? "rgba(242,164,131,A)" : "rgba(250,236,214,A)", a) }, 1);
+    else if (q.type === "fishdrop") drawFish(px, q.x - 4, q.y, 8, false);
     else if (q.type === "fw") { const col = q.c === 0 ? "rgba(224,130,95,A)" : q.c === 1 ? "rgba(242,164,131,A)" : "rgba(255,255,255,A)"; px(q.x, q.y, alpha(col, a)); if (u < 0.5) px(q.x - q.vx * 0.02, q.y - q.vy * 0.02, alpha(col, a * 0.35)); }
     else if (q.type === "splash") px(q.x - 1, q.y, alpha(PR.rain, a * 0.6), 3, 1);
     else if (q.type === "poof") { const r = 2 + u * 6; for (let k = 0; k < 6; k++) { const an = (k / 6) * 6.28; px(q.x + Math.cos(an) * r, q.y + Math.sin(an) * r * 0.6, alpha(PR.dots, a * 0.6)); } }
@@ -143,8 +145,9 @@ function spec(w: PetWorld, p: Pet): { rows: readonly string[]; eyes: [number, nu
   const k = p.kind, ps = p.pose; const wf = Math.floor(p.walkPh / 3) % 2;
   if (k === "crab") {
     if (ps === "sleep") return { rows: CRAB_SLEEP, eyes: [[3, 4], [9, 4]], tail: null, fr: 0, cap: [2, 10] };
-    const top = CRAB_TOP[({ up: "up", L: "L", R: "R", held: "up", push: "L" } as Record<string, "up" | "L" | "R">)[ps] || (p.carry ? "up" : "n")];
-    const legs = ps === "walk" || ps === "push" ? (wf ? CRAB_LEG.a : CRAB_LEG.b) : ps === "held" ? (Math.floor(w.t * 8) % 2 ? CRAB_LEG.dA : CRAB_LEG.dB) : CRAB_LEG.n;
+    const hf = Math.floor(w.t * 10) % 4; // 被拎起来：钳子乱挥 + 腿乱蹬，4 帧
+    const top = CRAB_TOP[ps === "held" ? (["up", "L", "up", "R"] as const)[hf]! : ({ up: "up", L: "L", R: "R", push: "L" } as Record<string, "up" | "L" | "R">)[ps] || (p.carry || p.fish >= 0 ? "up" : "n")];
+    const legs = ps === "walk" || ps === "push" ? (wf ? CRAB_LEG.a : CRAB_LEG.b) : ps === "held" ? CRAB_LEG_HELD[hf]! : CRAB_LEG.n;
     return { rows: [...top, ...CRAB_MID, ...legs], eyes: [[3, 2], [9, 2]], tail: null, fr: 0, cap: [2, 10] };
   }
   if (k === "cat") {
@@ -153,21 +156,29 @@ function spec(w: PetWorld, p: Pet): { rows: readonly string[]; eyes: [number, nu
     if (ps === "pawUp") return { rows: CAT_POSE.pawUp, eyes: [[3, 3], [7, 3]], tail: CAT_TAIL.upR, fr: 0, cap: [1, 9] };
     if (ps === "pawDown") return { rows: CAT_POSE.pawDown, eyes: [[3, 3], [7, 3]], tail: CAT_TAIL.mid, fr: 2, cap: [1, 9] };
     let rows: readonly string[] = CAT_POSE.sit;
-    if (ps === "walk" || ps === "held") rows = [...CAT_POSE.sit.slice(0, 7), wf || ps === "held" ? CAT_POSE.walkB : CAT_POSE.sit[7]];
-    let tm: TailMode | "shim" | null = p.tailMode || (ps === "walk" ? "mid" : ps === "held" ? "low" : null);
+    const hf = Math.floor(w.t * 10) % 4;
+    if (ps === "walk" || ps === "held") rows = [...CAT_POSE.sit.slice(0, 7), (ps === "held" ? hf % 2 : wf) ? CAT_POSE.walkB : CAT_POSE.sit[7]];
+    let tm: TailMode | "shim" | null = p.tailMode || (ps === "walk" ? "mid" : ps === "held" ? (["low", "mid", "flat", "mid"] as const)[hf]! : null);
     if (tm === "shim") { const s = w.shim; tm = s < 0.33 ? "upL" : s < 0.66 ? "up" : "upR"; }
     if (!tm) tm = w.set.motion === "off" ? "up" : (["up", "upR", "up", "upL"] as const)[Math.floor((w.t * 0.9 + p.idx) % 4)]!;
     return { rows, eyes: [[3, 3], [7, 3]], tail: CAT_TAIL[tm], fr: 0, cap: [1, 9] };
   }
-  const rows = ps === "sleep" ? MINI_CRAB.sleep : ps === "walk" ? (wf ? MINI_CRAB.a : MINI_CRAB.n) : ps === "held" ? MINI_CRAB.low : MINI_CRAB.n;
-  return { rows, eyes: ps === "sleep" ? [[2, 3], [4, 3]] : [[2, 2], [4, 2]], tail: null, fr: 0, cap: [1, 5] };
+  const M = MINI_SET[p.persona ?? "nerd"];
+  const rows = ps === "sleep" ? M.sleep : ps === "walk" ? (wf ? M.a : M.n) : ps === "held" ? M.held[Math.floor(w.t * 10) % 4]! : ps === "up" ? M.up : ps === "L" ? M.L : ps === "R" ? mirror(M.L) : p.fish >= 0 ? M.up : M.n;
+  const ey = ps === "sleep" ? M.sleepEyes : M.eyes;
+  return { rows, eyes: [[ey[0][0], ey[0][1]], [ey[1][0], ey[1][1]]], tail: null, fr: 0, cap: [1, rows[0]!.length - 2] };
 }
+const mirCache = new Map<Grid, Grid>();
+/** R 姿势 = L 左右镜像（缓存） */
+function mirror(g: Grid): Grid { let m = mirCache.get(g); if (!m) { m = g.map((r) => [...r].reverse().join("")); mirCache.set(g, m); } return m; }
+/** 配饰与表情用的固定色（不随主题；都是中性色，不加彩色） */
+const GLASS = "#2a1f1d", LENS = "#f1e4da", GLINT = "rgba(255,255,255,0.92)", WHITE = "#f6f3f0", FISH: Record<string, string> = { F: "#c4c9d4", D: "#8d95a5", K: "#141417" };
 
 const cellBuf: (string | null)[] = [];
 function drawPet(w: PetWorld, p: Pet, ctx: PetCtx, PR: PetTokens, px: (x: number, y: number, c: string, ww?: number, hh?: number) => void,
   drawFile: (x: number, y: number, s?: number) => void, ballAt: (cx: number, cy: number, r: number, rot: number | null) => void) {
   if (p.show < 0.5) return;
-  const pal: PetPal = p.kind === "mini" ? PET_PAL.mini[p.idx]! : PET_PAL[p.kind];
+  const pal: PetPal = p.kind === "mini" ? MINI_PAL[p.persona ?? "nerd"] : PET_PAL[p.kind];
   const { rows, eyes, tail, fr, cap } = spec(w, p); const gw = rows[0]!.length, gh = rows.length;
   const flip = p.kind === "cat" ? p.face > 0 : p.face < 0;
   const cell = cellBuf; cell.length = gw * gh; cell.fill(null);
@@ -176,9 +187,13 @@ function drawPet(w: PetWorld, p: Pet, ctx: PetCtx, PR: PetTokens, px: (x: number
   rows.forEach((r, y) => { for (let x = 0; x < r.length; x++) put(x, y, pm[r[x]!]); });
   tail?.forEach(([x, y], i) => put(x, y, i === tail.length - 1 ? pal.H : pal.X));
   const closed = p.eyeClosed || w.t < p.blinkUntil;
+  // 表情要另画的眼睛（开心 ^、愣住大白眼、懒虫半睁、活宝亮眼）：格子里先填身体色，缩放完再按 1u 叠上去
+  const face = p.emo === "happy" || p.emo === "shock";
+  const eyeAt: [number, number, boolean][] = [];
   eyes.forEach(([x, y], i) => {
     let ex = flip ? gw - 1 - x : x, ey = y; const open = !closed || (p.oneEye && i === (flip ? 0 : 1));
-    if (open) { ex += p.gdx; ey += p.gdy; } if (ex >= 0 && ex < gw && ey >= 0 && ey < gh) cell[ey * gw + ex] = open ? pal.E : pal.S;
+    if (open && !face && p.persona !== "nerd") { ex += p.gdx; ey += p.gdy; } // 学霸眼镜不动，瞳孔在镜片里转
+    if (ex >= 0 && ex < gw && ey >= 0 && ey < gh) { const over = face || (open && p.persona === "lazy"); cell[ey * gw + ex] = over ? pal.X : open ? pal.E : pal.S; eyeAt.push([ex, ey, open]); }
   });
   const [sx, sy] = w.squash(p);
   let dw = Math.round(gw * SP * sx), dh = Math.round(gh * SP * sy);
@@ -195,6 +210,28 @@ function drawPet(w: PetWorld, p: Pet, ctx: PetCtx, PR: PetTokens, px: (x: number
       if (c !== run) { if (run) { ctx.fillStyle = run; ctx.fillRect(x0 + rs, y0 + dy, dx - rs, 1); } run = c; rs = dx; }
     }
   }
+  // 表情、眼镜、嘴：按 1u 叠在缩放后的格子上
+  const cx0 = (gx: number) => x0 + Math.floor((gx * dw) / gw), cy0 = (gy: number) => y0 + Math.floor((gy * dh) / gh);
+  const cwd = (gx: number) => cx0(gx + 1) - cx0(gx), cht = (gy: number) => cy0(gy + 1) - cy0(gy);
+  let mouthX = 0, mouthY = 0;
+  eyeAt.forEach(([gx, gy, open], i) => {
+    const rx = cx0(gx), ry = cy0(gy), rw = cwd(gx), rh = cht(gy); mouthX += rx + rw / 2; mouthY = ry + rh;
+    if (p.emo === "happy") { const o = i === 0 ? -1 : 0; px(rx + o, ry + 1, pal.E); px(rx + o + 1, ry, pal.E); px(rx + o + 2, ry + 1, pal.E); if (p.kind !== "mini") px(rx - 1 + i * 2, ry + rh, pal.H, 2, 1); }
+    else if (p.emo === "shock") { px(rx, ry - 1, WHITE, rw, rh + 1); px(rx + (i ? 0 : rw - 1), ry, pal.E); }
+    else if (open && p.persona === "lazy") px(rx, ry + rh - 1, pal.E, rw, 1);
+    else if (open && p.persona === "buddy") px(rx, ry, GLINT);
+    if (p.persona === "nerd") { // 小圆眼镜：1u 细框（角上空着，显得圆）+ 浅色镜片 + 1u 小瞳孔（跟着视线挪），两圈挨着当鼻梁
+      const L0 = rx - 1, T0 = ry - 1, W0 = rw + 2, H0 = rh + 2;
+      // 框只画左右两竖（上下沿省掉：这么小的脸上画满一圈会像皱眉/胡子），两片的竖框挨着就是鼻梁
+      px(L0, T0 + 1, GLASS, 1, H0 - 2); px(L0 + W0 - 1, T0 + 1, GLASS, 1, H0 - 2);
+      if (!face) {
+        px(rx, ry, LENS, rw, rh);
+        if (open) { const look = p.gdx !== 0 ? p.gdx : flip ? -1 : 1; px(rx + (look > 0 ? rw - 1 : 0), ry + (p.gdy < 0 ? 0 : rh - 1), pal.E, 1, p.gdy < 0 ? 1 : 1); } else px(rx, ry + rh - 1, pal.S, rw, 1);
+        if (p.glint) { px(rx, ry, GLINT, rw, 1); px(rx + rw, ry - 2, alpha("rgba(255,255,255,A)", 0.7)); }
+      }
+    }
+  });
+  if (p.mouth && eyeAt.length === 2) { const mw = 2, mh = p.mouth === 2 ? 2 : 1; px(Math.round(mouthX / 2 - mw / 2), mouthY + (p.kind === "mini" ? 0 : 1), pal.E, mw, mh); }
   // 头顶积雪：顺着头顶轮廓连成一片的小雪帽（中间厚两边薄，顶上一排更亮），不再是几个白点
   if (p.snow > 0.2 && p.pose !== "sleep" && p.kind !== "mini") {
     const [c0, c1] = cap; const mid = (c0 + c1) / 2, half = ((c1 - c0 + 1) / 2) * Math.min(1, 0.4 + p.snow * 0.2);
@@ -214,4 +251,33 @@ function drawPet(w: PetWorld, p: Pet, ctx: PetCtx, PR: PetTokens, px: (x: number
   // 小蟹：大螃蟹搬文件时各顶一小块跟着
   if (p.kind === "mini" && w.crab.carry === "file" && !p.held && !p.air && p.pose !== "sleep") drawFile(p.x - 1, topY - 5, 0.5);
   if (p.dots) { const k = Math.floor(w.t * 3) % 4; for (let i = 0; i < 3; i++) px(p.x - 5 + i * 4, topY - 7, alpha(PR.dots, i < k ? 0.85 : 0.2), 2, 2); }
+  // 思考：大的冒一个小像素气泡（省略号一颗颗亮，4 帧），迷你蟹头顶三颗 1u 小点
+  if (p.think) {
+    const k = Math.floor(w.t * 2.5 + p.idx) % 4;
+    if (p.kind === "mini") for (let i = 0; i < 3; i++) px(p.x - 3 + i * 3, topY - 4, alpha(PR.dots, i < k ? 0.9 : 0.22), 1, 1);
+    else {
+      const bx = Math.round(p.x + 3), by = Math.round(topY - 15), fill = alpha(PR.dots, 0.12), edge = alpha(PR.dots, 0.45);
+      px(bx + 1, by, edge, 11, 1); px(bx + 1, by + 6, edge, 11, 1); px(bx, by + 1, edge, 1, 5); px(bx + 12, by + 1, edge, 1, 5); px(bx + 1, by + 1, fill, 11, 5);
+      for (let i = 0; i < 3; i++) px(bx + 3 + i * 3, by + 3, alpha(PR.dots, i < k ? 0.9 : 0.25), 1, 1);
+      px(bx + 1, by + 8, edge, 2, 1); px(bx - 1, by + 10, edge, 1, 1);
+    }
+  }
+  // 迷你小键盘：压在迷你蟹身前，敲哪一帧亮哪颗键
+  if (p.kbd) {
+    const kx = Math.round(p.x - 7), ky = GY - Math.round(p.y) - 3; px(kx, ky, PR.kbE, 14, 3); px(kx + 1, ky + 1, PR.kb, 12, 2);
+    const on = [0, -1, 3, -1][p.kbd - 1]!; for (let i = 0; i < 4; i++) px(kx + 2 + i * 3, ky + 1, i === on ? PR.keyHi : PR.key, 2, 1);
+  }
+  // 等批准时迷你蟹举的小“!”牌
+  if (p.msign) { const sx3 = Math.round(p.x + (p.face > 0 ? -5 : 5)), sy3 = Math.round(topY - 9 - p.bob); px(sx3, sy3 + 6, PR.pline, 1, 4); px(sx3 - 3, sy3, PR.sign, 7, 6); px(sx3, sy3 + 1, PR.ink, 1, 2); px(sx3, sy3 + 4, PR.ink, 1, 1); }
+  // 手里的小鱼干（一口一口变短）
+  if (p.fish >= 0) {
+    const keep = 2 + p.fish * 2, fx = p.kind === "cat" ? Math.round(p.x + p.face * 8 - 4) : Math.round(p.x - 4), fy = p.kind === "cat" ? Math.round(topY + 5) : Math.round(topY - 3);
+    drawFish(px, fx, fy, keep, p.kind === "cat" ? p.face < 0 : false);
+  }
+}
+
+/** 小鱼干：keep = 还剩几列（从鱼头那端留），flipX 时鱼头朝右 */
+function drawFish(px: (x: number, y: number, c: string, ww?: number, hh?: number) => void, x: number, y: number, keep: number, flipX: boolean) {
+  x = Math.round(x); y = Math.round(y);
+  PIX_FISH.forEach((r, yy) => { for (let c = 0; c < Math.min(keep, r.length); c++) { const col = FISH[r[c]!]; if (col) px(flipX ? x + 7 - c : x + c, y + yy, col); } });
 }

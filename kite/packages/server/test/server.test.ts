@@ -216,3 +216,36 @@ test("项目切换 cwd 传递：session.create 的 cwd 就是会话归属（live
   assert.equal(kernel.snapshot(sessionId).cwd, cwd);
   srv.closeAllConnections(); srv.close();
 });
+
+test("可用性第一步：/api/models 带默认模型；存 key 接口热更新清单；新会话 cwd 落成绝对路径", async () => {
+  const kernel = new Kernel({ providers: { fake } });
+  let models: { provider: string; model: string }[] = [];
+  const srv = createServer({
+    kernel, models: () => models, defaultModel: () => models[0],
+    saveApiKey: (provider, key) => { if (key === "bad") throw new Error("坏 key"); models = [{ provider, model: "deepseek-flash" }]; },
+  });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+  let m = await (await fetch(base + "/api/models")).json() as { models: unknown[]; default?: unknown; canSaveKey: boolean };
+  assert.deepEqual(m.models, []); assert.equal(m.default, undefined); assert.equal(m.canSaveKey, true);
+  const bad = await fetch(base + "/api/config/apikey", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key: "bad" }) });
+  assert.equal(bad.status, 400);
+  const ok = await (await fetch(base + "/api/config/apikey", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key: "sk-1" }) })).json() as { ok: boolean; default: unknown };
+  assert.equal(ok.ok, true);
+  assert.deepEqual(ok.default, { provider: "deepseek", model: "deepseek-flash" });
+  m = await (await fetch(base + "/api/models")).json() as { models: unknown[]; default?: unknown; canSaveKey: boolean };
+  assert.equal(m.models.length, 1, "存完 key 不重启就能拿到新清单");
+  const { sessionId } = await (await fetch(base + "/api/command", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ type: "session.create", cwd: ".", model: { provider: "fake", model: "m" }, effort: "low" }) })).json() as { sessionId: string };
+  assert.equal(kernel.snapshot(sessionId).cwd, process.cwd(), "“.” 落成绝对路径，界面才能显示文件夹名");
+  srv.closeAllConnections(); srv.close();
+});
+
+test("没开存 key 接口时 404（桌面版走 IPC）", async () => {
+  const kernel = new Kernel({ providers: { fake } });
+  const srv = createServer({ kernel });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+  const r = await fetch(base + "/api/config/apikey", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key: "x" }) });
+  assert.equal(r.status, 404);
+  srv.closeAllConnections(); srv.close();
+});

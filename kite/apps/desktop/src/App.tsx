@@ -20,15 +20,18 @@ import { now, setVirtual } from "./clock.ts";
 import { Spring, eo, lerp, prog, spr, clamp } from "./anim.ts";
 import { Icon, Canvas, Rich, Rim, Sheen, prettyModel, PERMISSION_LABEL, basename } from "./ui.tsx";
 import { drawMeter, drawMini, drawLogo, drawCursor, drawVial, drawHorizon } from "./pixels.ts";
-import { TurnView } from "./Thread.tsx";
+import { TurnView, InlineDiff } from "./Thread.tsx";
+import { APPROVAL_OPTIONS } from "./process.ts";
 import { Setup } from "./Setup.tsx";
 import { Panel, type TabIx } from "./Panel.tsx";
 import { AUTOVERIFY_KEY, parseAutoVerify, shouldAutoVerify, verifySignature, looksLikeTestRun, type VerifyState } from "./sidebar.ts";
 import { Palette, type PalItem, type PalState } from "./Palette.tsx";
 import { PetStage } from "./PetStage.tsx";
 import { PetSettingsPop } from "./PetSettings.tsx";
+import { ModelService } from "./ModelService.tsx";
 import { isComposingKey } from "./keys.ts";
-import { openSessionUrl, switchProjectUrl, stripSetupParam, sessionCreateCommand, forkSessionBody } from "./nav.ts";
+import { openSessionUrl, switchProjectUrl, stripSetupParam, sessionCreateCommand, forkSessionBody, pickModel as chooseModel, urlModel, parseLastModel } from "./nav.ts";
+import { ACCESS_INFO, ACCESS_ORDER, accessOf, type Access } from "./access.ts";
 import { decideSend, nextSandboxMode, normalizeSkills, withSkillsAppendix, SANDBOX_LABEL, GOAL_STATUS_LABEL } from "./extras.ts";
 import { BOTTOM_THRESHOLD, FrameBatcher, distanceToBottom, isBatchable, lerpSettled, lerpStep, mergeDeltaBatch, nextFollow, type TimedEvent } from "./scroll.ts";
 import { petAgentOf, petPulses, parsePrefs, effectiveMotion, PREFS_KEY, DEFAULT_PREFS, type PetPrefs } from "./pets.ts";
@@ -72,6 +75,8 @@ interface UI {
 }
 
 const params = new URLSearchParams(location.search);
+/** 上次手动选的模型（启动选模型时排在配置默认、地址栏之后） */
+const LAST_MODEL_KEY = "kite.lastModel";
 const DEMO = params.has("demo"), REC = params.has("rec"), PERF = params.has("perf"), FPS = params.has("fps");
 
 export function App() {
@@ -86,18 +91,21 @@ export function App() {
   const freshSession = useRef(false);
   const [checkpoints, setCheckpoints] = useState<CheckpointInfo[]>([]);
   const [setupOpen, setSetupOpen] = useState(() => !DEMO && !!window.kite && params.get("setup") === "1");
+  /** 设置 → 模型服务（网页版、桌面版都有；桌面版“更多”再进完整的 Setup） */
+  const [msvcOpen, setMsvcOpen] = useState(false);
   /** 打开旧会话失败的明确错误（常驻横幅，不假装打开；点「新对话」离开） */
   const [openError, setOpenError] = useState("");
   const [modelList, setModelList] = useState<{ provider: string; model: string }[] | null>(null);
+  /** 和内核的连接：connecting 启动中 / ok / down（输入框上方常驻红条，可重试，消息不上屏） */
+  const [conn, setConn] = useState<{ state: "connecting" | "ok" | "down"; err?: string }>({ state: DEMO ? "ok" : "connecting" });
+  const connRef = useRef(conn); connRef.current = conn;
+  const retryRef = useRef<() => void>(() => {});
+  const [canSaveKey, setCanSaveKey] = useState(false);
+  const [accessOpen, setAccessOpen] = useState(false);
   const [realSessions, setRealSessions] = useState<{ id: string; title: string; cwd: string; savedAt?: number; turns?: number }[]>([]);
   const [realTree, setRealTree] = useState<string[]>([]);
   const [closedProjects, setClosedProjects] = useState<Set<string>>(new Set());
   const [sessMenu, setSessMenu] = useState<{ id: string; name: string; x: number; y: number } | undefined>(undefined);
-  const [sessDialog, setSessDialog] = useState<
-    | { kind: "rename"; id: string; name: string; value: string }
-    | { kind: "delete"; id: string; name: string }
-    | undefined
-  >(undefined);
   // 右栏闭环状态：文件查看器 / 用户终端 / autoVerify（默认开）
   const [fileView, setFileView] = useState<{ path: string; content?: string; size?: number; binary?: boolean; truncated?: boolean; error?: string; loading?: boolean } | undefined>(undefined);
   const [userTerm, setUserTerm] = useState<{ command: string; output: string; running: boolean; exitCode?: number | null } | undefined>(undefined);
@@ -116,6 +124,11 @@ export function App() {
   const chatRef = useRef<HTMLElement>(null);
   const dockRef = useRef<HTMLDivElement>(null);
   const compRef = useRef<HTMLDivElement>(null);
+  /* 审批卡：当前选中第几项（0 允许 / 1 本会话都允许 / 2 拒绝并说明）、说明输入框、卡片实测高度 */
+  const apUi = useRef({ id: "", sel: 0, reasonOpen: false, h: 0 });
+  const apprRef = useRef<HTMLDivElement>(null);
+  const reasonRef = useRef<HTMLInputElement>(null);
+  const [apReason, setApReason] = useState("");
   const t = now();
 
   const ui = useRef<UI | null>(null);
@@ -251,13 +264,6 @@ export function App() {
     const id = userTermRef.current?.id; if (!id) return;
     void fetch(`${apiBase()}/api/term/stop${apiQ()}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id }) }).catch(() => {});
   };
-  const sendUserTermInput = (text: string) => {
-    const id = userTermRef.current?.id;
-    if (!id || !text) return;
-    void fetch(`${apiBase()}/api/term/input${apiQ()}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, text }) })
-      .then(async (r) => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error ?? `内核返回 ${r.status}`); })
-      .catch((e) => toast(`输入失败：${e instanceof Error ? e.message : e}`, true));
-  };
   const toggleAutoVerify = () => {
     const next = !autoVerifyRef.current;
     setAutoVerify(next);
@@ -345,45 +351,61 @@ export function App() {
   /* ---------- 连内核；?demo 时用模拟模型 ---------- */
   useEffect(() => {
     if (DEMO) {
-      demoEmit({ type: "session.updated", cwd: "~/projects/" + DEMO_WORKSPACE.project, model: { provider: "deepseek", model: "deepseek-flash" }, effort: "high", permission: "ask" });
+      demoEmit({ type: "session.updated", cwd: "~/projects/" + DEMO_WORKSPACE.project, model: { provider: "deepseek", model: "deepseek-flash" }, effort: "high", permission: "full-auto" });
       if (!REC && !params.has("idle")) { const id = setTimeout(() => sendText(DEMO_PROMPT), 1400); return () => clearTimeout(id); }
       return;
     }
     const base = params.get("server") ?? "http://127.0.0.1:4317"; const token = params.get("token") ?? undefined;
-    sid.current = params.get("session") ?? "";
+    const q = token ? `?token=${encodeURIComponent(token)}` : "";
     let closed = false;
-    let lastErrToast = 0;
+    const down = (why: string) => { if (!closed) setConn({ state: "down", err: why }); };
     const open = (id: string) => {
       sid.current = id;
-      api.current = connect(base, token, id, (e) => onEvent(e), () => {
-        if (Date.now() - lastErrToast > 10000) { lastErrToast = Date.now(); toast(`和内核的连接断了（${base}），正在自动重连…`, true); }
-      });
+      api.current?.close();
+      api.current = connect(base, token, id, (e) => onEvent(e),
+        () => down(`和内核的连接断了（${base}），正在自动重连…`),
+        () => { if (!closed) setConn({ state: "ok" }); });
       void api.current.send({ type: "checkpoint.list", sessionId: id }).catch(() => {}); // 恢复的会话把旧检查点列出来
     };
-    if (sid.current) {
-      const want = sid.current;
-      const q = token ? `?token=${encodeURIComponent(token)}` : "";
-      void fetch(`${base}/api/session/open${q}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: want }) })
-        .then(async (r) => {
+    /** 启动/重试：先问内核要可用模型（顺带确认连得上），再打开或新建会话 */
+    const start = async () => {
+      setConn({ state: "connecting" });
+      let list: { provider: string; model: string }[] = [], def: { provider: string; model: string } | undefined;
+      try {
+        const r = await fetch(`${base}/api/models${q}`);
+        const j = await r.json().catch(() => ({})) as { models?: { provider: string; model: string }[]; default?: { provider: string; model: string }; canSaveKey?: boolean; error?: string };
+        if (!r.ok) throw new Error(j.error ?? `内核返回 ${r.status}`);
+        list = j.models ?? []; def = j.default; setCanSaveKey(!!j.canSaveKey);
+      } catch (e) {
+        down(`连不上内核（${base}）：${e instanceof Error ? e.message : e}`);
+        return;
+      }
+      if (closed) return;
+      setModelList(list);
+      const want = sid.current || params.get("session") || "";
+      if (want) {
+        try {
+          const r = await fetch(`${base}/api/session/open${q}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: want }) });
           const j = await r.json().catch(() => ({})) as { error?: string };
           if (closed) return;
           // 旧版内核没有这个接口（404 not found）：退回直接连事件流的老行为
           if (r.ok || j.error === "not found") open(want);
-          else setOpenError(j.error ?? `打不开这个会话（内核返回 ${r.status}）`);
-        })
-        .catch((e) => { if (!closed) setOpenError(`连不上内核（${base}）：${e instanceof Error ? e.message : e}`); });
-    }
-    else {
-      // 没指定会话：向内核新建一个（模型/目录可用 ?cwd= ?provider= ?model= 指定）
-      const q = token ? `?token=${encodeURIComponent(token)}` : "";
-      void fetch(`${base}/api/command${q}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(sessionCreateCommand(params)) })
-        .then(async (r) => {
-          const j = await r.json().catch(() => ({})) as { sessionId?: string; error?: string };
-          if (!r.ok || !j.sessionId) throw new Error(j.error ?? `内核返回 ${r.status}`);
-          if (!closed) { freshSession.current = true; open(j.sessionId); }
-        })
-        .catch((e) => toast(`连不上内核（${base}）：${e instanceof Error ? e.message : e}。请先运行 kite serve，并确认地址栏带了它打印的 ?token=`, true));
-    }
+          else { setConn({ state: "ok" }); setOpenError(j.error ?? `打不开这个会话（内核返回 ${r.status}）`); }
+        } catch (e) { down(`连不上内核（${base}）：${e instanceof Error ? e.message : e}`); }
+        return;
+      }
+      // 没指定会话：用选好的模型新建（配置默认 → 地址栏 → 上次用的 → 第一个）；一个模型都没有就不建，界面提示去配置
+      const model = chooseModel(list, { def, url: urlModel(params), last: parseLastModel(localStorage.getItem(LAST_MODEL_KEY)) });
+      if (!model) { setConn({ state: "ok" }); return; }
+      try {
+        const r = await fetch(`${base}/api/command${q}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(sessionCreateCommand(params, model)) });
+        const j = await r.json().catch(() => ({})) as { sessionId?: string; error?: string };
+        if (!r.ok || !j.sessionId) throw new Error(j.error ?? `内核返回 ${r.status}`);
+        if (!closed) { freshSession.current = true; open(j.sessionId); }
+      } catch (e) { down(`新建会话失败（${base}）：${e instanceof Error ? e.message : e}`); }
+    };
+    retryRef.current = () => { void start(); };
+    void start();
     return () => { closed = true; api.current?.close(); };
   }, []);
 
@@ -393,10 +415,6 @@ export function App() {
     const base = params.get("server") ?? "http://127.0.0.1:4317";
     const token = params.get("token");
     const q = token ? `?token=${encodeURIComponent(token)}` : "";
-    fetch(`${base}/api/models${q}`)
-      .then((r) => r.json())
-      .then((j: { models?: { provider: string; model: string }[] }) => setModelList(j.models ?? []))
-      .catch(() => setModelList([]));
     fetch(`${base}/api/sessions${q}`)
       .then((r) => r.json())
       .then((j: { sessions?: { id: string; title: string; cwd: string; savedAt?: number }[] }) => setRealSessions(j.sessions ?? []))
@@ -457,8 +475,10 @@ export function App() {
     const base = params.get("server") ?? "http://127.0.0.1:4317";
     const token = params.get("token") ?? undefined;
     const q = token ? `?token=${encodeURIComponent(token)}` : "";
-    const model = sRef.current.model ?? { provider: "deepseek", model: "deepseek-flash" };
-    const cmd: Command = { type: "session.create", cwd: sRef.current.cwd || ".", model, effort: sRef.current.effort };
+    // 没有可用模型就不建会话（输入框上方提示条会指去设置）；有会话时沿用它的模型
+    const model = sRef.current.model ?? chooseModel(modelList ?? [], { last: parseLastModel(localStorage.getItem(LAST_MODEL_KEY)) });
+    if (!model) { clear(); force(); return; }
+    const cmd: Command = { type: "session.create", cwd: sRef.current.cwd || params.get("cwd") || ".", model, effort: sRef.current.effort };
     void fetch(`${base}/api/command${q}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(cmd) })
       .then(async (r) => {
         const j = await r.json().catch(() => ({})) as { sessionId?: string; error?: string };
@@ -468,7 +488,7 @@ export function App() {
       .then((id) => {
         sid.current = id;
         api.current?.close();
-        api.current = connect(base, token, id, (e) => onEvent(e), () => toast("和内核的连接断了，正在自动重连…", true));
+        api.current = connect(base, token, id, (e) => onEvent(e), () => setConn({ state: "down", err: `和内核的连接断了（${base}），正在自动重连…` }), () => setConn({ state: "ok" }));
         freshSession.current = true; skillsInjected.current = false;
         clear();
         history.replaceState(null, "", openSessionUrl(location.href, id));
@@ -492,7 +512,7 @@ export function App() {
       .then(() => {
         sid.current = id;
         api.current?.close();
-        api.current = connect(base, token, id, (e) => onEvent(e), () => toast("和内核的连接断了，正在自动重连…", true));
+        api.current = connect(base, token, id, (e) => onEvent(e), () => setConn({ state: "down", err: `和内核的连接断了（${base}），正在自动重连…` }), () => setConn({ state: "ok" }));
         freshSession.current = false; skillsInjected.current = false;
         dispatch({ type: "reset", cwd: sRef.current.cwd, model: sRef.current.model, effort: sRef.current.effort, permission: sRef.current.permission });
         setText(""); setFileView(undefined); setCheckpoints([]); setVerify({ status: "idle" }); setOpenError("");
@@ -504,7 +524,7 @@ export function App() {
   };
   const renameSession = (id: string, name: string) => {
     if (DEMO) { toast("演示数据不能重命名"); return; }
-    const title = name.trim();
+    const title = window.prompt("新的会话名", name)?.trim();
     if (!title) return;
     void fetch(`${apiBase()}/api/session/rename${apiQ("?")}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: id, title }) })
       .then(async (r) => { const j = await r.json().catch(() => ({})) as { error?: string }; if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`); })
@@ -513,15 +533,11 @@ export function App() {
   };
   const deleteSession = (id: string, name: string) => {
     if (DEMO) { toast("演示数据不能删除"); return; }
-    if (id === sid.current && sRef.current.busy) { toast("当前回合还在进行，等它结束或中断后再删除", true); return; }
+    if (id === sid.current) { toast("当前会话不能删除，先新开一个对话", true); return; }
+    if (!window.confirm(`删除会话「${name}」？这会删除存盘和冻结快照，不可恢复。`)) return;
     void fetch(`${apiBase()}/api/session/delete${apiQ("?")}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: id }) })
       .then(async (r) => { const j = await r.json().catch(() => ({})) as { error?: string }; if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`); })
-      .then(() => {
-        setRealSessions((prev) => prev.filter((x) => x.id !== id));
-        setSessMenu(undefined);
-        toast("会话已删除");
-        if (id === sid.current) newChat();
-      })
+      .then(() => { setRealSessions((prev) => prev.filter((x) => x.id !== id)); setSessMenu(undefined); toast("会话已删除"); })
       .catch((e) => toast(`删除失败：${e instanceof Error ? e.message : e}`, true));
   };
   /** 会话分叉：服务端分叉并存盘后打开新会话；原会话保留，文件不回滚（turnIndex 缺席整段复制） */
@@ -544,8 +560,18 @@ export function App() {
     const clean = stripSetupParam(location.href);
     if (clean !== location.href) history.replaceState(null, "", clean);
   };
+  /** 现在能不能发：连不上内核 / 没有可用模型 / 会话还没建好时都不能发（消息不上屏，提示条说明原因） */
+  const sendBlock = (): string | undefined => {
+    if (DEMO) return undefined;
+    if (connRef.current.state === "down") return "连不上内核，这条消息没发出去";
+    if (modelList && !modelList.length) return "还没配置模型，先在设置里填 API key";
+    if (connRef.current.state === "connecting" || !sid.current || !api.current) return "正在连接内核，稍等一下再发";
+    return undefined;
+  };
   const sendText = (raw: string, opts: { queue?: boolean } = {}) => {
     const msg = raw.trim(); if (!msg) return;
+    const blocked = sendBlock();
+    if (blocked) { toast(blocked, true); return; } // 文字留在输入框里，不上屏
     const decision = decideSend({ busy: sRef.current.busy, queue: opts.queue });
     act();
     if (decision !== "send") {
@@ -592,6 +618,18 @@ export function App() {
       toast(action === "pause" ? "目标已暂停（当前回合不打断）" : action === "resume" ? "目标已恢复，继续推进" : "目标已清除");
     }
   };
+  /** 权限四档（一个下拉 = 审批档 × 沙箱档） */
+  const access: Access = accessOf(s.permission, s.sandbox);
+  const setAccess = (a: Access) => {
+    act(); setAccessOpen(false);
+    const info = ACCESS_INFO[a];
+    if (DEMO) { const c = sRef.current; demoEmit({ type: "session.updated", cwd: c.cwd, model: c.model ?? { provider: "deepseek", model: "deepseek-flash" }, effort: c.effort, permission: info.permission, sandboxMode: info.sandbox }); toast(`权限：${info.label}（演示）`); return; }
+    if (!sid.current) { toast("还没连上内核，权限没改", true); return; }
+    if (sRef.current.permission !== info.permission) send({ type: "session.setPermission", sessionId: sid.current, mode: info.permission });
+    if (sRef.current.sandbox !== info.sandbox) send({ type: "sandbox.set", sessionId: sid.current, mode: info.sandbox });
+    toast(`权限：${info.label}`);
+  };
+  useEffect(() => { if (!accessOpen) return; const f = () => setAccessOpen(false); addEventListener("pointerdown", f); return () => removeEventListener("pointerdown", f); }, [accessOpen]);
   const cycleSandbox = () => {
     act();
     const next = nextSandboxMode(sRef.current.sandbox);
@@ -639,12 +677,26 @@ export function App() {
   };
 
   /* ---------- 审批：Enter 允许 / Esc 拒绝 / Ctrl+Enter 总是允许 ---------- */
-  const reply = (allow: boolean, always = false) => {
+  const reply = (allow: boolean, always = false, reason = "") => {
     const ap = sRef.current.approval; if (!ap) return;
     const at = now(); act();
     dispatch({ type: "approval.reply", allow, always, t: at });
-    if (DEMO) { if (u.demo) enqueue(allow ? u.demo.allowed : u.demo.denied, at); }
-    else send({ type: "approval.reply", sessionId: sid.current, approvalId: ap.id, allow, always });
+    const why = reason.trim();
+    apUi.current.reasonOpen = false; setApReason("");
+    if (DEMO) { if (u.demo) enqueue(allow ? u.demo.allowed : u.demo.denied, at); if (why) toast(`已拒绝并告诉 Kite（演示）：${why}`); }
+    else {
+      send({ type: "approval.reply", sessionId: sid.current, approvalId: ap.id, allow, always });
+      // 拒绝并说明：协议的 approval.reply 不带理由，用“改向”把这句话交给当前回合的下一步
+      if (!allow && why) send({ type: "session.steer", sessionId: sid.current, text: `（我拒绝了刚才的操作）${why}` });
+    }
+    setTimeout(() => ta.current?.focus(), 0);
+  };
+  /** 审批卡选项：0 允许 / 1 本会话都允许 / 2 拒绝并说明（打开一行输入框） */
+  const pickApproval = (i: number) => {
+    apUi.current.sel = i; act();
+    if (i === 0) reply(true);
+    else if (i === 1) reply(true, true);
+    else { apUi.current.reasonOpen = true; setApReason(""); /* 输入框 autoFocus：下一帧渲染出来时自己拿焦点 */ }
   };
 
   /* ---------- 栏：收起 / 展开 / 拖宽 / 双击复原 ---------- */
@@ -690,12 +742,6 @@ export function App() {
   };
   const openPset = () => { const at = now(); act(); closePop(); closeMenu(); u.pset = { open: true, at, closeAt: -9 }; };
   const closePset = () => { if (u.pset.open) { u.pset.open = false; u.pset.closeAt = now(); } };
-  const openSettings = () => {
-    act();
-    if (!DEMO && window.kite) setSetupOpen(true);
-    else if (u.pset.open) closePset();
-    else openPset();
-  };
   const openPop = () => { const at = now(); act(); closeMenu(); u.pop = { open: true, at, closeAt: -9, last: at, changed: false }; };
   const closePop = () => { if (u.pop.open) { u.pop.open = false; u.pop.closeAt = now(); } };
 
@@ -708,7 +754,7 @@ export function App() {
     const m = models[i]; if (!m) return; closeMenu(); act();
     if (m.model === sRef.current.model?.model) return;
     if (DEMO) { const c = sRef.current; demoEmit({ type: "session.updated", cwd: c.cwd, model: { provider: m.provider, model: m.model }, effort: c.effort, permission: c.permission }); }
-    else send({ type: "session.setModel", sessionId: sid.current, model: { provider: m.provider, model: m.model } });
+    else { send({ type: "session.setModel", sessionId: sid.current, model: { provider: m.provider, model: m.model } }); localStorage.setItem(LAST_MODEL_KEY, JSON.stringify({ provider: m.provider, model: m.model })); }
     toast(`已切换到 ${m.name}`);
   };
 
@@ -747,10 +793,6 @@ export function App() {
     const k = (e: KeyboardEvent) => {
       if (isComposingKey(e)) return; // 输入法组词中：回车是选词，不发送/不批准/不确认
       act();
-      if (document.querySelector(".dlg-bg")) {
-        if (e.key === "Escape") { e.preventDefault(); setSessDialog(undefined); }
-        return; // 弹窗自己处理键盘，别让 Ctrl+N 等在背后开新会话
-      }
       const mod = e.ctrlKey || e.metaKey, key = e.key.toLowerCase();
       if (mod && key === "k") { e.preventDefault(); if (u.pal.open) closePal(); else openPal(); return; }
       if (mod && key === "p") { e.preventDefault(); if (!u.pal.open) openPal(); return; }
@@ -758,7 +800,6 @@ export function App() {
       if (mod && key === "b") { e.preventDefault(); toggleSide("left", true); return; }
       if (mod && key === "j") { e.preventDefault(); toggleSide("right", true); return; }
       if (mod && key === "n") { e.preventDefault(); newChat(); return; }
-      if (mod && e.key === ",") { e.preventDefault(); openSettings(); return; }
       if (u.menu.open) {
         const n = models.length;
         if (!n) return;
@@ -775,9 +816,19 @@ export function App() {
         if (e.key === "ArrowRight" || e.key === "Tab") { e.preventDefault(); setLevel((Math.round(u.level.to) + 1) % 4); return; }
       }
       if (sRef.current.approval) {
-        // 输入框原地变成审批卡（输入的字保留，批完再出现）：回车 = 允许，Ctrl+回车 = 总是允许，Esc = 拒绝
+        // 输入框原地变成审批卡（输入的字保留，批完再出现）：
+        // 1/2/3 直接选，↑↓ 移动，回车确认当前项，Ctrl+回车 = 本会话都允许，Esc = 拒绝
+        const ap = apUi.current;
+        if (e.target === reasonRef.current) {
+          if (e.key === "Enter") { e.preventDefault(); reply(false, false, reasonRef.current?.value ?? ""); return; }
+          if (e.key === "Escape") { e.preventDefault(); ap.reasonOpen = false; setApReason(""); return; }
+          return; // 在说明框里打字：数字和方向键都归输入框
+        }
         if (e.key === "Enter" && mod) { e.preventDefault(); reply(true, true); return; }
-        if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); reply(true); return; }
+        if (/^[1-3]$/.test(e.key) && !mod && !e.altKey) { e.preventDefault(); pickApproval(Number(e.key) - 1); return; }
+        if (e.key === "ArrowDown") { e.preventDefault(); ap.sel = Math.min(APPROVAL_OPTIONS.length - 1, ap.sel + 1); return; }
+        if (e.key === "ArrowUp") { e.preventDefault(); ap.sel = Math.max(0, ap.sel - 1); return; }
+        if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); pickApproval(ap.sel); return; }
         if (e.key === "Escape") { e.preventDefault(); reply(false); return; }
       }
     };
@@ -821,6 +872,7 @@ export function App() {
     if (chatRef.current) u.chatH = chatRef.current.offsetHeight;
     if (dockRef.current) u.dockH = dockRef.current.offsetHeight;
     if (compRef.current && u.apK <= 0.001) u.compH = compRef.current.offsetHeight; // 审批变形时高度是算出来的，不回量
+    if (apprRef.current) apUi.current.h = apprRef.current.offsetHeight; // 审批卡按内容长高（命令 / diff 预览 / 说明框）
     const el = scroller.current; if (!el) return;
     u.distBottom = distanceToBottom(el);
     if (u.stick) kickScroll();
@@ -857,7 +909,9 @@ export function App() {
   const psetIn = prog(t, u.pset.at, 0.26), psetOut = u.pset.closeAt > u.pset.at ? prog(t, u.pset.closeAt, 0.18) : 0, psetV = eo(psetIn) * (1 - eo(psetOut)), psetS = sp(t - u.pset.at, "ui");
   const pulses = petPulses(s);
   const palV = u.pal.open ? eo(prog(t, u.pal.at, 0.28)) : u.pal.closeAt > 0 ? 1 - eo(prog(t, u.pal.closeAt, 0.18)) : 0;
-  const project = DEMO ? DEMO_WORKSPACE.project : basename(s.cwd || "") || "Kite";
+  // 项目名 = 工作文件夹名；旧内核会把 "." 原样存进会话，这时退回地址栏 ?cwd，再不行就说“未选择项目”
+  const cwdName = (c: string) => { const b = basename(c.replace(/[\\/]+$/, "")); return b && b !== "." && b !== ".." ? b : ""; };
+  const project = DEMO ? DEMO_WORKSPACE.project : cwdName(s.cwd || "") || cwdName(params.get("cwd") ?? "") || "未选择项目";
   const branch = DEMO ? DEMO_WORKSPACE.branch : undefined;
   const title = !sent ? "新对话" : DEMO ? DEMO_WORKSPACE.title : cleanTitle(s.title ?? (s.turns[0]?.user ?? "").slice(0, 14) + ((s.turns[0]?.user ?? "").length > 14 ? "…" : "")) || "新对话";
   const titleIn = sent ? eo(prog(t, firstAt + 0.1, 0.4)) : 1;
@@ -892,6 +946,12 @@ export function App() {
   u.apK = apK;
   const apAt = s.approval?.at ?? s.approvalDone?.at ?? -9;
   const apShown = s.approval ?? s.approvalDone;
+  if (s.approval && apUi.current.id !== s.approval.id) apUi.current = { id: s.approval.id, sel: 0, reasonOpen: false, h: apUi.current.h };
+  const apTarget = apShown ? (/[`“]([^`”]+)[`”]/.exec(apShown.description)?.[1] ?? /(?:修改|写入|新建|编辑|删除)\s*(\S+)/.exec(apShown.description)?.[1]) : undefined;
+  const apIsEdit = !!apShown && !apShown.command && (!!apShown.diff || /修改|写入|新建|编辑|删除|补丁|patch/i.test(apShown.description));
+  const apTitle = !apShown ? "" : apShown.command ? "允许 Kite 运行这条命令？" : apIsEdit ? (apTarget ? `允许 Kite 修改 \`${apTarget}\`？` : "允许 Kite 修改这些文件？") : "允许 Kite 做这个操作？";
+  // 说明只在比标题多带了信息时显示（“运行命令：同一条命令”“正在修改 同一个文件”这种不重复）
+  const apDesc = !apShown ? "" : apShown.command && apShown.description.replace(/^(后台)?运行命令[:：]\s*/, "").trim() === apShown.command.trim() ? "" : apTarget && apShown.description.replace(/^(正在)?(修改|写入|新建|编辑|删除)了?\s*/, "").trim() === apTarget ? "" : apShown.description;
   // 融合版：折射高光边慢转；地平线光闲冷、干活暖（中心混入螃蟹橙，完成后 2.5 秒退去），等审批时暖核更亮
   const ang = rimAngle(t);
   const hzWarm = (busy ? clamp(prog(t, busyStart, 1.2)) : last?.finishedAt !== undefined ? Math.max(0, 1 - prog(t, last.finishedAt, 2.5)) : 0) + (s.approval ? 0.4 * clamp(apK) : 0);
@@ -946,7 +1006,12 @@ export function App() {
       .map(([name, items]) => ({ name, items }));
   })();
   const tree = DEMO ? DEMO_WORKSPACE.tree : realTree;
-  const ph = s.approval ? "回车允许 · Esc 拒绝 · 也可以输入补充说明" : busy ? "正在干活…回车改向，Alt+回车排队" : done ? "提出后续要求…" : "描述你想做的事，@ 引用文件，/ 调用命令";
+  /** 发送键禁用原因（undefined = 可发）：连不上内核 / 没模型 / 还在连 */
+  const sendOff: string | undefined = DEMO ? undefined
+    : conn.state === "down" ? "连不上内核，消息发不出去"
+    : modelList !== null && modelList.length === 0 ? "还没配置模型：先在设置里填 API key"
+    : conn.state === "connecting" ? "正在连接内核…" : undefined;
+  const ph = sendOff && !busy ? sendOff : s.approval ? "1 允许 · 2 本会话都允许 · 3 拒绝并说明 · Esc 拒绝" : busy ? "正在干活…回车改向，Alt+回车排队" : done ? "提出后续要求…" : "描述你想做的事，@ 引用文件，/ 调用命令";
 
   // 命令面板的条目
   const palItems: PalItem[] = [
@@ -956,15 +1021,14 @@ export function App() {
     { id: "c-left", group: "命令", title: "切换左栏", icon: "sideL", kbd: ["Ctrl", "B"], run: () => toggleSide("left", true) },
     { id: "c-right", group: "命令", title: "切换右栏", icon: "sideR", kbd: ["Ctrl", "J"], run: () => toggleSide("right", true) },
     { id: "c-model", group: "命令", title: "切换模型", sub: model, icon: "model", run: () => openMenu() },
-    { id: "c-settings", group: "命令", title: "设置", sub: "模型 / 项目 / 桌宠", icon: "gear", kbd: ["Ctrl", ","], run: openSettings },
     { id: "c-effort", group: "命令", title: "思考强度", sub: LEVELS[li]![0], icon: "lightning", kbd: ["Tab"], run: () => openPop() },
     { id: "c-compact", group: "命令", title: "压缩上下文", sub: "手动 /compact", icon: "file", run: () => { if (DEMO) toast("演示模式不能压缩"); else send({ type: "session.compact", sessionId: sid.current }); } },
     { id: "c-pets", group: "命令", title: "桌宠设置", sub: "/pets", icon: "gear", run: () => setTimeout(openPset, 120) },
     { id: "c-theme", group: "命令", title: u.theme.name === "dark" ? "切到浅色主题" : "切到深色主题", icon: u.theme.name === "dark" ? "sun" : "moon", run: () => setTimeout(flipTheme, 200) },
     { id: "c-diff", group: "命令", title: "查看改动", sub: s.changes.length ? `${s.changes.length} 个文件` : undefined, icon: "diff", run: () => { openSide("right"); setTab(2, now(), true); } },
     { id: "c-term", group: "命令", title: "打开终端", icon: "term", run: () => { openSide("right"); setTab(3, now(), true); } },
-    { id: "c-browser", group: "命令", title: "浏览器（实时网页）", sub: DEMO ? "演示截图" : "让 Kite 打开网页/验证 UI", icon: "globe", run: () => { openSide("right"); setTab(1, now(), true); } },
     { id: "c-worktree", group: "命令", title: "并行任务（Worktree）", icon: "branch", run: () => { openSide("right"); setTab(5, now(), true); } },
+    ...(DEMO ? [{ id: "c-web", group: "命令" as const, title: "打开浏览器（演示）", icon: "globe" as const, run: () => { openSide("right"); setTab(1, now(), true); } }] : []),
     { id: "c-goal", group: "命令", title: s.goal ? `目标：${s.goal.text.slice(0, 20)}` : "设目标（先在输入框写目标）", sub: s.goal ? GOAL_STATUS_LABEL[s.goal.status] : "自动续跑到完成", icon: "checkCircle", run: () => { if (!s.goal) setGoalFromInput(); else ta.current?.focus(); } },
     { id: "c-sandbox", group: "命令", title: "切换沙箱档位", sub: SANDBOX_LABEL[s.sandbox], icon: "shield", run: cycleSandbox },
     { id: "c-skills", group: "命令", title: "技能列表", sub: s.skills.length ? `${s.skills.length} 个` : undefined, icon: "file", run: () => void toggleSkills() },
@@ -1050,7 +1114,7 @@ export function App() {
               </>}
               <div className="grow" />
             </div>
-            <button className="sfoot" title={!DEMO && window.kite ? "模型与项目设置（Ctrl+,）" : "桌宠设置（Ctrl+,）"} onClick={(e) => { e.stopPropagation(); openSettings(); }}><Icon name="gear" size={14} color="currentColor" />设置</button>
+            <button className="sfoot" title={DEMO ? "桌宠设置" : "设置：模型服务等"} onClick={(e) => { e.stopPropagation(); if (!DEMO) setMsvcOpen(true); else if (u.pset.open) closePset(); else openPset(); }}><Icon name="gear" size={14} color="currentColor" />设置</button>
           </div>
         </aside>
 
@@ -1060,7 +1124,7 @@ export function App() {
           {wOut < 1 && (
             <div className="welcome" style={{ top: dockTop - 154, opacity: 1 - wOut, transform: `translateX(-50%) translateY(${-46 * wOut}px) scale(${1 - 0.04 * wOut})`, filter: wOut > 0.01 ? `blur(${wOut * 10}px)` : undefined }}>
               <h1>今天做点什么？</h1>
-              <p>{project}{branch && <> · {branch}</>}</p>
+              <p>{project}{branch && <> · {branch}</>}{!DEMO && <button className="projpick" onClick={() => void pickProject()} title="选择项目文件夹：新会话在这个文件夹里干活"><Icon name="folder" size={12} color="currentColor" />选择项目文件夹</button>}</p>
             </div>
           )}
           {wOut < 1 && (
@@ -1158,8 +1222,23 @@ export function App() {
               );
             })()}
 
+            {/* 常驻提示条：连不上内核（可重试）/ 还没配置模型（去设置）。条件消失才撤掉，不是几秒就没的 toast */}
+            {!DEMO && conn.state === "down" && (
+              <div className="banner err" role="alert">
+                <Icon name="warning" size={14} color={THEME.del} />
+                <span className="bmsg">连不上内核，消息发不出去<small>{conn.err}{params.get("server") ? "" : "。请先运行 kite serve，并在地址栏带上它打印的 ?token="}</small></span>
+                <button className="pri" onClick={() => retryRef.current()}>重试</button>
+              </div>
+            )}
+            {!DEMO && conn.state !== "down" && modelList !== null && modelList.length === 0 && (
+              <div className="banner" role="status">
+                <Icon name="model" size={14} />
+                <span className="bmsg">还没配置模型<small>填一个 DeepSeek API key 就能开始对话</small></span>
+                <button className="pri" onClick={() => setMsvcOpen(true)}>打开设置</button>
+              </div>
+            )}
             <div className={"shell" + (busyK > 0.01 ? " busy" : "") + (apK > 0.01 ? " ask" : "")}>
-              <div className="comp" ref={compRef} style={apK > 0.001 ? { height: Math.max(u.compH, lerp(u.compH, u.compH + 46, apK)) } : undefined}>
+              <div className="comp" ref={compRef} style={apK > 0.001 ? { height: Math.max(u.compH, lerp(u.compH, Math.max(u.compH, apUi.current.h || u.compH + 120), apK)) } : undefined}>
                 <Sheen />
                 <div className="lampspill" />
                 <Rim a={ang + 120} style={{ zIndex: 3 }} bg={apK > 0.02 ? `conic-gradient(from ${(ang * 2).toFixed(1)}deg, var(--accent-a) 0deg, var(--accent) 50deg, var(--accent-a) 100deg, var(--accent-a) 180deg, var(--accent-hi) 230deg, var(--accent-a) 280deg)` : undefined} />
@@ -1187,23 +1266,36 @@ export function App() {
                     <button className="pill" onClick={() => sendText(text, { queue: true })} title="排队：当前回合结束后作为新回合发送（Alt+回车）">排队</button>
                     <button className="pill" onClick={interrupt} title="停止当前回合">停止</button>
                   </>}
-                  <button className={"send" + (busy && !text.trim() ? " stop" : "") + (text.trim() ? " ready" : "")}
+                  <button className={"send" + (busy && !text.trim() ? " stop" : "") + (text.trim() && !sendOff ? " ready" : "") + (sendOff ? " off" : "")}
+                    disabled={!!sendOff} aria-disabled={!!sendOff}
                     onClick={() => (busy && !text.trim() ? interrupt() : sendText(text))}
-                    title={busy ? (text.trim() ? "改向：当前回合下一步采纳（回车）" : "停止") : "发送"}>
+                    title={sendOff ?? (busy ? (text.trim() ? "改向：当前回合下一步采纳（回车）" : "停止") : "发送")}>
                     <Icon name={busy && !text.trim() ? "stop" : "arrow"} size={busy && !text.trim() ? 13 : 16} color={THEME.ink} />
                   </button>
                 </div>
                 </div>
-                {/* 审批卡：输入框原地长高（106→152）变成它，内容从下方浮入，rim 变橙；允许/拒绝后反向收回 */}
+                {/* 审批卡（Codex 式）：输入框原地长高变成它——说明要做什么，命令 / diff 预览，竖排带编号选项（1/2/3、↑↓、回车、Esc） */}
                 {apShown && apK > 0.02 && (
-                  <div className="appr" style={{ opacity: clamp(apK), transform: `translateY(${(1 - apK) * 14}px)`, pointerEvents: s.approval ? undefined : "none" }}>
-                    <div className="h"><Icon name="shield" size={16} color={THEME.accent} />{apShown.command ? "运行这条命令？" : "允许这个操作？"}</div>
-                    {apShown.command && <div className="cmd"><span>$ </span>{apShown.command}</div>}
-                    <div className="ds">{apShown.description}</div>
-                    <div className="btns">
-                      <button className="btn" onClick={() => reply(false)} title="Esc">拒绝</button>
-                      <button className="btn" onClick={() => reply(true, true)} title="Ctrl+回车">总是允许</button>
-                      <button className="btn pri" onClick={() => reply(true)}>允许 <kbd>⏎</kbd></button>
+                  <div className="appr" ref={apprRef} role="dialog" aria-label="审批" style={{ opacity: clamp(apK), transform: `translateY(${(1 - apK) * 10}px)`, pointerEvents: s.approval ? undefined : "none" }}>
+                    <div className="h"><Icon name="shield" size={15} color={THEME.accent} /><span><Rich text={apTitle} /></span></div>
+                    {apDesc && <div className="ds">{apDesc}</div>}
+                    {apShown.command && <div className="cmd"><span>$</span> {apShown.command}</div>}
+                    {apShown.diff && apShown.diff.trim() && (
+                      <div className="apdiff"><InlineDiff change={{ path: apTarget ?? "补丁预览", added: (apShown.diff.match(/^\+(?!\+\+)/gm) ?? []).length, removed: (apShown.diff.match(/^-(?!--)/gm) ?? []).length, diff: apShown.diff }} /></div>
+                    )}
+                    <div className="opts" role="listbox">
+                      {APPROVAL_OPTIONS.map((o, i) => (
+                        <button key={o.key} role="option" aria-selected={apUi.current.sel === i} className={"opt" + (apUi.current.sel === i ? " sel" : "") + (i === 2 ? " no" : "")}
+                          onMouseEnter={() => { apUi.current.sel = i; }} onClick={() => pickApproval(i)}>
+                          <span className="k">{o.key}</span><span className="l">{o.label}</span><span className="hn">{o.hint}</span>
+                        </button>
+                      ))}
+                      {apUi.current.reasonOpen && (
+                        <div className="reason">
+                          <input ref={reasonRef} autoFocus value={apReason} onChange={(e) => setApReason(e.target.value)} placeholder="告诉 Kite 换个什么做法（可留空），回车确认" />
+                          <button className="btn" onClick={() => reply(false, false, apReason)}>拒绝</button>
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}
@@ -1229,7 +1321,7 @@ export function App() {
                   : <span>没有发现技能。把技能放进项目 .kite/skills/&lt;技能名&gt;/SKILL.md 或 ~/.kite/skills/ 后重新打开。</span>}
               </div>
             )}
-            <div className="foot" style={{ opacity: footOpacity }}>
+            <div className="foot footctl" style={{ opacity: footOpacity }}>
               <span><b>{s.usage ? s.usage.tps.toFixed(1) : "—"}</b> tok/s</span><span>缓存 <b>{s.usage ? Math.round(s.usage.cache * 100) : 0}%</b></span>
               {s.usage?.totals && <button className="fx petpill" title="点击展开/收起用量累计（花费为峰谷价估算）" onClick={() => setUsageOpen((v) => !v)}>累计 ↓<b>{s.usage.totals.outputTokens.toLocaleString()}</b>{s.usage.totals.costUsd !== undefined ? <> · <b>${s.usage.totals.costUsd < 0.01 ? s.usage.totals.costUsd.toFixed(4) : s.usage.totals.costUsd.toFixed(2)}</b></> : ""}</button>}
               <span className="grow" />
@@ -1244,7 +1336,16 @@ export function App() {
                   : s.goal.status !== "done" && <button className="fx petpill" title="暂停目标（当前回合不打断，结束后不再自动续跑）" onClick={() => goalCmd("pause")}>暂停目标</button>}
                 <button className="fx petpill" title="清除目标，不再自动续跑" onClick={() => goalCmd("clear")}>清除目标</button>
               </>}
-              <button className="fx petpill" title="点击切换权限：询问 / 自动改文件 / 全部自动" onClick={() => { const modes = ["ask", "auto-edit", "full-auto"] as const; const next = modes[(modes.indexOf(s.permission) + 1) % 3]!; if (DEMO) toast(`演示模式：权限会切到「${PERMISSION_LABEL[next]}」`); else { send({ type: "session.setPermission", sessionId: sid.current, mode: next }); toast(`权限：${PERMISSION_LABEL[next]}`); } }}><Icon name="lock" size={11} />{PERMISSION_LABEL[s.permission]}</button>{branch && <span className="fx"><Icon name="branch" size={11} />{branch}</span>}
+              <span className="accesswrap">
+                <button className={"fx petpill" + (accessOpen ? " on" : "")} title={`权限：${ACCESS_INFO[access].desc}`} onClick={(e) => { e.stopPropagation(); setAccessOpen((v) => !v); }}><Icon name="lock" size={11} />{ACCESS_INFO[access].label} ▾</button>
+                {accessOpen && (
+                  <div className="accessmenu" onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation() /* 全局 pointerdown 会先关菜单，导致点不中选项 */}>
+                    {ACCESS_ORDER.map((a) => (
+                      <button key={a} className={a === access ? "on" : ""} onClick={() => setAccess(a)}>{a === access ? "✓ " : ""}{ACCESS_INFO[a].label}{a === "auto" ? "（默认）" : ""}<small>{ACCESS_INFO[a].desc}</small></button>
+                    ))}
+                  </div>
+                )}
+              </span>{branch && <span className="fx"><Icon name="branch" size={11} />{branch}</span>}
             </div>
           </div>
         </main>
@@ -1257,10 +1358,10 @@ export function App() {
               tree={tree} changes={s.changes} changesAt={s.changesAt} browser={s.browser} browsing={browsing}
               term={s.termLines} running={runStep && !s.approval ? { title: runStep.title, at: runStep.startedAt } : undefined}
               termDone={lastRun ? { ok: lastRun.ok, secs: (lastRun.durationMs ?? 0) / 1000 } : undefined}
-              project={project} branch={branch} width={R} focus={u.focusFile} onRevert={revert} onCommit={commit} showBrowser={true}
+              project={project} branch={branch} width={R} focus={u.focusFile} onRevert={revert} onCommit={commit} showBrowser={DEMO}
               checkpoints={checkpoints} onRewind={rewind}
               fileView={fileView} onOpenFile={openFile} onCloseFile={() => setFileView(undefined)}
-              userTerm={userTerm} onRunCommand={(c) => runUserCommand(c)} onStopCommand={stopUserCommand} onTermInput={sendUserTermInput}
+              userTerm={userTerm} onRunCommand={(c) => runUserCommand(c)} onStopCommand={stopUserCommand}
               verify={verify} autoVerify={autoVerify} onToggleAutoVerify={toggleAutoVerify} />
           </div>
         </div>
@@ -1294,41 +1395,20 @@ export function App() {
         <Canvas className="gcur" w={cursorKind === "resize" ? 22 : 18} h={24} draw={(x) => drawCursor(x, cursorKind)} style={{ opacity: cursorV, transform: `translate(${u.cur.x - (cursorKind === "resize" ? 11 : 0)}px,${u.cur.y - (cursorKind === "resize" ? 8 : 0)}px)` }} />
       </>}
       {openError && <div className="toast err" style={{ transform: "translateX(-50%)" }}><Icon name="warning" size={13} color={THEME.del} /><Rich text={openError} /><button className="chip" onClick={newChat}>新对话</button></div>}
-      {setupOpen && <Setup onClose={closeSetup} />}
+      {msvcOpen && <ModelService models={modelList} base={params.get("server") ?? "http://127.0.0.1:4317"} token={params.get("token") ?? undefined} canSaveKey={canSaveKey}
+        onClose={() => setMsvcOpen(false)}
+        onSaved={() => { if (!sid.current) retryRef.current(); else void fetch(`${params.get("server") ?? "http://127.0.0.1:4317"}/api/models${params.get("token") ? `?token=${encodeURIComponent(params.get("token")!)}` : ""}`).then((r) => r.json()).then((j: { models?: { provider: string; model: string }[] }) => setModelList(j.models ?? [])).catch(() => {}); setTimeout(() => setMsvcOpen(false), 900); }}
+        onMore={window.kite ? () => { setMsvcOpen(false); setSetupOpen(true); } : undefined}
+        onPet={() => { setMsvcOpen(false); openPset(); }} />}
+      {setupOpen && <Setup onClose={closeSetup} appearance={{ seasonal: petPrefs.weather, onSeasonal: (on) => savePetPrefs({ ...petPrefs, weather: on }) }} />}
       {sessMenu && (
         <div className="sessmenu-bg" onClick={() => setSessMenu(undefined)}>
           <div className="sessmenu" style={{ left: sessMenu.x, top: sessMenu.y }} onClick={(e) => e.stopPropagation()}>
             <div className="smname" title={sessMenu.name}>{sessMenu.name}</div>
             <button onClick={() => { const m = sessMenu; setSessMenu(undefined); openSession(m.id); }}>打开</button>
-            <button onClick={() => { const m = sessMenu; setSessMenu(undefined); setSessDialog({ kind: "rename", id: m.id, name: m.name, value: m.name }); }}>重命名</button>
+            <button onClick={() => { const m = sessMenu; setSessMenu(undefined); renameSession(m.id, m.name); }}>重命名</button>
             <button onClick={() => { const m = sessMenu; setSessMenu(undefined); forkSession(m.id); }}>复制为新会话</button>
-            <button className="danger" onClick={() => { const m = sessMenu; setSessMenu(undefined); setSessDialog({ kind: "delete", id: m.id, name: m.name }); }}>删除</button>
-          </div>
-        </div>
-      )}
-      {sessDialog && (
-        <div className="dlg-bg" onClick={() => setSessDialog(undefined)}>
-          <div className="dlg" onClick={(e) => e.stopPropagation()}>
-            {sessDialog.kind === "rename" ? <>
-              <b>重命名会话</b>
-              <input autoFocus value={sessDialog.value} maxLength={120}
-                onChange={(e) => setSessDialog({ ...sessDialog, value: e.target.value })}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.nativeEvent.isComposing) { const d = sessDialog; setSessDialog(undefined); renameSession(d.id, d.value); }
-                  if (e.key === "Escape") setSessDialog(undefined);
-                }} />
-              <div className="dlgbtns">
-                <button className="b sm" onClick={() => setSessDialog(undefined)}>取消</button>
-                <button className="b sm pri" disabled={!sessDialog.value.trim()} onClick={() => { const d = sessDialog; setSessDialog(undefined); renameSession(d.id, d.value); }}>保存</button>
-              </div>
-            </> : <>
-              <b>删除会话</b>
-              <p>删除「{sessDialog.name}」？这会删除存盘和冻结快照，不可恢复。</p>
-              <div className="dlgbtns">
-                <button className="b sm" onClick={() => setSessDialog(undefined)}>取消</button>
-                <button className="b sm danger" onClick={() => { const d = sessDialog; setSessDialog(undefined); deleteSession(d.id, d.name); }}>删除</button>
-              </div>
-            </>}
+            <button className="danger" onClick={() => { const m = sessMenu; setSessMenu(undefined); deleteSession(m.id, m.name); }}>删除</button>
           </div>
         </div>
       )}

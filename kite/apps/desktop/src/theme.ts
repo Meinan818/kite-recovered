@@ -158,7 +158,8 @@ export const ICON_GRAY = "#6a6a73";
 export const CRAB_MAP: Record<string, string> = { X: PAL_DARK.crab, E: "#141416" };
 export const CAT_MAP: Record<string, string> = { X: PAL_DARK.cat, E: "#141416" };
 /** 窗口外边距 */
-export const WIN_INSET = { top: 22, side: 28 } as const;
+/** 窗口内容区离视口的边距：0 = 贴满窗口（去掉以前四周 22/28px 的暗框） */
+export const WIN_INSET = { top: 0, side: 0 } as const;
 /** 栏默认宽度 */
 export const LW = 232, RW = 452;
 

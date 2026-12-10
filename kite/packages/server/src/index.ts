@@ -20,8 +20,18 @@ export interface ServerOptions {
   token?: string;
   /** 允许跨域的来源（浏览器里跑的前端），默认只放行本机 */
   allowOrigin?: string;
-  /** 可选模型清单（来自配置），GET /api/models 原样返回 */
-  models?: { provider: string; model: string }[];
+  /**
+   * 可选模型清单（来自配置），GET /api/models 原样返回。只放“真能用”（有 key）的模型；
+   * 给函数时每次请求现取（网页版设置页存完 key 后不重启就能刷新）。
+   */
+  models?: { provider: string; model: string }[] | (() => { provider: string; model: string }[]);
+  /** 界面默认选的模型（配置里的 default 能用就是它）；GET /api/models 的 default 字段 */
+  defaultModel?: { provider: string; model: string } | (() => { provider: string; model: string } | undefined);
+  /**
+   * 设置页“模型服务”：POST /api/config/apikey { provider?, key } 存 key 并热更新模型清单。
+   * 不给就 404（桌面版走 Electron IPC + safeStorage，不开这个口）。
+   */
+  saveApiKey?: (provider: string, key: string) => Promise<void> | void;
   /** 会话存盘目录，GET /api/sessions 列出 */
   store?: SessionStore;
 }
@@ -76,28 +86,6 @@ const SESSION_ID_OK = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 export function createServer(opts: ServerOptions): http.Server {
   const { kernel } = opts;
   const terms = new TermManager(); // 右栏用户终端会话（起服务/跑测试），与模型工具的 exec 会话互不干扰
-  // 崩溃恢复：回合结束才存盘的话，长任务中途关窗/断电会丢掉整回合。
-  // 每个工具步骤完成后防抖存一次；同会话 800ms 内多次步骤只写最后一份。
-  const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  const saveNow = (id: string) => {
-    if (!opts.store) return;
-    const t = saveTimers.get(id);
-    if (t) { clearTimeout(t); saveTimers.delete(id); }
-    try { void opts.store.save(kernel.snapshot(id)).catch(() => { /* 存盘失败不挡服务 */ }); } catch { /* 会话可能已被清掉 */ }
-  };
-  const saveSoon = (id: string) => {
-    if (!opts.store || saveTimers.has(id)) return;
-    const timer = setTimeout(() => {
-      saveTimers.delete(id);
-      try { void opts.store!.save(kernel.snapshot(id)).catch(() => { /* 同上 */ }); } catch { /* 同上 */ }
-    }, 800);
-    timer.unref?.();
-    saveTimers.set(id, timer);
-  };
-  const stopAutosave = kernel.subscribe((e) => {
-    if (e.type === "turn.finished") saveNow(e.sessionId);
-    else if (e.type === "step.finished") saveSoon(e.sessionId);
-  });
   /**
    * 打开一个会话：内核里活着就直接接上；不在内存但存盘里有，就 load+restore
    * （恢复会把 session.history 回放进事件日志，订阅补发即可看到旧对话）；
@@ -177,6 +165,8 @@ export function createServer(opts: ServerOptions): http.Server {
 
         const cmd = JSON.parse(await readBody(req)) as Command;
         if (!cmd || typeof cmd.type !== "string") return json(400, { error: "bad command" });
+        // 新会话的工作目录一律落成绝对路径：界面拿 basename 当项目名（以前 "." 原样存进会话，项目名显示成 “.”）
+        if (cmd.type === "session.create") cmd.cwd = path.resolve(typeof cmd.cwd === "string" && cmd.cwd ? cmd.cwd : ".");
         const r = await kernel.handle(cmd);
         // 命令分叉（CLI 连共享服务）：新会话立即存盘，否则 resume 列表里看不见它（存盘平时只在回合结束时）
         if (cmd.type === "session.fork" && r?.sessionId && opts.store) await opts.store.save(kernel.snapshot(r.sessionId));
@@ -191,7 +181,22 @@ export function createServer(opts: ServerOptions): http.Server {
         return json(200, { seq: kernel.lastSeq(sid) });
       }
       if (req.method === "GET" && url.pathname === "/api/live") return json(200, { sessions: kernel.liveSessions() });
-      if (req.method === "GET" && url.pathname === "/api/models") return json(200, { models: opts.models ?? [] });
+      if (req.method === "GET" && url.pathname === "/api/models") {
+        const models = typeof opts.models === "function" ? opts.models() : opts.models ?? [];
+        const def = typeof opts.defaultModel === "function" ? opts.defaultModel() : opts.defaultModel;
+        return json(200, { models, ...(def ? { default: def } : {}), canSaveKey: !!opts.saveApiKey });
+      }
+      if (req.method === "POST" && url.pathname === "/api/config/apikey") {
+        if (!opts.saveApiKey) return json(404, { error: "not found" });
+        const body = JSON.parse(await readBody(req) || "{}") as { provider?: unknown; key?: unknown };
+        const provider = typeof body.provider === "string" && body.provider ? body.provider : "deepseek";
+        if (typeof body.key !== "string" || !body.key.trim()) return json(400, { error: "API key 不能为空" });
+        try { await opts.saveApiKey(provider, body.key); }
+        catch (e) { return json(400, { error: e instanceof Error ? e.message : String(e) }); }
+        const models = typeof opts.models === "function" ? opts.models() : opts.models ?? [];
+        const def = typeof opts.defaultModel === "function" ? opts.defaultModel() : opts.defaultModel;
+        return json(200, { ok: true, models, ...(def ? { default: def } : {}) });
+      }
       if (req.method === "GET" && url.pathname === "/api/sessions") {
         const list = opts.store ? await opts.store.list(url.searchParams.get("cwd") ?? undefined) : [];
         return json(200, { sessions: list.map((x) => ({ id: x.id, title: x.title, cwd: x.cwd, model: x.model, savedAt: x.savedAt, turns: turnStartIndexes(x.messages).length, ...(x.forkedFrom ? { forkedFrom: x.forkedFrom } : {}) })) });
@@ -214,10 +219,7 @@ export function createServer(opts: ServerOptions): http.Server {
         const body = JSON.parse(await readBody(req)) as { sessionId?: unknown };
         const id = typeof body.sessionId === "string" ? body.sessionId : "";
         if (!id) return json(400, { error: "sessionId required" });
-        const live = kernel.dropSession(id);
-        if (live === "running") return json(409, { error: "会话正在跑，先中断再删除" });
-        const disk = await opts.store.remove(id);
-        return (live === "dropped" || disk) ? json(200, { ok: true }) : json(404, { error: `没有这个会话：${id}` });
+        return (await opts.store.remove(id)) ? json(200, { ok: true }) : json(404, { error: `没有这个会话：${id}` });
       }
       // 右栏闭环：文件树（递归）/ 读文件 / autoVerify 探测 / 用户终端。全部锁在允许根内，令牌照旧
       if (req.method === "GET" && url.pathname === "/api/tree") {
@@ -253,13 +255,6 @@ export function createServer(opts: ServerOptions): http.Server {
         const body = JSON.parse(await readBody(req)) as { id?: unknown };
         terms.stop(typeof body.id === "string" ? body.id : "");
         return json(200, { ok: true });
-      }
-      if (req.method === "POST" && url.pathname === "/api/term/input") {
-        const body = JSON.parse(await readBody(req)) as { id?: unknown; text?: unknown };
-        if (typeof body.id !== "string" || !body.id) return json(400, { error: "id required" });
-        if (typeof body.text !== "string") return json(400, { error: "text required" });
-        try { terms.input(body.id, body.text); return json(200, { ok: true }); }
-        catch (e) { return json(400, { error: e instanceof Error ? e.message : String(e) }); }
       }
       if (req.method === "GET" && url.pathname === "/api/worktrees") {
         const cwd = path.resolve(url.searchParams.get("cwd") ?? process.cwd());
@@ -325,12 +320,6 @@ export function createServer(opts: ServerOptions): http.Server {
     } catch (e) {
       json(400, { error: e instanceof Error ? e.message : String(e) });
     }
-  });
-  server.on("close", () => {
-    stopAutosave();
-    for (const id of [...saveTimers.keys()]) saveNow(id);
-    for (const t of saveTimers.values()) clearTimeout(t);
-    saveTimers.clear();
   });
   // 畸形请求行等解析层错误：只断开这一条连接，不打崩进程
   server.on("clientError", (_err, socket) => { socket.destroy(); });

@@ -134,7 +134,7 @@ test("长会话：请求前缀逐轮只追加、system 字节不变；回合内�
     [text("四"), usage(1400, 10, 1386), done()],
   ], {}, (i) => {
     // 第 1 轮模型调用期间用户切档（回合内）：增量必须挂起，本回合后续请求不许出现
-    if (i === 0) void kernelRef!.handle({ type: "session.setPermission", sessionId: sid, mode: "full-auto" });
+    if (i === 0) void kernelRef!.handle({ type: "session.setPermission", sessionId: sid, mode: "ask" });
   });
   kernelRef = t.kernel; sid = t.sessionId;
   await fs.writeFile(path.join(t.cwd, "AGENTS.md"), "规则A");
@@ -145,7 +145,7 @@ test("长会话：请求前缀逐轮只追加、system 字节不变；回合内�
 
   await t.send("第二句");
   const r3 = t.provider.requests[2]!;
-  const deltaIdx = r3.messages.findIndex((m) => String(m.content).includes("审批档位已切换为全自动档"));
+  const deltaIdx = r3.messages.findIndex((m) => String(m.content).includes("审批档位已切换为询问档"));
   assert.ok(deltaIdx > 0, "user 边界合并了切档增量");
   assert.equal(String(r3.messages[deltaIdx + 1]!.content), "第二句", "增量在用户这句话之前");
   assert.match(String(r3.messages[deltaIdx]!.content), /^<system-reminder>/);

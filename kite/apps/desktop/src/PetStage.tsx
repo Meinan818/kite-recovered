@@ -6,24 +6,38 @@
  *   - 浮层禁区：带 data-pet-zone 的元素压在上沿时，宠物自觉走开；
  *   - 输入光标位置（小猫拨光标）、昼夜（系统时间）、季节（日期）、本地纪念（风筝星座 / 雪人）。
  * 录屏模式（?rec）下不自己跑循环，由 App 每帧传入 t 推进（虚拟时钟，帧帧可复现）。
+ * 季节感氛围：照 Antigravity 2.38.0 “Seasonal touches” 复刻（第三方 MIT 库 vendor/seasonal-touches.ts 原样，
+ * 外面套 vendor/seasonal-touches-kite.ts：加厚雪脊、雾状霜、悬停整个输入框出“隐藏飘雪”、固定 34 片、Prism 打字雾层，2026-12-11）——
+ * 输入框上方约 100px 飘雪、顶沿一条贴圆角的雪脊、框内右上角蕨叶霜；打字融霜 / 雪脊变薄冒雪尘、清空吹飞积雪、悬停出“隐藏飘雪”。
+ * 它挂在 dock 上（霜层卡片 = .comp），由这里的同一个 rAF 驱动（external + 虚拟时钟），雪层压在宠物之上。
+ * 开关在 设置 → 外观 → 季节感氛围（= prefs.weather）。旧的 ambient.ts 发光星点 / 光斑和桌宠世界的六角冰晶雪代码保留，但默认关
+ * （只在 ?ambient=… 调试时打开）。
  */
 import { memo, useEffect, useLayoutEffect, useRef } from "react";
 import { PetWorld, renderPets, seasonFor, hourOf, PET_TOKENS_DARK, PET_TOKENS_LIGHT, SH, type PetAgent, type PetSettings, type Season, type Zone } from "@kite/assets";
 import { now } from "./clock.ts";
 import { MEMORY_KEY, parseMemory } from "./pets.ts";
-import { AmbientField, SpriteCache, ambientFor, type AmbientMode } from "./ambient.ts";
+import { AmbientField, SpriteCache, type AmbientMode } from "./ambient.ts";
+import { KiteSeasonalTouches, seasonForDate } from "./vendor/seasonal-touches-kite.ts";
 
 const params = new URLSearchParams(location.search);
 const DEMO = params.has("demo");
 /** 调试/截图用：?season=snow|petal|rain|firefly|leaf|none、?hour=23 */
 const SEASON_Q = params.get("season") as Season | null;
 const HOUR_Q = params.get("hour") !== null ? Number(params.get("hour")) : null;
-/** 调试/截图用：?ambient=stardust|winter|spring|summer|autumn|off 强制氛围模式 */
+/** 调试/截图用：?ambient=stardust|winter|spring|summer|autumn|off 强制打开旧氛围层（默认关：发光星点 / 光斑 / 六角冰晶雪已停用） */
 const AMBIENT_Q = params.get("ambient") as AmbientMode | null;
+/** 旧氛围层默认关；设置里的 prefs.ambient 不再生效 */
+const ambientMode = (): AmbientMode => AMBIENT_Q ?? "off";
+/** 季节感氛围当前季节（库按日期判断）→ 桌宠世界季节：冬天才有雪帽 / 雪人 / 扑雪 */
+const fxSeason = (): Season => (seasonForDate(new Date()) === "winter" ? "snow" : "none");
 /** 氛围模式 → 桌宠世界的季节（让桌宠自己也下场：花瓣/萤火/落叶/雪） */
 const petSeasonFor = (mode: AmbientMode): Season =>
   mode === "winter" ? "snow" : mode === "spring" ? "petal" : mode === "summer" ? "firefly" : mode === "autumn" ? "leaf" : "none";
 export const STAGE_PAD = 60, STAGE_H = 240;
+/** 第三方库（@ts-nocheck），只用到它公开的字段：skyEl / geom / parts / kind / hidden / tick / dent / catchPart / setTheme / show / resetDismissed */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Fx = any; type LibPart = any;
 const MASK = "linear-gradient(to bottom, rgba(0,0,0,.4) 0%, rgba(0,0,0,.72) 30%, #000 52%)";
 
 interface Props { width: number; /** 长会话忙时低功耗：桌宠/粒子降到 12fps，不和主渲染抢帧 */ lowPower?: boolean; /** 对话已开始：舞台上半截淡出，雪和星星不压在对话文字上 */ fade?: boolean; agent: PetAgent; errors: number; done: number; settings: PetSettings & { ambient?: import("./ambient.ts").AmbientSetting }; light: boolean; rec?: number; onNight?: (n: number) => void }
@@ -37,7 +51,7 @@ export const PetStage = memo(function PetStage({ width, lowPower, fade, agent, e
   const SWref = useRef(SW); SWref.current = SW;
   const amb = useRef<{ f: AmbientField; sp: SpriteCache; mode: AmbientMode; dirty: boolean; lastDraw: number } | null>(null);
   if (!amb.current) {
-    const mode = AMBIENT_Q ?? ambientFor(settings.ambient);
+    const mode = ambientMode();
     const f = new AmbientField(DEMO ? 7 : (Date.now() & 0xffff));
     f.motion = settings.motion;
     f.light = light;
@@ -54,20 +68,25 @@ export const PetStage = memo(function PetStage({ width, lowPower, fade, agent, e
   const AC = amb.current;
   const wr = useRef<PetWorld | null>(null);
   if (!wr.current) {
-    const mode0 = AMBIENT_Q ?? ambientFor(settings.ambient);
+    const mode0 = ambientMode();
     const w = new PetWorld({
-      width: SW, seed: DEMO ? 20261210 : (Date.now() & 0xffffff), settings: { ...settings, weather: mode0 !== "off" && mode0 !== "stardust" }, season: SEASON_Q ?? petSeasonFor(mode0),
+      width: SW, seed: DEMO ? 20261210 : (Date.now() & 0xffffff), settings, extWeather: !AMBIENT_Q, season: SEASON_Q ?? (AMBIENT_Q ? petSeasonFor(mode0) : fxSeason()),
       hour: HOUR_Q ?? (DEMO ? 15.5 : hourOf(new Date())), memory: DEMO ? { kiteStar: params.has("kitestar") } : parseMemory(localStorage.getItem(MEMORY_KEY)),
     });
-    w.ambientSnow = mode0 === "winter"; // 冬天由氛围层统一画雪
-    wr.current = w;
+    w.ambientSnow = mode0 === "winter"; // 调试打开旧氛围层时：冬天由氛围层统一画雪
     wr.current = w;
     if (DEMO) (window as unknown as { kitePets: unknown }).kitePets = {
       world: w, hour: (h: number) => w.setHour(h), season: (s: Season) => w.setSeason(s), idle: (sec: number) => { w.idleT = sec; },
       play: (r: number) => w.pairPlay(r),
+      // 演示：不接内核也能看状态动画和互动。state("thinking"|"edit"|"run"|"approval"|"idle")、pulse("error"|"done")、
+      // tap(i, n)：i = 0 大螃蟹 / 1 小猫 / 2–4 学霸·懒虫·活宝，n = 1 摸头 / 2 投喂小鱼干 / 3 晕
+      state: (s: PetAgent) => w.setAgent(s), pulse: (e: "error" | "done") => w.pulse(e), tap: (i: number, n = 1) => { const p = w.pets[i]; if (p) w.tap(p, n); },
     };
   }
   const w = wr.current;
+  const fxr = useRef<Fx | null>(null);
+  /** 宠物联动的小状态：每只宠物上次踩雪的时间、本帧给 PetWorld 的雪片代理 */
+  const link = useRef({ step: new Map<unknown, number>(), proxies: [] as { f: unknown; p: LibPart }[] });
   const lightRef = useRef(light); lightRef.current = light;
   const nightCb = useRef(onNight); nightCb.current = onNight;
   const st = useRef({ last: now(), lastDraw: 0, memRev: w.memRev, night: -1, hover: false, zonesAt: 0, rect: null as DOMRect | null, paused: false });
@@ -137,12 +156,69 @@ export const PetStage = memo(function PetStage({ width, lowPower, fade, agent, e
     if (dt < 0 || dt > 1) dt = 1 / 60;
     measureZones(t);
     if (t - ambientAt.current > 0.15) { ambientAt.current = t; measureAmbient(t); }
+    feedFlakes();
     w.advance(dt);
+    pullFlakes(t);
     if (Math.floor(t) !== Math.floor(t - dt) && HOUR_Q === null && !DEMO) w.setHour(hourOf(new Date()));
     AC.f.step(dt);
     drawAmbient();
     draw();
+    fxr.current?.tick(t * 1000);
   };
+
+  /* ---------- 季节感氛围（vendor/seasonal-touches）↔ 宠物 ---------- */
+  /** 雪画布坐标 ↔ 舞台 u：都换算成屏幕坐标再换 */
+  const geo = () => {
+    const fx = fxr.current, c = cv.current; if (!fx || !c || !fx.skyEl || !fx.geom) return null;
+    const sr = fx.skyEl.getBoundingClientRect(), pr = c.getBoundingClientRect(), k = SWref.current / Math.max(1, pr.width);
+    return { fx, sr, pr, k };
+  };
+  /** 冬天：把真的雪片（库里的粒子）当成 PetWorld 的雪片代理喂进去 → 小猫扑的、落到头上积成雪帽的都是看得见的那片 */
+  const feedFlakes = () => {
+    if (AMBIENT_Q) return;
+    const L = link.current; L.proxies = [];
+    const g = w.season === "snow" && w.set.weather ? geo() : null;
+    if (!g || g.fx.hidden || g.fx.kind?.name !== "winter") { if (w.flakes.length) w.flakes = []; return; }
+    const fl: typeof w.flakes = [];
+    for (const p of g.fx.parts as LibPart[]) {
+      const u = (g.sr.left + p.x - g.pr.left) * g.k, v = (g.sr.top + p.y - g.pr.top) * g.k;
+      if (u < -4 || u > SWref.current + 4 || v < 0 || v > SH) continue;
+      const f = { x: u, y: v, vy: 0, ph: 0, amp: 0, w: 0, sz: 1, a: 1, kind: "snow" as const, life: 0 };
+      fl.push(f); L.proxies.push({ f, p });
+    }
+    w.flakes = fl;
+  };
+  /** PetWorld 吃掉的代理（落到头上 / 被小猫扑到）→ 库里那片雪也重生；走路踩脚印、踢雪尘 */
+  const pullFlakes = (t: number) => {
+    const L = link.current, g = geo(); if (!g) return;
+    if (L.proxies.length) { const left = new Set<unknown>(w.flakes); for (const { f, p } of L.proxies) if (!left.has(f)) g.fx.catchPart(p); }
+    if (!w.set.pets || g.fx.hidden) return;
+    for (const p of w.activePets()) {
+      if (p.y > 0.5 || p.ride || p.held || p.show < 0.5 || p.pose !== "walk") continue;
+      const last = L.step.get(p) ?? -9; if (t - last < (p.kind === "mini" ? 0.32 : 0.22)) continue;
+      L.step.set(p, t);
+      const x = g.pr.left + p.x / g.k - g.sr.left;
+      g.fx.dent(x, p.kind === "mini" ? 0.985 : 0.95, Math.random() < (p.kind === "mini" ? 0.25 : 0.5) ? 2 : 0);
+    }
+  };
+  /** 挂/卸季节感氛围：开关或动效变了就重挂；主题只换色。设置里重新打开时，把“隐藏飘雪”的已隐藏状态一起清掉 */
+  const fxOn = settings.weather && !AMBIENT_Q;
+  const reducedFx = settings.motion !== "full";
+  const fxWasOn = useRef(fxOn);
+  useEffect(() => {
+    const reopened = fxOn && !fxWasOn.current; fxWasOn.current = fxOn;
+    const dock = cv.current?.parentElement; if (!dock || !fxOn) return;
+    const fx = new KiteSeasonalTouches(dock, {
+      card: dock.querySelector(".comp") ?? undefined, input: dock.querySelector("textarea") ?? undefined,
+      theme: lightRef.current ? "light" : "dark", zIndex: 5, settingsButton: false, restoreChip: false, contextMenu: true,
+      storageKey: DEMO ? null : "kite.seasonal.hidden", reducedMotion: reducedFx, external: true, clock: () => now() * 1000, seed: DEMO ? 20261204 : (Date.now() & 0xffff),
+    });
+    fx.start(); fxr.current = fx;
+    if (reopened) { fx.resetDismissed(); fx.show(); } // start() 才从 localStorage 读出“已隐藏”，所以在它之后清
+    if (DEMO) (window as unknown as { kiteSeason: unknown }).kiteSeason = fx;
+    return () => { fx.destroy(); if (fxr.current === fx) fxr.current = null; w.flakes = []; };
+  }, [fxOn, reducedFx]);
+  useEffect(() => { fxr.current?.setTheme(light ? "light" : "dark"); }, [light]);
 
   // 尺寸跟着输入框宽度
   useLayoutEffect(() => {
@@ -156,9 +232,9 @@ export const PetStage = memo(function PetStage({ width, lowPower, fade, agent, e
   useEffect(() => { if (errors > pulses.current.errors) w.pulse("error"); pulses.current.errors = errors; }, [errors]);
   useEffect(() => { if (done > pulses.current.done) { w.pulse("done"); AC.f.done(); } pulses.current.done = done; }, [done]);
   useEffect(() => {
-    const mode = AMBIENT_Q ?? ambientFor(settings.ambient);
-    w.setSettings({ ...settings, weather: mode !== "off" && mode !== "stardust" });
-    if (!SEASON_Q) w.setSeason(petSeasonFor(mode));
+    const mode = ambientMode();
+    w.setSettings(AMBIENT_Q ? { ...settings, weather: mode !== "off" && mode !== "stardust" } : settings);
+    if (!SEASON_Q) w.setSeason(AMBIENT_Q ? petSeasonFor(mode) : fxSeason());
     AC.f.setMotion(settings.motion);
     if (mode !== AC.mode) { AC.mode = mode; AC.f.setMode(mode); }
     AC.dirty = true;
@@ -179,6 +255,7 @@ export const PetStage = memo(function PetStage({ width, lowPower, fade, agent, e
       raf = requestAnimationFrame(loop);
       if (S.paused) return;
       const t = now();
+      fxr.current?.tick(t * 1000); // 季节感氛围：每帧都给，它自己按 fps 节流，不跟桌宠一起降到 12fps
       const fps = lowPowerRef.current || w.set.motion === "off" || w.asleep() ? 12 : w.calm() ? 30 : 60;
       if (t - S.lastDraw < 1 / fps - 0.002) return;
       S.lastDraw = t; tick(t);

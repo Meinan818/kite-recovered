@@ -73,7 +73,8 @@ export async function startLocalService(o: LocalOptions): Promise<ServiceHandle>
   let mcpConfigErrors: string[] = [];
   try {
     const r = resolveConfig(loadConfigFile(o.configFile), o.env);
-    providers = r.providers; models = r.models; model = r.model; compactModel = r.compactModel;
+    // 界面只列有 key 的模型；默认模型也只在它能用时才带给界面（否则界面显示“还没配置模型”）
+    providers = r.providers; models = r.usable; model = r.usableDefault; compactModel = r.compactModel;
     mcpServers = r.mcpServers; mcpConfigErrors = r.mcpConfigErrors;
   } catch (e) { configError = e instanceof Error ? e.message : String(e); }
 
@@ -90,7 +91,7 @@ export async function startLocalService(o: LocalOptions): Promise<ServiceHandle>
   kernel.subscribe((e) => {
     if (e.type === "turn.finished") void kernel.idle(e.sessionId).then(() => store.save(kernel.snapshot(e.sessionId))).catch(() => {});
   });
-  const server: http.Server = createServer({ kernel, models, store, token });
+  const server: http.Server = createServer({ kernel, models, ...(model ? { defaultModel: model } : {}), store, token });
   const listen = (port: number) => new Promise<void>((ok, bad) => {
     server.once("error", bad);
     server.listen(port, host, () => { server.off("error", bad); ok(); });

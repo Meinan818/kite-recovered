@@ -46,12 +46,14 @@ test("沙箱：workspace-write 样本集 ask/allow", () => {
   ];
   for (const c of asks) assert.equal(ww(c), "ask", c);
   const allows = [
-    "ls -la", "cat /etc/hosts", "npm test", "npm run build", "git status", "git commit -m x",
+    "ls -la", "cat /etc/hosts", "npm test", "npm run build", "git status", "git log --oneline", "git diff",
     "rm -rf node_modules", "rm dist/bundle.js", "echo hi > out.txt", "echo hi > /dev/null",
     "chmod +x scripts/run.sh", "mkdir -p src/a", "cp a.txt b.txt", "node script.js",
     "grep -r foo src | head -20", "cargo build", "python -m pytest -q",
   ];
   for (const c of allows) assert.equal(ww(c), "allow", c);
+  // 对齐 Codex：.git 是受保护目录，改版本库的 git 子命令在 workspace-write 下要问
+  for (const c of ["git commit -m x", "git add -A", "git checkout -b x", "git merge main"]) assert.equal(ww(c), "ask", c);
 });
 
 test("沙箱：read-only 一律 deny；full-access 除灾难外 allow；空命令 deny", () => {

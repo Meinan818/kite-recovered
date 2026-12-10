@@ -95,7 +95,8 @@ export interface Session {
 export function newSession(id: string, cwd: string, model: ModelRef, effort: Effort): Session {
   return {
     id, cwd, model, effort,
-    permission: "ask",
+    // 默认“自动”（对齐 Codex）：配合 workspace-write，工作区内改文件/跑命令直接做，越界（工作区外、联网、.git）由沙箱强制审批
+    permission: "full-auto",
     mode: "normal",
     queue: [],
     steerPending: [],

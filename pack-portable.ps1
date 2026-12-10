@@ -1,4 +1,4 @@
-﻿param(
+param(
   [string]$Runtime = "E:\LITE\Kite-0.0.1-win-x64",
   [string]$Out = "$PSScriptRoot\work\release"
 )
@@ -11,11 +11,11 @@
 # 这样即使 electron-builder 下载超时也能出包。
 
 $ErrorActionPreference = "Stop"
-$kiteRoot = Join-Path $PSScriptRoot "kite"
+$root = Join-Path $PSScriptRoot "kite"
 if (!(Test-Path $Runtime)) { throw "找不到 Electron 运行时目录：$Runtime" }
-if (!(Test-Path (Join-Path $kiteRoot "package.json"))) { throw "找不到源码目录：$kiteRoot" }
+if (!(Test-Path (Join-Path $root "package.json"))) { throw "找不到源码目录：$root" }
 
-Push-Location $kiteRoot
+Push-Location $root
 try {
   npm run build -w @kite/electron
   if ($LASTEXITCODE -ne 0) { throw "构建 apps/electron 失败" }
@@ -26,7 +26,7 @@ try {
   if (Test-Path $Out) { Remove-Item $Out -Recurse -Force }
   New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
-  robocopy (Join-Path $kiteRoot "apps\electron\out") (Join-Path $stage "out") /E /XF *.map /NFL /NDL /NJH /NJS /NC /NS | Out-Null
+  robocopy (Join-Path $root "apps\electron\out") (Join-Path $stage "out") /E /XF *.map /NFL /NDL /NJH /NJS /NC /NS | Out-Null
 
   @'
 {
@@ -45,20 +45,6 @@ try {
 
   robocopy $Runtime $pkg /E /NFL /NDL /NJH /NJS /NC /NS | Out-Null
   Copy-Item $asar (Join-Path $pkg "resources\app.asar") -Force
-
-  # 真 PTY 原生模块必须放在 asar 外：asar 里不能 dlopen .node。
-  # main.ts 通过 KITE_PTY_MODULE_DIR 指到 app.asar.unpacked/node_modules。
-  $ptySource = "$PSScriptRoot\kite\node_modules\@lydell"
-  if (Test-Path $ptySource) {
-    $ptyDest = "$pkg\resources\app.asar.unpacked\node_modules\@lydell"
-    New-Item -ItemType Directory -Force -Path (Split-Path $ptyDest) | Out-Null
-    robocopy $ptySource $ptyDest /E /NFL /NDL /NJH /NJS /NC /NS | Out-Null
-  }
-  $pwSource = "$PSScriptRoot\kite\node_modules\playwright-core"
-  if (Test-Path $pwSource) {
-    $pwDest = "$pkg\resources\app.asar.unpacked\node_modules\playwright-core"
-    robocopy $pwSource $pwDest /E /NFL /NDL /NJH /NJS /NC /NS | Out-Null
-  }
 
   @'
 @echo off
