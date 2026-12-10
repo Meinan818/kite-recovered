@@ -29,6 +29,8 @@ import { Panel, type TabIx } from "./Panel.tsx";
 import { AUTOVERIFY_KEY, parseAutoVerify, shouldAutoVerify, verifySignature, looksLikeTestRun, type VerifyState } from "./sidebar.ts";
 import { Palette, type PalItem, type PalState } from "./Palette.tsx";
 import { PetStage } from "./PetStage.tsx";
+import { untilBeat } from "./beat.ts";
+import { liveAppend, setLiveGrow } from "./live.ts";
 import { PetSettingsPop } from "./PetSettings.tsx";
 import { ModelService } from "./ModelService.tsx";
 import { isComposingKey } from "./keys.ts";
@@ -221,12 +223,35 @@ export function App() {
   const batcher = useRef<FrameBatcher<TimedEvent> | null>(null);
   if (!batcher.current) {
     batcher.current = new FrameBatcher<TimedEvent>(
-      // 流式 delta 每 ~40ms 合一批再渲染（最多约 20 次/秒），不再每帧整树重渲染一次
-      (cb) => setTimeout(() => requestAnimationFrame(cb), 33),
+      // 流式 delta 约每 125–250ms 合一批再渲染：新字有墨水渐显（0.45s）兜住节奏，看不出台阶；
+      // 低配机（CPU 4× 降速）上整树渲染一次 ~12ms，20 次/秒会和动画、桌宠抢帧（2026-12-11 第 2 步实测）
+      // 合批点踩 125ms 节拍（beat.ts），和动画同一帧更新；至少攒 ~100ms
+      (cb) => setTimeout(() => requestAnimationFrame(cb), Math.max(0, untilBeat(performance.now() + 100) + 100 - 8)),
       (items) => { for (const x of mergeDeltaBatch(items)) dispatch({ type: "event", e: x.e, t: x.at }); },
     );
   }
 
+
+  const slowBatcher = useRef<FrameBatcher<TimedEvent> | null>(null);
+  if (!slowBatcher.current) {
+    slowBatcher.current = new FrameBatcher<TimedEvent>(
+      (cb) => setTimeout(() => requestAnimationFrame(cb), Math.max(0, untilBeat(performance.now() + 900) + 900 - 8)),
+      (items) => { batcher.current!.flushNow(); for (const x of mergeDeltaBatch(items)) dispatch({ type: "event", e: x.e, t: x.at }); },
+    );
+  }
+  // 快通道里的回答变长了：贴底跟随中就跟上（整树没重渲染，App 的 layout effect 不会跑）
+  // 直接贴到底（不做逐帧缓动）：快通道本来就按 125ms 节拍一段段长，跟着节拍一跳正好；逐帧缓动滚动会逼整个对话区每帧重画
+  useEffect(() => {
+    setLiveGrow(() => {
+      if (!u.stick) return;
+      requestAnimationFrame(() => {
+        const el = scroller.current; if (!el || !u.stick || u.scrollRaf) return;
+        const max = el.scrollHeight - el.clientHeight;
+        if (max - el.scrollTop > 1) { el.scrollTop = max; u.progTop = el.scrollTop; u.prevTop = el.scrollTop; u.distBottom = distanceToBottom(el); }
+      });
+    });
+    return () => setLiveGrow(null);
+  }, []);
 
   /* ---------- 右栏闭环：文件查看 / 用户终端 / autoVerify ---------- */
   const apiBase = () => params.get("server") ?? "http://127.0.0.1:4317";
@@ -319,9 +344,14 @@ export function App() {
   /* ---------- 事件进来：折叠进状态 + 驱动右栏自动跟随 ---------- */
   const onEvent = (e: KiteEvent, at = now()) => {
     // delta 先攒到下一帧合批（录屏模式逐帧确定性推进，不合批）；其余事件先刷掉攒着的 delta 再立即生效，顺序不乱
-    if (!REC && isBatchable(e)) batcher.current!.push({ e, at }); // 流式 delta：下一帧合批 dispatch，渲染一次，不开动画窗口
+    // 思考原文 / 回答正文：先进快通道（live.ts，只有显示它的小组件按节拍重画），整树状态 ~1 秒合一次
+    if (!REC && (e.type === "step.thought.delta" || e.type === "answer.delta")) {
+      if (e.type === "step.thought.delta") liveAppend("t:" + e.stepId, e.text, at, 1200);
+      else liveAppend("a:" + e.turnId, e.text, at);
+      slowBatcher.current!.push({ e, at });
+    } else if (!REC && isBatchable(e)) batcher.current!.push({ e, at }); // 流式 delta：下一帧合批 dispatch，渲染一次，不开动画窗口
     else {
-      batcher.current!.flushNow(); dispatch({ type: "event", e, t: at }); // dispatch 自己就会渲染一次
+      slowBatcher.current!.flushNow(); batcher.current!.flushNow(); dispatch({ type: "event", e, t: at }); // dispatch 自己就会渲染一次
       // 只有带弹簧过渡的事件才开动画窗口（审批卡长高、回合开始/结束、换模型）；步骤行的入场是 CSS，不用整树逐帧
       if (ANIM_EVENTS.has(e.type)) kick(e.type === "turn.finished" ? 1800 : 1000);
     }
@@ -1185,7 +1215,7 @@ export function App() {
                       <TurnView key={turn.id} turn={turn} latest={latest}
                         changes={latest ? s.changes : EMPTY_CHANGES} changesAt={s.changesAt} browser={latest ? s.browser : undefined} waiting={latest && !!s.approval}
                         ui={turnUi}
-                        onRevert={stableRevert} onView={stableView} onCommit={stableCommit} onFork={stableFork} turnIndex={i} />
+                        onRevert={stableRevert} onView={stableView} onCommit={stableCommit} onFork={stableFork} turnIndex={i} effort={latest ? li : 2} />
                     );
                   })}
                 </>);

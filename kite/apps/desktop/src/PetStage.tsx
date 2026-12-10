@@ -1,7 +1,8 @@
 /**
  * 桌宠舞台：输入框上沿一张透明像素画布（比输入框左右各宽 60px、高 240px、底边压进上沿 6px）。
  * 世界和画法都在 @kite/assets（PetWorld / renderPets，和 CLI 共用）；这里只负责：
- *   - 自己的 requestAnimationFrame 循环（不触发 React 重渲染）；闲时降帧（安静 30fps、全睡着或静止 12fps），窗口失焦/隐藏暂停；
+ *   - 自己的 requestAnimationFrame 循环（不触发 React 重渲染）；降帧见 petFps（空闲 16、干活 4、睡着/静止 4，踩 125ms 节拍），窗口失焦/隐藏暂停；
+ *   - 宠物精灵走离屏缓存（setPetSpriteFactory）：同一帧画面只按行画一次，之后整张 drawImage；
  *   - 指针：舞台本身不接事件（pointer-events:none），在 window 上自己做命中——点到宠物才拦下，点不到照常穿透；
  *   - 浮层禁区：带 data-pet-zone 的元素压在上沿时，宠物自觉走开；
  *   - 输入光标位置（小猫拨光标）、昼夜（系统时间）、季节（日期）、本地纪念（风筝星座 / 雪人）。
@@ -14,13 +15,26 @@
  * （只在 ?ambient=… 调试时打开）。
  */
 import { memo, useEffect, useLayoutEffect, useRef } from "react";
-import { PetWorld, renderPets, seasonFor, hourOf, PET_TOKENS_DARK, PET_TOKENS_LIGHT, SH, type PetAgent, type PetSettings, type Season, type Zone } from "@kite/assets";
+import { PetWorld, renderPets, setPetSpriteFactory, seasonFor, hourOf, PET_TOKENS_DARK, PET_TOKENS_LIGHT, SH, type PetAgent, type PetSettings, type Season, type Zone } from "@kite/assets";
 import { now } from "./clock.ts";
+import { untilBeat } from "./beat.ts";
 import { MEMORY_KEY, parseMemory } from "./pets.ts";
 import { AmbientField, SpriteCache, type AmbientMode } from "./ambient.ts";
 import { KiteSeasonalTouches, seasonForDate } from "./vendor/seasonal-touches-kite.ts";
 
 const params = new URLSearchParams(location.search);
+/** 离屏精灵缓存：宠物每个“格子内容 + 缩放尺寸”只按行画一次，之后整张 drawImage（2026-12-11 第 2 步降耗） */
+setPetSpriteFactory((w, h) => { const c = document.createElement("canvas"); c.width = w; c.height = h; return c; });
+/**
+ * 帧率档（2026-12-11 第 2 步）：桌宠是像素画，不需要 30fps。
+ * 空闲 16fps；思考 / 输出 / 跑命令时 4fps（主内容的动画和流式渲染优先；干活时宠物本来就坐着敲键盘）；睡着 / 静止 / 长会话 4fps；
+ * 帧间隔都是 62.5ms 的倍数，并踩 beat.ts 的网格出帧（和界面里其他一格一格跳的动画同一帧画）；
+ * 窗口失焦、隐藏时整个停掉（不排 rAF、不挂定时器）。
+ */
+export function petFps(o: { agent: PetAgent; lowPower: boolean; still: boolean; asleep: boolean }): number {
+  if (o.lowPower || o.still || o.asleep) return 4;
+  return o.agent !== "idle" ? 4 : 16;
+}
 const DEMO = params.has("demo");
 /** 调试/截图用：?season=snow|petal|rain|firefly|leaf|none、?hour=23 */
 const SEASON_Q = params.get("season") as Season | null;
@@ -90,7 +104,7 @@ export const PetStage = memo(function PetStage({ width, lowPower, fade, agent, e
   const link = useRef({ step: new Map<unknown, number>(), proxies: [] as { f: unknown; p: LibPart }[] });
   const lightRef = useRef(light); lightRef.current = light;
   const nightCb = useRef(onNight); nightCb.current = onNight;
-  const st = useRef({ last: now(), lastDraw: 0, memRev: w.memRev, night: -1, hover: false, zonesAt: 0, rect: null as DOMRect | null, paused: false, ambDraw: 0 });
+  const st = useRef({ last: now(), lastDraw: 0, memRev: w.memRev, night: -1, hover: false, zonesAt: 0, rect: null as DOMRect | null, paused: false, ambDraw: 0, onScreen: true });
 
   const draw = () => {
     const c = cv.current; if (!c) return;
@@ -112,7 +126,8 @@ export const PetStage = memo(function PetStage({ width, lowPower, fade, agent, e
   };
   /** 浮层禁区：量一下压在上沿附近的 data-pet-zone 元素（每 0.4s 一次就够；量布局会逼浏览器同步排版，别太勤） */
   const measureZones = (t: number) => {
-    const S = st.current; if (t - S.zonesAt < 0.4) return; S.zonesAt = t;
+    // 干活时（流式渲染一直在改 DOM）量布局会逼浏览器同步排版：放宽到 0.8s 一次
+    const S = st.current; if (t - S.zonesAt < (agentRef.current !== "idle" ? 0.8 : 0.4)) return; S.zonesAt = t;
     const c = cv.current; if (!c) return; const r = c.getBoundingClientRect(); S.rect = r;
     const k = SW / Math.max(1, r.width), zs: Zone[] = [];
     document.querySelectorAll<HTMLElement>("[data-pet-zone]").forEach((el, i) => {
@@ -163,14 +178,17 @@ export const PetStage = memo(function PetStage({ width, lowPower, fade, agent, e
     const S = st.current; let dt = t - S.last; S.last = t;
     if (dt < 0 || dt > 1) dt = 1 / 60;
     measureZones(t);
-    if (t - ambientAt.current > 0.8) { ambientAt.current = t; measureAmbient(t); }
+    // 氛围层关着（默认）时它什么都不画：不用每 0.8s 量一次布局，尺寸变化由下面的 useLayoutEffect 处理
+    const ambOn = AC.mode !== "off" || !!AC.f.snow;
+    if (ambOn && t - ambientAt.current > 0.8) { ambientAt.current = t; measureAmbient(t); }
     feedFlakes();
     w.advance(dt);
     pullFlakes(t);
     if (Math.floor(t) !== Math.floor(t - dt) && HOUR_Q === null && !DEMO) w.setHour(hourOf(new Date()));
     AC.f.step(dt);
     // 氛围层（摆件、昼夜星星）：没下雪 / 没开旧氛围时变化很慢，4fps 重画就够；有雪或调试打开时跟着画
-    if (AC.dirty || AC.mode !== "off" || AC.f.snow || t - S.ambDraw > 0.25) { S.ambDraw = t; drawAmbient(); }
+    // 关着时只在 dirty（设置 / 主题 / 尺寸变了）时清一次，不再每 0.25s 清一张 1000×400 的空画布（每次都要重新上传合成）
+    if (AC.dirty || ambOn) { S.ambDraw = t; drawAmbient(); }
     draw();
     fxr.current?.tick(t * 1000);
   };
@@ -257,28 +275,37 @@ export const PetStage = memo(function PetStage({ width, lowPower, fade, agent, e
 
   // 录屏：App 每帧传 rec=t 进来
   useLayoutEffect(() => { if (rec !== undefined) tick(rec); }, [rec]);
-  // 平时：自己的 rAF 循环，闲时降帧，失焦暂停
+  // 平时：自己的循环，按 petFps 降帧，失焦 / 隐藏 / 滚出视口暂停。
+  // 用 setTimeout 隔到下一次该画的时候再排一帧 rAF：不再每个 vsync 都挂一个 rAF 回调（那会让浏览器每帧都跑一遍主线程帧流程）
   useEffect(() => {
     if (rec !== undefined) return;
-    let raf = 0;
+    let raf = 0, timer = 0;
     const S = st.current;
-    const loop = () => {
-      if (S.paused) { raf = 0; return; }
-      raf = requestAnimationFrame(loop);
-      const t = now();
-      fxr.current?.tick(t * 1000); // 季节感氛围：每帧都给，它自己按 fps 节流，不跟桌宠一起降到 12fps
-      // 桌宠是像素画，30fps 足够；长会话忙 / 静止 / 睡着 12fps，干活时（宠物本来安静）15fps
-      const fps = lowPowerRef.current || w.set.motion === "off" || w.asleep() ? 12 : agentRef.current !== "idle" ? 12 : 30;
-      if (t - S.lastDraw < 1 / fps - 0.002) return;
-      S.lastDraw = t; tick(t);
+    const fpsNow = () => petFps({ agent: agentRef.current, lowPower: !!lowPowerRef.current, still: w.set.motion === "off", asleep: w.asleep() });
+    const schedule = () => {
+      if (S.paused || raf || timer) return;
+      // 季节感氛围开着时它要 ~30fps 的节拍（它自己再节流）；否则按桌宠帧率，出帧点对齐 beat.ts 网格
+      const fps = fxr.current ? 32 : fpsNow();
+      const wait = Math.max(0, untilBeat(performance.now(), 1000 / fps) - 4);
+      timer = window.setTimeout(() => { timer = 0; raf = requestAnimationFrame(loop); }, wait);
     };
-    // 失焦 / 窗口隐藏就停（rAF 也不再排）；回来再起
-    const stop = () => { S.paused = true; cancelAnimationFrame(raf); raf = 0; };
-    const go = () => { if (document.hidden) return; S.paused = false; S.last = now(); if (!raf) raf = requestAnimationFrame(loop); };
+    const loop = () => {
+      raf = 0;
+      if (S.paused) return;
+      const t = now();
+      fxr.current?.tick(t * 1000);
+      if (S.onScreen && t - S.lastDraw >= 1 / fpsNow() - 0.012) { S.lastDraw = t; tick(t); }
+      schedule();
+    };
+    // 失焦 / 窗口隐藏就停（rAF、定时器都不再排）；回来再起
+    const stop = () => { S.paused = true; cancelAnimationFrame(raf); clearTimeout(timer); raf = 0; timer = 0; };
+    const go = () => { if (document.hidden) return; S.paused = false; S.last = now(); schedule(); };
     const vis = () => (document.hidden ? stop() : go());
     addEventListener("blur", stop); addEventListener("focus", go); document.addEventListener("visibilitychange", vis);
+    // 不挂 IntersectionObserver：有它浏览器每帧都要算一次相交（实测 4× 降速下 ~1%）；舞台长在输入框上沿，
+    // 只在窗口隐藏 / 失焦时才看不见，那两种上面已经停了。S.onScreen 留给以后右栏全屏等场景置 false。
     raf = requestAnimationFrame(loop);
-    return () => { cancelAnimationFrame(raf); removeEventListener("blur", stop); removeEventListener("focus", go); document.removeEventListener("visibilitychange", vis); };
+    return () => { cancelAnimationFrame(raf); clearTimeout(timer); removeEventListener("blur", stop); removeEventListener("focus", go); document.removeEventListener("visibilitychange", vis); };
   }, [rec === undefined]);
 
   // 指针：命中宠物才拦截；拖拽、甩、点、光标跟随

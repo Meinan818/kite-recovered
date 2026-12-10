@@ -7,9 +7,11 @@
  * - 思考：进行中是一行随思考更新的短标题（透明度呼吸，CSS 动画）；结束是“思考了 10 秒 ›”。
  * - 2026-12-11 性能：不再按 App 每帧传进来的时刻 t 算入场，入场 / 光标闪 / 呼吸全是 CSS（只动 transform / opacity）；
  *   类名 .proc-row（以前叫 .prow，和桌宠设置的 .pset .prow 撞名）。
- * - 回合结束：过程收进“已工作 N 秒 ›”分隔线（点开再看）。
+ * - 回合结束：过程收进“已工作 N 秒 · N 步 · N 个文件 +a −d ›”实底小条（点开再看）。
+ * - 2026-12-11 第 2 步：救回 fusion 的动效（Chain.tsx）——左侧轨道 + 呼吸橙点、会变化的思考标题、两行墨水原文 + 计时、
+ *   像素能量条；每行一个 Phosphor Fill 单色图标，详情按图标缩进。失败用橙色小字，不用红。
  */
-import { memo, useState, type CSSProperties, type ReactNode } from "react";
+import { memo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { visibleWindow, diffTotals, MAX_VISIBLE_STEPS } from "./perf.ts";
 import type { FileChange } from "@kite/protocol";
 import { decodeDisplayText, type Step, type Turn, type Plan } from "./store.ts";
@@ -17,7 +19,10 @@ import { Icon, Rich, basename, dirname } from "./ui.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { THEME } from "./theme.ts";
 import { parseDiff } from "./diff.ts";
-import { groupProcess, rowLabel, sumStats, failedCount, fmtDuration, stepTarget, isQuery, type ProcItem, type Family } from "./process.ts";
+import { familyOf, groupProcess, rowLabel, sumStats, failedCount, fmtDuration, stepTarget, isQuery, turnSummary, type ProcItem, type Family } from "./process.ts";
+import { useLive, pickLive } from "./live.ts";
+import { ProcRail, MorphTitle, ThoughtTail, EffortBars, PixelOrb, RowTimer } from "./Chain.tsx";
+import type { IconName } from "./icons.ts";
 
 const REDUCED = (() => {
   try {
@@ -112,6 +117,38 @@ function RowDetail({ family, steps, changes }: { family: Family; steps: Step[]; 
   );
 }
 
+/** 思考中的两行原文：从快通道（live.ts）读，按节拍只重画这一小块 */
+function LiveThought({ s }: { s: Step }) {
+  const live = useLive("t:" + s.id);
+  return live ? <ThoughtTail thought={pickLive(s.thought, live)} parts={live.parts} /> : <ThoughtTail thought={s.thought} parts={s.thoughtParts} />;
+}
+/** 回答正文：流式时从快通道读（只重画回答这一块），回合状态追上后读状态 */
+function LiveAnswer({ turnId, text, done }: { turnId: string; text: string; done: boolean }) {
+  const live = useLive("a:" + turnId);
+  const body = pickLive(text, live);
+  if (!body) return null;
+  return (
+    <div className="answer">
+      <Markdown text={body} />
+      {!done && <span className="caret" />}
+    </div>
+  );
+}
+
+/** 正在跑的命令：行下缩进显示最后两行输出（和思考原文同一位置，过程区不空） */
+function TermTail({ s }: { s: Step }) {
+  const out = s.term.slice(-6).map((l) => decodeDisplayText(l.text)).join("").replace(/\n+$/, "").split("\n").slice(-2).join("\n");
+  return <div className="ptail term">{out ? <div className="pt-txt">{out}</div> : <div className="pt-txt dim">等待输出…</div>}</div>;
+}
+
+/** 一组步骤的耗时（毫秒）：首步开始到末步结束；没有结束时刻就累加各步 durationMs */
+function groupMs(steps: Step[]): number {
+  const a = steps[0]!.startedAt, b = steps[steps.length - 1]!.finishedAt;
+  if (b !== undefined && b >= a) return (b - a) * 1000;
+  return steps.reduce((x, s) => x + (s.durationMs ?? 0), 0);
+}
+const fmtSec = (sec: number) => (sec < 60 ? sec.toFixed(1) + "s" : fmtDuration(sec));
+
 /* ---------------- 一行过程 ---------------- */
 interface RowCtx {
   /** 这一回合还在进行：新出现的行带入场动画（旧回合 / 恢复的会话不播） */
@@ -120,6 +157,17 @@ interface RowCtx {
   toggle: (id: string) => void;
   changes: FileChange[];
   waiting: boolean;
+  /** 思考强度 0–3（能量条封顶） */
+  effort: number;
+}
+
+function rowIcon(family: Family, steps: Step[]): IconName {
+  const last = steps[steps.length - 1]!;
+  if (family === "explore") return isQuery(last) ? "search" : "file";
+  if (family === "edit") return "edit";
+  if (family === "run") return "term";
+  if (family === "browse") return "globe";
+  return "spark";
 }
 function ProcRow({ item, ctx }: { item: Extract<ProcItem, { type: "row" }>; ctx: RowCtx }) {
   const { steps, family } = item;
@@ -131,25 +179,39 @@ function ProcRow({ item, ctx }: { item: Extract<ProcItem, { type: "row" }>; ctx:
   const open = ctx.open(item.id);
   const hasDetail = family === "think" ? steps.some((s) => s.thought.trim()) : true;
   const first = steps[0]!;
-  const runDur = family === "run" && !live && steps.length === 1 && (first.durationMs ?? 0) >= 2000 ? fmtDuration(first.durationMs! / 1000) : "";
+  // 已结束的行：右侧这一组用了多久（thinking-v2 的“1.1s”）；思考行的时长已在文案里
+  const spentMs = live ? 0 : groupMs(steps);
+  const rowDur = !live && family !== "think" && spentMs >= 50 ? fmtSec(spentMs / 1000) : "";
   const thinkLive = family === "think" && live;
+  const last = steps[steps.length - 1]!;
   return (
-    <div className={"proc-row f-" + family + (live ? " live" : "") + (waiting ? " wait" : "") + (open ? " open" : "") + (ctx.enter ? " enter" : "")}>
+    <div className={"proc-row f-" + family + (live ? " live" : "") + (waiting ? " wait" : "") + (open ? " open" : "") + (failed ? " failed" : "") + (ctx.enter ? " enter" : "")} data-rail={live ? "live" : "row"}>
       <button className="ph" onClick={hasDetail ? () => ctx.toggle(item.id) : undefined} disabled={!hasDetail} aria-expanded={open}>
-        {waiting && <Icon name="shield" size={12} color={THEME.accent} />}
-        <span className={"pt" + (live && !waiting && !REDUCED ? " breathe" : "")} key={thinkLive ? verb : undefined}>
-          <span className="v">{verb}</span>
-          {obj && <> <span className="o"><Rich text={obj} /></span></>}
+        <span className="pic">
+          {family === "think" ? <PixelOrb live={thinkLive && !REDUCED} /> : <Icon name={waiting ? "shield" : rowIcon(family, steps)} size={14} color="currentColor" />}
         </span>
+        {thinkLive ? (
+          <MorphTitle text={verb} className="pt v" />
+        ) : (
+          <span className={"pt" + (live && !waiting && !REDUCED ? " breathe" : "")}>
+            <span className="v">{verb}</span>
+            {obj && <> <span className="o"><Rich text={obj} /></span></>}
+          </span>
+        )}
+        {thinkLive && <EffortBars level={ctx.effort} paused={REDUCED} />}
         {stats && (
           <span className="nn">
             <span className="n add">+{stats.added}</span> <span className="n del">−{stats.removed}</span>
           </span>
         )}
-        {runDur && <span className="d">用时 {runDur}</span>}
+        {steps.length > 1 && <span className="pcount">{steps.length}</span>}
         {failed > 0 && <span className="bad">{steps.length > 1 ? `${failed} 条失败` : "失败"}</span>}
         {hasDetail && <span className={"chev" + (open ? " on" : "")}><Icon name="caretR" size={10} color="currentColor" /></span>}
+        {live && <><span className="grow" /><RowTimer from={family === "think" ? first.startedAt : last.startedAt} /></>}
+        {rowDur && <><span className="grow" /><span className="ptime done">{rowDur}</span></>}
       </button>
+      {thinkLive && !open && <LiveThought s={last} />}
+      {family === "run" && live && !waiting && !open && <TermTail s={last} />}
       {open && hasDetail && (
         <div className="pdet">
           <RowDetail family={family} steps={steps} changes={ctx.changes} />
@@ -166,9 +228,12 @@ function PlanRow({ plan, id, ctx, finished }: { plan: Plan; id: string; ctx: Row
   const userOpen = ctx.open(id);
   const open = finished ? userOpen : !userOpen;
   return (
-    <div className={"proc-row f-plan" + (open ? " open" : "")}>
+    <div className={"proc-row f-plan" + (open ? " open" : "")} data-rail="row">
       <button className="ph" onClick={() => ctx.toggle(id)} aria-expanded={open}>
-        <span className="pt"><span className="v">计划</span> <span className="o">{done}/{plan.items.length} 已完成</span></span>
+        <span className="pic"><Icon name="listChecks" size={14} color="currentColor" /></span>
+        <span className="pt"><span className="v">计划</span></span>
+        <span className="psegs" aria-hidden>{plan.items.map((it, i) => <i key={i} className={it.status} />)}</span>
+        <span className="o pnum">{done}/{plan.items.length}</span>
         <span className={"chev" + (open ? " on" : "")}><Icon name="caretR" size={10} color="currentColor" /></span>
       </button>
       {open && (
@@ -216,6 +281,20 @@ function ResultBar({ files, onRevert, onView, onCommit }: { files: FileChange[];
   );
 }
 
+/* ---------------- 完成小条里的步骤种类缩略（thinking-v2：几个小图标 + 次数） ---------------- */
+function KindStrip({ steps }: { steps: Step[] }) {
+  const n: Partial<Record<Family, number>> = {};
+  for (const s of steps) if (!s.plan && !s.hidden) { const f = familyOf(s.kind); n[f] = (n[f] ?? 0) + 1; }
+  const order: [Family, IconName][] = [["explore", "search"], ["browse", "globe"], ["edit", "edit"], ["run", "term"]];
+  const shown = order.filter(([f]) => n[f]);
+  if (!shown.length) return null;
+  return (
+    <span className="kstrip">
+      {shown.map(([f, ic]) => <span key={f} className="ks"><Icon name={ic} size={11} color="currentColor" />{(n[f] ?? 0) > 1 && <b>{n[f]}</b>}</span>)}
+    </span>
+  );
+}
+
 /* ---------------- 回合 ---------------- */
 export interface TurnUI {
   expanded: Set<string>;
@@ -235,6 +314,7 @@ function TurnViewInner({
   onCommit,
   onFork,
   turnIndex,
+  effort = 2,
 }: {
   turn: Turn;
   latest: boolean;
@@ -249,6 +329,8 @@ function TurnViewInner({
   /** 从此回合分叉新会话（原会话不动）；turnIndex 是回合序号（0 起） */
   onFork?: (turnIndex: number) => void;
   turnIndex?: number;
+  /** 思考强度 0–3（关/低/高/极高）：思考行能量条封顶 */
+  effort?: number;
 }) {
   // 旧回合 memo 冻结了 t：展开/收起靠本地 state 触发重渲染
   const [, bump] = useState(0);
@@ -269,7 +351,10 @@ function TurnViewInner({
   const processOpen = !done || isOpen(turn.id + ":proc");
   const endAt = turn.finishedAt ?? turn.answerLastAt ?? ua;
   const spent = endAt - ua;
-  const ctx: RowCtx = { enter: live, open: isOpen, toggle, changes, waiting: waiting && latest };
+  const ctx: RowCtx = { enter: live, open: isOpen, toggle, changes, waiting: waiting && latest, effort };
+  const procRef = useRef<HTMLDivElement>(null);
+  const liveItem = items.find((it) => it.type === "row" && it.steps.some((x) => !x.done));
+  const sum = done ? turnSummary(steps, spent, latest ? changes : undefined) : undefined;
   return (
     <div className="turn">
       {turn.user && (
@@ -277,8 +362,18 @@ function TurnViewInner({
           {turn.user}
         </div>
       )}
+      {done && sum && items.length > 0 && (
+        <button className={"worked kin-fade" + (processOpen ? " open" : "")} onClick={() => toggle(turn.id + ":proc")} aria-expanded={processOpen}>
+          <Icon name="checkCircle" size={13} color="currentColor" />
+          <span className="wk">已工作 {sum.time}</span>
+          {sum.steps > 0 && <><i>·</i><span>{sum.steps} 步</span><KindStrip steps={steps} /></>}
+          {sum.files > 0 && <><i>·</i><span>{sum.files} 个文件</span>{(sum.added > 0 || sum.removed > 0) && <span className="nn"><span className="n add">+{sum.added}</span> <span className="n del">−{sum.removed}</span></span>}</>}
+          <em className="chev"><Icon name="caretR" size={10} color="currentColor" /></em>
+        </button>
+      )}
       {items.length > 0 && processOpen && (
-        <div className="proc">
+        <div className={"proc" + (done ? " done" : " live")} ref={procRef}>
+          <ProcRail host={procRef} liveKey={liveItem?.id} count={items.length} waiting={waiting && latest && !!liveItem} done={done} />
           {win.hidden > 0 && (
             <button className="proc-more" onClick={() => toggle(turn.id + ":all")}>更早 {win.hidden} 行已折叠 ›</button>
           )}
@@ -291,21 +386,9 @@ function TurnViewInner({
           )}
         </div>
       )}
-      {done && items.length > 0 && (
-        <button className={"worked kin-fade" + (processOpen ? " open" : "")} onClick={() => toggle(turn.id + ":proc")} aria-expanded={processOpen}>
-          <i />
-          <span>已工作 {fmtDuration(spent)}<em className="chev"><Icon name="caretR" size={10} color="currentColor" /></em></span>
-          <i />
-        </button>
-      )}
-      {turn.answer && (
-        <div className="answer">
-          <Markdown text={turn.answer} />
-          {!done && <span className="caret" />}
-        </div>
-      )}
+      <LiveAnswer turnId={turn.id} text={turn.answer} done={done} />
       {turn.reason === "interrupted" && <div className="stopped"><Icon name="stop" size={12} />已停止</div>}
-      {turn.reason === "error" && <div className="stopped err"><Icon name="warning" size={12} color={THEME.del} />出错了{turn.error ? `：${turn.error}` : ""}</div>}
+      {turn.reason === "error" && <div className="stopped err"><Icon name="warning" size={12} color={THEME.accent} />出错了{turn.error ? `：${turn.error}` : ""}</div>}
       {done && onFork && turnIndex !== undefined && (
         <button className="turnfork" onClick={() => onFork(turnIndex)} title="从此回合分叉一个新会话：历史截到这一回合，原会话保留不动，文件不回滚">
           ⋯

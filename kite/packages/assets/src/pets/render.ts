@@ -175,6 +175,31 @@ function mirror(g: Grid): Grid { let m = mirCache.get(g); if (!m) { m = g.map((r
 const GLASS = "#2a1f1d", LENS = "#f1e4da", GLINT = "rgba(255,255,255,0.92)", WHITE = "#f6f3f0", FISH: Record<string, string> = { F: "#c4c9d4", D: "#8d95a5", K: "#141417" };
 
 const cellBuf: (string | null)[] = [];
+
+/* ---------- 离屏精灵缓存（2026-12-11）：同一格子内容 + 同一缩放尺寸只按行画一次，之后整张 drawImage ----------
+ * 只在宿主给了画布工厂（桌面端）且目标画布支持 drawImage 时启用；CLI 的假画布照旧逐行 fillRect。 */
+interface SpriteSurface { width: number; height: number; getContext(kind: "2d"): unknown }
+type SpriteFactory = (w: number, h: number) => SpriteSurface;
+let spriteFactory: SpriteFactory | null = null;
+const spriteCache = new Map<string, { img: SpriteSurface; colTop: Int16Array }>();
+const SPRITE_CACHE_MAX = 400;
+/** 桌面端调用：给一个造小画布的函数（document.createElement("canvas") 或 OffscreenCanvas），打开精灵缓存；传 null 关掉 */
+export function setPetSpriteFactory(f: SpriteFactory | null) { spriteFactory = f; spriteCache.clear(); }
+/** 测试用：当前缓存了几张精灵 */
+export const petSpriteCacheSize = () => spriteCache.size;
+type DrawImageCtx = PetCtx & { drawImage(img: unknown, x: number, y: number): void };
+const canBlit = (ctx: PetCtx): ctx is DrawImageCtx => typeof (ctx as { drawImage?: unknown }).drawImage === "function";
+/** 把格子按最近邻缩放到 dw×dh、按行合并同色像素画到 target（ox, oy 为左上角），顺便算出每列最高的不透明行 */
+function rasterSprite(target: PetCtx, cell: readonly (string | null)[], gw: number, gh: number, dw: number, dh: number, ox: number, oy: number, colTop: Int16Array) {
+  for (let dy = 0; dy < dh; dy++) {
+    const syy = Math.min(gh - 1, Math.floor((dy * gh) / dh)); let run: string | null = null, rs = 0;
+    for (let dx = 0; dx <= dw; dx++) {
+      const c = dx < dw ? cell[syy * gw + Math.min(gw - 1, Math.floor((dx * gw) / dw))]! : null;
+      if (c && colTop[dx]! > dy) colTop[dx] = dy;
+      if (c !== run) { if (run) { target.fillStyle = run; target.fillRect(ox + rs, oy + dy, dx - rs, 1); } run = c; rs = dx; }
+    }
+  }
+}
 function drawPet(w: PetWorld, p: Pet, ctx: PetCtx, PR: PetTokens, px: (x: number, y: number, c: string, ww?: number, hh?: number) => void,
   drawFile: (x: number, y: number, s?: number) => void, ballAt: (cx: number, cy: number, r: number, rot: number | null) => void) {
   if (p.show < 0.5) return;
@@ -201,14 +226,24 @@ function drawPet(w: PetWorld, p: Pet, ctx: PetCtx, PR: PetTokens, px: (x: number
   const footRow = gh - fr;
   const x0 = Math.round(p.x - dw / 2 + p.shakeX + p.wig + p.lean), y0 = Math.round(GY - p.y - p.bob - (dh * footRow) / gh);
   // 最近邻缩放：每一行合并同色的连续像素
-  const colTop = new Int16Array(dw).fill(9999);
-  for (let dy = 0; dy < dh; dy++) {
-    const syy = Math.min(gh - 1, Math.floor((dy * gh) / dh)); let run: string | null = null, rs = 0;
-    for (let dx = 0; dx <= dw; dx++) {
-      const c = dx < dw ? cell[syy * gw + Math.min(gw - 1, Math.floor((dx * gw) / dw))]! : null;
-      if (c && colTop[dx]! > dy) colTop[dx] = dy;
-      if (c !== run) { if (run) { ctx.fillStyle = run; ctx.fillRect(x0 + rs, y0 + dy, dx - rs, 1); } run = c; rs = dx; }
+  let colTop: Int16Array;
+  if (spriteFactory && canBlit(ctx) && dw > 0 && dh > 0) {
+    const key = dw + "x" + dh + ":" + gw + ":" + cell.join(",");
+    let hit = spriteCache.get(key);
+    if (!hit) {
+      const img = spriteFactory(dw, dh);
+      const sc = img.getContext("2d") as PetCtx | null;
+      const ct = new Int16Array(dw).fill(9999);
+      if (sc) rasterSprite(sc, cell, gw, gh, dw, dh, 0, 0, ct);
+      if (spriteCache.size >= SPRITE_CACHE_MAX) spriteCache.clear();
+      hit = { img, colTop: ct };
+      spriteCache.set(key, hit);
     }
+    ctx.drawImage(hit.img, x0, y0);
+    colTop = hit.colTop;
+  } else {
+    colTop = new Int16Array(dw).fill(9999);
+    rasterSprite(ctx, cell, gw, gh, dw, dh, x0, y0, colTop);
   }
   // 表情、眼镜、嘴：按 1u 叠在缩放后的格子上
   const cx0 = (gx: number) => x0 + Math.floor((gx * dw) / gw), cy0 = (gy: number) => y0 + Math.floor((gy * dh) / gh);

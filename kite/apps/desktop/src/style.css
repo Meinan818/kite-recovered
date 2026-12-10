@@ -514,6 +514,9 @@ code,
   display: flex;
   flex-direction: column;
   gap: 34px;
+  /* 对话贴着输入框往上长（2026-12-11）：短对话不在审批卡 / 输入框上方留一大块空白 */
+  min-height: 100%;
+  justify-content: flex-end;
 }
 .turn {
   display: flex;
@@ -4001,168 +4004,195 @@ button.item.on:hover { background: var(--s2); color: var(--t1); }
 .msvc .link:hover { color: var(--t1); }
 
 /* ================================================================
- * 对话过程（Codex 式）：一行一行可折叠的淡灰字
- * 动词稍亮、对象更淡；进行中的那一行微光扫过；点开看详情
+ * 对话过程（Codex 信息结构 + fusion 动效，2026-12-11 第 2 步）
+ * 一行一组、可折叠；左侧 2px 轨道 + 当前步骤呼吸橙点；每行 Phosphor Fill 单色图标，详情按图标缩进；
+ * 思考行：会变化的标题 + 像素能量条 + 计时 + 两行墨水原文。全部实底，动画只动 transform / opacity。
  * ================================================================ */
 .proc {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  margin-top: 18px;
+  margin-top: 14px;
+  padding-left: 22px;
 }
-.proc-row { display: flex; flex-direction: column; }
+/* 轨道：唯一保留的“线”，2px 实色；走过的部分 scaleY 点亮（只在行数 / 当前行变化时写一次） */
+.prail { position: absolute; left: 6px; top: 8px; bottom: 8px; width: 2px; border-radius: 1px; background: var(--track); pointer-events: none; }
+.prail .lit { position: absolute; inset: 0; border-radius: 1px; background: var(--t4); transform-origin: top; transform: scaleY(0); transition: transform 0.32s cubic-bezier(0.23, 1, 0.32, 1); }
+.prail .pdot { position: absolute; left: -3px; top: 0; width: 8px; height: 8px; transition: transform 0.32s cubic-bezier(0.23, 1, 0.32, 1), opacity 0.2s; }
+/* 光晕是真元素（不是 ::before）；呼吸和光晕都用 steps(12)：每秒只变 7–8 次（肉眼仍是呼吸），
+   连续缓动的动画会逼合成器每秒重画 60 次整窗，低配 / 软件渲染下这是最大的一笔 */
+.prail .pdot b { position: absolute; inset: -4px; border-radius: 50%; background: var(--accent-a); animation: k-halo 1.5s steps(12) infinite; will-change: opacity; }
+.prail .pdot i { position: absolute; inset: 0; border-radius: 50%; background: var(--accent); animation: kite-breathe 1.5s steps(12) infinite; will-change: transform, opacity; }
+.prail.wait .pdot i, .prail.wait .pdot b { animation-duration: 1s; animation-timing-function: steps(8); }
+.prail.done .pdot { opacity: 0; }
+/* 回合结束（从“已工作”小条点开）：不再有进度可指，轨道整条隐去，只留缩进 */
+.proc.done .prail { opacity: 0; }
+@keyframes kite-breathe { 0%, 100% { opacity: 0.45; transform: scale(0.75); } 50% { opacity: 1; transform: scale(1); } }
+@keyframes k-halo { 0%, 100% { opacity: 0; } 50% { opacity: 1; } }
+
+.proc-row { display: flex; flex-direction: column; min-width: 0; }
 .proc-row .ph {
-  align-self: flex-start;
   display: flex;
   align-items: center;
-  gap: 6px;
-  max-width: 100%;
-  min-height: 26px;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 30px;
   padding: 2px 6px 2px 0;
-  border-radius: 6px;
-  font-size: 13px;
+  border-radius: 8px;
+  font-size: 13.5px;
   line-height: 1.5;
   text-align: left;
-  color: rgba(var(--fg), 0.42);
+  color: var(--t3);
   cursor: pointer;
 }
 .proc-row .ph:disabled { cursor: default; }
-.proc-row .pt {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.proc-row .v { color: rgba(var(--fg), 0.64); }
-.proc-row .o { color: rgba(var(--fg), 0.42); }
+.proc-row .pic { width: 16px; height: 16px; flex: none; display: inline-flex; align-items: center; justify-content: center; color: var(--t3); }
+.proc-row.live .pic { color: var(--t1); }
+.proc-row .pt { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.proc-row .v { color: var(--t2); }
+.proc-row .o { color: var(--t3); }
+.proc-row.live .v { color: var(--t1); }
 .proc-row .o code,
-.proc-row .pt code {
-  font: 12.5px var(--mono);
-  background: none;
-  box-shadow: none;
-  padding: 0;
-  color: inherit;
-}
-.proc-row .ph:not(:disabled):hover .v { color: rgba(var(--fg), 0.86); }
-.proc-row .ph:not(:disabled):hover .o { color: rgba(var(--fg), 0.6); }
-.proc-row .chev {
-  display: inline-block;
-  font-size: 14px;
-  line-height: 1;
-  color: rgba(var(--fg), 0.3);
-  transform: translateY(-1px);
-  transition: transform 0.15s var(--ease-out), color 0.15s;
-}
-.proc-row .chev.on { transform: rotate(90deg); color: rgba(var(--fg), 0.5); }
-.proc-row .ph:not(:disabled):hover .chev { color: rgba(var(--fg), 0.6); }
+.proc-row .pt code { font: 12.5px var(--mono); background: none; box-shadow: none; padding: 0; color: inherit; }
+.proc-row .ph:not(:disabled):hover .v { color: var(--t1); }
+.proc-row .ph:not(:disabled):hover .o { color: var(--t2); }
+.proc-row .chev { display: inline-flex; align-items: center; flex: none; color: var(--t4); transition: transform 0.2s var(--ease-out), color 0.15s; }
+.proc-row .chev.on { transform: rotate(90deg); color: var(--t3); }
+.proc-row .ph:not(:disabled):hover .chev { color: var(--t2); }
+.proc-row .grow { flex: 1; }
+/* 计时每 100ms 改一次字：定宽 + contain，改字只在这个小盒子里排版重绘，不牵动整行 / 整个对话 */
+.proc-row .ptime { flex: none; display: inline-block; width: 52px; height: 18px; line-height: 18px; text-align: right; contain: strict; font: 12px/18px var(--mono); color: var(--t3); font-variant-numeric: tabular-nums; }
 .proc-row .nn { font: 12px var(--mono); white-space: nowrap; }
 .proc-row .nn .add { color: var(--add); }
 .proc-row .nn .del { color: var(--del); }
-.proc-row .d { font-size: 12px; color: rgba(var(--fg), 0.32); white-space: nowrap; }
-.proc-row .bad { font-size: 12px; color: var(--del); white-space: nowrap; }
-.proc-row.wait .v,
-.proc-row.wait .o { color: var(--accent) !important; -webkit-text-fill-color: currentColor; }
+.proc-row .d { font-size: 12px; color: var(--t3); white-space: nowrap; }
+/* 失败：橙色小字（不用红，红只留给 diff 的删除行） */
+.proc-row .bad { font-size: 12px; color: var(--accent); white-space: nowrap; }
+.proc-row.failed .pic { color: var(--accent); }
+/* 等你批准：整行橙色弱底 */
+.proc-row.wait .ph { background: var(--accent-a); padding-left: 6px; margin-left: -6px; width: calc(100% + 6px); }
+.proc-row.wait .pic, .proc-row.wait .v, .proc-row.wait .o, .proc-row.wait .ptime { color: var(--accent) !important; }
 
-/* 进行中：微光从左扫到右（纯 CSS，不跟帧重算） */
-/* 注意：不要给 .glint 的父级加 transform 动画，Chromium 下 background-clip:text 的字会整段消失 */
-@keyframes kite-title-in {
-  from { opacity: 0; transform: translateY(3px); }
-  to { opacity: 1; transform: none; }
-}
+/* 会变化的标题：新标题从下 9px 淡入（0.28s），旧标题往上淡出（0.18s），无模糊 */
+.mtitle { position: relative; display: inline-block; height: 22px; line-height: 22px; overflow: hidden; vertical-align: middle; flex: 0 1 auto; }
+.proc-row.f-think.live .mtitle { font-size: 14px; color: var(--t1); font-weight: 500; }
+.mtitle .mt-in { display: inline-block; }
+.mtitle .mt-in.enter { animation: kite-title-in 0.28s cubic-bezier(0.23, 1, 0.32, 1) both; }
+.mtitle .mt-out { position: absolute; left: 0; top: 0; white-space: nowrap; pointer-events: none; animation: kite-title-out 0.18s ease-in forwards; }
+@keyframes kite-title-in { from { opacity: 0; transform: translateY(9px); } to { opacity: 1; transform: none; } }
+@keyframes kite-title-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(-9px); } }
 
-/* 详情 */
-.pdet {
-  margin: 4px 0 10px 0;
-  padding-left: 12px;
-  box-shadow: inset 1px 0 rgba(var(--fg), 0.08);
+/* 思考行图标 / 能量条：胶片条（一张预画好的 SVG，steps(N) 逐帧 translateX；一个合成层、一个动画） */
+.porb { position: relative; display: block; width: 14px; height: 14px; overflow: hidden; }
+.porb svg { display: block; }
+.porb .a { fill: var(--t1); } .porb .b { fill: var(--t3); } .porb .c { fill: var(--t4); } .porb .k { fill: var(--accent); }
+.porb:not(.live) .b { fill: var(--t3); }
+.porb .strip { animation: k-strip 1s steps(8) infinite; will-change: transform; }
+@keyframes k-strip { to { transform: translateX(-100%); } }
+
+/* 像素阶梯能量条：8 列 × 4 格（3×3px、间距 1px），12 帧，每帧各列 ±1 格；steps(12) 一格一格跳 */
+.ebars { position: relative; display: inline-block; flex: none; overflow: hidden; margin: 0 2px; }
+.ebars svg { display: block; }
+.ebars .o { fill: var(--track); } .ebars .l { fill: var(--t2); } .ebars .h { fill: var(--accent); }
+.ebars .strip { animation: k-strip 1.5s steps(12) infinite; will-change: transform; }
+.ebars.cap-1 .strip, .ebars.paused .strip { animation: none; }
+
+/* 思考中：标题下两行原文，新到的字墨水渐显（opacity .12 → 1，不用 blur） */
+.ptail {
+  margin: 0 0 6px 24px;
+  /* 定高 + contain：快通道每 125ms 改一次字，排版只在这个盒子里做，不牵动整段对话 */
+  height: calc(12.5px * 1.65 * 2);
+  contain: strict;
+  max-width: 680px;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  animation: kite-title-in 0.18s var(--ease-out);
-}
-.pthought {
-  font-size: 13px;
-  line-height: 1.7;
-  color: rgba(var(--fg), 0.46);
-  white-space: pre-wrap;
-  max-height: 320px;
-  overflow: auto;
-}
-.plist { display: flex; flex-direction: column; gap: 3px; }
-.pline {
-  display: flex;
-  align-items: center;
-  gap: 7px;
+  justify-content: flex-end;
   font-size: 12.5px;
-  color: rgba(var(--fg), 0.46);
-  min-width: 0;
+  line-height: 1.65;
+  color: var(--t3);
 }
+.ptail .pt-txt { overflow-wrap: anywhere; }
+.ptail.term { font: 12px/1.65 var(--mono); height: calc(12px * 1.65 * 2); white-space: pre-wrap; }
+.ptail .pt-txt.dim { color: var(--t4); }
+/* .ptail .ink：墨水渐显（opacity .12 → 1，0.45s）由 Chain.tsx 的 el.animate 播放，不挂 CSS 动画（免得每个片段都派发 animationend） */
+.ptail.empty { justify-content: center; gap: 7px; }
+.ptail .ph-line { display: block; height: 6px; width: 62%; border-radius: 3px; background: var(--track); animation: k-pulse 1.5s steps(12) infinite; will-change: opacity; }
+.ptail .ph-line.s { width: 38%; animation-delay: -0.4s; }
+
+/* 详情：按图标缩进（不画竖线），块是实底圆角 */
+.pdet { margin: 4px 0 10px 24px; display: flex; flex-direction: column; gap: 8px; animation: kite-title-in 0.2s var(--ease-out); }
+.pthought { font-size: 13px; line-height: 1.7; color: var(--t3); white-space: pre-wrap; max-height: 320px; overflow: auto; }
+.plist { display: flex; flex-direction: column; gap: 3px; }
+.pline { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--t3); min-width: 0; }
 .pline > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .pline code { font: 12px var(--mono); background: none; padding: 0; color: inherit; }
-.pline.bad { color: var(--del); }
+.pline.bad { color: var(--accent); }
 
-.pshell, .pdiff {
-  font-variant-ligatures: none;
-  border-radius: 10px;
-  background: rgba(0, 0, 0, 0.28);
-  box-shadow: inset 0 0 0 1px rgba(var(--fg), 0.07);
-  font: 12px/1.6 var(--mono);
-  overflow: hidden;
-}
-:root.light .pshell, :root.light .pdiff { background: rgba(20, 30, 60, 0.035); }
-.pshell .ps-cmd { padding: 8px 12px 0; color: rgba(var(--fg), 0.86); white-space: pre-wrap; word-break: break-all; }
-.pshell .ps-cmd span { color: rgba(var(--fg), 0.35); }
-.pshell .ps-out { margin: 4px 0 0; padding: 0 12px 8px; max-height: 260px; overflow: auto; white-space: pre-wrap; word-break: break-all; font: inherit; color: rgba(var(--fg), 0.55); }
-.pshell .ps-none { padding: 4px 12px 8px; color: rgba(var(--fg), 0.32); }
-.pshell .ps-ft { padding: 5px 12px; font-size: 11px; color: rgba(var(--fg), 0.38); box-shadow: inset 0 1px rgba(var(--fg), 0.06); }
-.pshell .ps-ft.err { color: var(--del); }
+.pshell, .pdiff { font-variant-ligatures: none; border-radius: 12px; background: var(--s1); font: 12px/1.6 var(--mono); overflow: hidden; }
+.pshell .ps-cmd { padding: 10px 12px 0; color: var(--t1); white-space: pre-wrap; word-break: break-all; }
+.pshell .ps-cmd span { color: var(--t4); }
+.pshell .ps-out { margin: 6px 12px 0; padding: 8px 10px; border-radius: 8px; background: var(--s2); max-height: 240px; overflow: auto; white-space: pre-wrap; word-break: break-all; font: inherit; color: var(--t2); }
+.pshell .ps-none { padding: 4px 12px 8px; color: var(--t4); }
+.pshell .ps-ft { padding: 6px 12px 8px; font-size: 11px; color: var(--t3); }
+.pshell .ps-ft.err { color: var(--accent); }
 
-.pdiff .pd-hd { display: flex; gap: 8px; align-items: center; padding: 6px 12px; color: rgba(var(--fg), 0.7); box-shadow: inset 0 -1px rgba(var(--fg), 0.06); }
+.pdiff .pd-hd { display: flex; gap: 8px; align-items: center; padding: 7px 12px; color: var(--t2); background: var(--s2); }
 .pdiff .pd-hd .fn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pdiff .pd-hd .add { color: var(--add); }
 .pdiff .pd-hd .del { color: var(--del); }
 .pdiff .pd-body { max-height: 280px; overflow: auto; padding: 4px 0; }
-.pdiff .pl { display: flex; white-space: pre; color: rgba(var(--fg), 0.55); }
-.pdiff .pl .no { width: 38px; flex: none; text-align: right; padding-right: 8px; color: rgba(var(--fg), 0.22); user-select: none; }
-.pdiff .pl .sg { width: 14px; flex: none; color: rgba(var(--fg), 0.4); }
+.pdiff .pl { display: flex; white-space: pre; color: var(--t2); }
+.pdiff .pl .no { width: 38px; flex: none; text-align: right; padding-right: 8px; color: var(--t4); user-select: none; }
+.pdiff .pl .sg { width: 14px; flex: none; color: var(--t4); }
 .pdiff .pl .tx { flex: 1; padding-right: 12px; }
-.pdiff .pl.add { background: rgba(124, 199, 154, 0.1); color: #b9e2c8; }
+.pdiff .pl.add { color: var(--add); }
 .pdiff .pl.add .sg { color: var(--add); }
-.pdiff .pl.del { background: rgba(224, 122, 122, 0.1); color: #ecb4b4; }
+.pdiff .pl.del { color: var(--del); }
 .pdiff .pl.del .sg { color: var(--del); }
-.pdiff .pl.hunk { color: rgba(var(--fg), 0.3); padding: 2px 0; }
-:root.light .pdiff .pl.add { color: #1f6b43; }
-:root.light .pdiff .pl.del { color: #9b3434; }
-.pd-none { font-size: 12px; color: rgba(var(--fg), 0.35); }
+.pdiff .pl.hunk { color: var(--t4); padding: 2px 0; }
+.pd-none { font-size: 12px; color: var(--t4); }
 
-/* 计划：简洁勾选列表 */
-.pplan { display: flex; flex-direction: column; gap: 3px; margin: 2px 0 8px; }
-.pp { display: flex; align-items: center; gap: 8px; font-size: 13px; color: rgba(var(--fg), 0.6); }
+/* 计划：简洁勾选列表（缩进到图标后） */
+.pplan { display: flex; flex-direction: column; gap: 3px; margin: 2px 0 8px 24px; }
+.pp { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--t2); }
 .pp .mk { width: 14px; display: flex; justify-content: center; }
-.pp .mk i { width: 10px; height: 10px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px rgba(var(--fg), 0.3); }
+.pp .mk i { width: 10px; height: 10px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--t4); }
 .pp .mk i.on { box-shadow: inset 0 0 0 1.5px var(--accent); }
-.pp.done .tx { color: rgba(var(--fg), 0.36); text-decoration: line-through; text-decoration-color: rgba(var(--fg), 0.2); }
-.pp.in_progress .tx { color: rgba(var(--fg), 0.86); }
+.pp.done .tx { color: var(--t3); text-decoration: line-through; text-decoration-color: var(--t4); }
+.pp.in_progress .tx { color: var(--t1); }
 
-.proc-more { align-self: flex-start; font-size: 12.5px; color: rgba(var(--fg), 0.36); padding: 2px 0; }
+.proc-more { align-self: flex-start; font-size: 12.5px; color: var(--t3); padding: 2px 0 2px 24px; }
 
-/* 回合结束：“已工作 1 分 12 秒”分隔线 */
+/* 回合完成：实底小条“已工作 59 秒 · 7 步 · 1 个文件 +1 −1 ›”（不再是两侧细线） */
 .worked {
-  display: flex;
+  align-self: flex-start;
+  display: inline-flex;
   align-items: center;
-  gap: 12px;
-  width: 100%;
-  margin-top: 16px;
-  font-size: 12.5px;
-  color: rgba(var(--fg), 0.38);
+  gap: 6px;
+  height: 30px;
+  margin-top: 14px;
+  padding: 0 10px 0 10px;
+  border-radius: 9px;
+  background: var(--s1);
+  font-size: 13px;
+  color: var(--t2);
+  white-space: nowrap;
   cursor: pointer;
+  transition: background-color 0.15s;
 }
-.worked i { flex: 1; height: 1px; background: rgba(var(--fg), 0.08); }
-.worked span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-.worked .chev { font-style: normal; font-size: 14px; display: inline-block; transition: transform 0.15s var(--ease-out); }
+.worked > svg { color: var(--t3); }
+.worked i { font-style: normal; color: var(--t4); }
+.worked .nn { font: 12px var(--mono); margin-left: 2px; }
+.worked .nn .add { color: var(--add); }
+.worked .nn .del { color: var(--del); }
+.worked .chev { font-style: normal; display: inline-flex; align-items: center; color: var(--t4); transition: transform 0.2s var(--ease-out); }
 .worked.open .chev { transform: rotate(90deg); }
-.worked:hover { color: rgba(var(--fg), 0.62); }
-.worked + .answer { margin-top: 14px; }
+.worked:hover { background: var(--s2); color: var(--t1); }
+.worked + .proc { margin-top: 10px; }
+.worked + .answer, .worked + .proc + .answer { margin-top: 16px; }
 .proc + .answer { margin-top: 16px; }
 
 /* ================================================================
@@ -4293,8 +4323,8 @@ button.item.on:hover { background: var(--s2); color: var(--t1); }
 @keyframes k-umsg { from { opacity: 0; transform: translateY(24px) scale(0.97); } }
 @keyframes k-late { 0%, 85% { opacity: 1; } 100% { opacity: 0; } }
 @keyframes k-breathe { 0%, 100% { opacity: 0.62; } 50% { opacity: 1; } }
-/* 呼吸类动画用 steps()：每秒只变十来次（肉眼看不出台阶），并单独成层，避免每帧重画文字 */
-.kpulse { animation: k-pulse 1.2s steps(12) infinite; will-change: opacity; }
+/* 呼吸类动画用 steps()，每一步都是 125ms 的整数倍，并由 beat.ts 把相位对齐到同一网格：所有动画在同一帧里一起变 */
+.kpulse { animation: k-pulse 1.5s steps(12) infinite; will-change: opacity; }
 .kblink, .answer .caret { animation: k-blink 1s steps(1) infinite; will-change: opacity; }
 .kspin { display: inline-block; animation: k-spin 0.9s linear infinite; }
 .kin-fade { animation: k-fade 0.3s var(--ease-out) both; }
@@ -4304,15 +4334,28 @@ button.item.on:hover { background: var(--s2); color: var(--t1); }
 .kin-umsg { animation: k-umsg 0.32s 0.05s var(--ease-out) both; }
 .kfade-late { animation: k-late 4.1s linear forwards; }
 .proc-row.enter { animation: k-up 0.22s var(--ease-out) both; }
-.proc-row .pt.breathe { display: inline-block; animation: k-breathe 1.6s steps(16) infinite; will-change: opacity; }
+.proc-row .pt.breathe { display: inline-block; animation: k-breathe 2s steps(16) infinite; will-change: opacity; }
 .tab .lb { max-width: 0; opacity: 0; margin-left: -7px; transition: max-width 0.3s var(--ease-out), opacity 0.2s, margin-left 0.3s var(--ease-out); }
 .tab .lb.on { max-width: 56px; opacity: 1; margin-left: 0; }
 .tab .tx { display: inline-flex; align-items: center; }
-.proc-row .chev, .worked .chev { display: inline-flex; align-items: center; transition: transform 0.2s var(--ease-out); }
-.proc-row .chev.on { transform: rotate(90deg); }
-.worked.open .chev { transform: rotate(90deg); }
 .accesswrap > button svg { margin-left: 4px; }
 @media (prefers-reduced-motion: reduce) {
   .kpulse, .kblink, .answer .caret, .kspin, .kin-fade, .kin-up, .kin-rise, .kin-slide, .kin-umsg,
-  .proc-row.enter, .proc-row .pt.breathe { animation: none; }
+  .proc-row.enter, .proc-row .pt.breathe, .mtitle .mt-in.enter, .porb .strip, .ebars .strip, .prail .pdot i, .prail .pdot b, .ptail .ph-line { animation: none; }
+  .mtitle .mt-out { display: none; }
 }
+
+/* 顶栏“运行中 12.3s”计时：定宽 + contain，每 100ms 改字不牵动顶栏排版（2026-12-11 第 2 步） */
+.status .elapsed { display: inline-block; min-width: 6ch; contain: content; font-variant-numeric: tabular-nums; }
+
+/* thinking-v2 的细节：已结束行右侧耗时、合并行的次数小标、计划进度小格、完成小条里的步骤种类缩略 */
+.proc-row .ptime.done { color: var(--t4); }
+.proc-row .pcount { flex: none; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 5px; background: var(--s2); color: var(--t3); font: 10.5px/16px var(--mono); text-align: center; }
+.proc-row .psegs { display: inline-flex; gap: 3px; flex: none; }
+.proc-row .psegs i { width: 12px; height: 4px; border-radius: 2px; background: var(--track); }
+.proc-row .psegs i.done { background: var(--t3); }
+.proc-row .psegs i.in_progress { background: var(--accent); }
+.proc-row .pnum { font: 12px var(--mono); }
+.worked .kstrip { display: inline-flex; align-items: center; gap: 7px; margin-left: 4px; color: var(--t3); }
+.worked .kstrip .ks { display: inline-flex; align-items: center; gap: 2px; }
+.worked .kstrip b { font: 500 10.5px var(--mono); color: var(--t3); }

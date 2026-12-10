@@ -117,10 +117,35 @@ export function rowLabel(family: Family, steps: Step[], opts: { live: boolean; w
   return { verb: short(text.replace(/\s·\s.*$/, ""), 80), obj: "" };
 }
 
-/** 思考中那一行：内核按最新一句思考抽出的短标题（≤24 字）；还没有就“思考中” */
+/** 思考标题最长几个字（超出截断加“…”）：标题是“会变化的短标题”，不是原文 */
+export const THINK_TITLE_MAX = 16;
+/**
+ * 思考中那一行：内核按最新一句思考抽出的短标题；还没有就“思考中”。
+ * 内核给的若是一整句原文，前端兜底：去掉“我需要 / 让我 / 首先”这类开头，取第一个逗号前的分句，最多 THINK_TITLE_MAX 字。
+ */
 export function thinkTitle(s: Step): string {
   const t = [...s.titles].reverse().find((x) => x.text && x.text !== "正在思考")?.text;
-  return t ? t.replace(/[。，,.]$/, "") : "思考中";
+  if (!t) return "思考中";
+  let x = t.trim().replace(/^(好的|嗯|那么|所以|首先|然后|接下来|现在|我(需要|应该|先|要|得|来)|让我(先)?)[，,：:\s]*/, "");
+  const cut = x.search(/[，,；;。.!?！？：:]/);
+  if (cut >= 4) x = x.slice(0, cut);
+  x = x.replace(/[。，,.、；;：:]+$/, "");
+  const ch = [...x];
+  return ch.length > THINK_TITLE_MAX ? ch.slice(0, THINK_TITLE_MAX - 1).join("") + "…" : x || "思考中";
+}
+
+/** 回合完成摘要：“已工作 59 秒 · 7 步 · 1 个文件 +1 −1”的各项（步 = 可见的非计划步骤；文件 = 编辑过的不同文件） */
+export function turnSummary(steps: Step[], seconds: number, changes?: readonly { path: string; added: number; removed: number }[]): { time: string; steps: number; files: number; added: number; removed: number } {
+  const vis = steps.filter((s) => !s.hidden && !s.plan);
+  const time = fmtDuration(seconds);
+  // 有内核给的实际改动（最新回合）就以它为准：编辑步骤失败后重试、或命令改了文件，都算得对
+  if (changes && changes.length) {
+    return { time, steps: vis.length, files: changes.length, added: changes.reduce((a, c) => a + c.added, 0), removed: changes.reduce((a, c) => a + c.removed, 0) };
+  }
+  const edits = vis.filter((s) => s.kind === "edit" && (s.ok || s.stats));
+  const files = new Set(edits.map((s) => s.ownChange?.path || stepTarget(s) || s.id));
+  const st = sumStats(edits);
+  return { time, steps: vis.length, files: files.size, added: st?.added ?? 0, removed: st?.removed ?? 0 };
 }
 
 /** 失败的步骤数（摘要尾巴不靠谱，按 ok 算） */

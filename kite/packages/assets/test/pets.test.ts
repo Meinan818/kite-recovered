@@ -85,3 +85,20 @@ test("按日期挑天气", () => {
   assert.equal(seasonFor(new Date(2026, 11, 10)), "snow"); assert.equal(seasonFor(new Date(2026, 3, 1)), "petal");
   assert.equal(seasonFor(new Date(2026, 5, 1)), "rain"); assert.equal(seasonFor(new Date(2026, 7, 1)), "firefly"); assert.equal(seasonFor(new Date(2026, 9, 1)), "leaf");
 });
+
+test("离屏精灵缓存：给了画布工厂后，同一画面第二次整张 drawImage，不再逐行 fillRect", async () => {
+  const { PetWorld, renderPets, setPetSpriteFactory, petSpriteCacheSize, PET_TOKENS_DARK } = await import("../src/index.ts");
+  const mk = () => { const c = { fills: 0, blits: 0, fillStyle: "" as unknown, fillRect() { c.fills++; }, clearRect() {}, drawImage() { c.blits++; }, save() {}, restore() {} }; return c; };
+  const off = () => ({ width: 0, height: 0, getContext: () => ({ fillStyle: "", fillRect() {}, clearRect() {} }) });
+  setPetSpriteFactory((w, h) => ({ ...off(), width: w, height: h }));
+  const w = new PetWorld({ width: 220, seed: 7, settings: { props: false } });
+  const a = mk(); renderPets(w, a as never, PET_TOKENS_DARK);
+  assert.ok(a.blits > 0, "宠物走 drawImage");
+  const size = petSpriteCacheSize();
+  const b = mk(); renderPets(w, b as never, PET_TOKENS_DARK);
+  assert.equal(petSpriteCacheSize(), size, "同一画面不再新建精灵");
+  setPetSpriteFactory(null);
+  const c = mk(); renderPets(w, c as never, PET_TOKENS_DARK);
+  assert.equal(c.blits, 0, "关掉后回到逐行 fillRect");
+  assert.ok(c.fills > b.fills);
+});
