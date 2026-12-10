@@ -103,6 +103,7 @@ d984714 Align smoke hook order and update recovery report
    cd E:\Kite-recovered\kite\apps\electron
    npm run pack:win
    ```
+   > 已在 `package.json` 的 `build.electronVersion` 固定 `45.7.0`，避免 electron-builder 解析 `^45.7.0` 范围失败。
 
 ## 防止再丢
 
