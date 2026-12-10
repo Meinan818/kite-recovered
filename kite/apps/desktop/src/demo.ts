@@ -105,8 +105,8 @@ export function demoScript(): DemoRun {
   at(2.66, { type: "step.finished", stepId: "sp", summary: "更新计划", ok: true, durationMs: 40 });
   // 3. 读文件 / 搜索：文件小标签一个个弹出
   at(2.75, { type: "step.started", stepId: "s1", kind: "search" });
-  ["读取 `login.tsx`", "读取 `remember.ts`", "搜索 `JSON.parse`", "读取 `storage.ts`", "读取 `remember.test.ts`"].forEach((x, i) => at(2.75 + i * 0.24, { type: "step.title", stepId: "s1", title: x }));
-  at(4.0, { type: "step.finished", stepId: "s1", summary: "读了 4 个文件，搜索了 1 次", ok: true, durationMs: 1250 });
+  ["读取 `login.tsx`", "读取 `remember.ts`", "搜索 `JSON.parse` · 3 处", "读取 `storage.ts`", "读取 `remember.test.ts`"].forEach((x, i) => at(2.75 + i * 0.24, { type: "step.title", stepId: "s1", title: x }));
+  at(4.0, { type: "step.finished", stepId: "s1", summary: "", ok: true, durationMs: 1250 });
   // 4. 浏览器复现
   at(4.05, { type: "step.started", stepId: "s2", kind: "browse" });
   ["打开 `localhost:5173`", "点击“记住我”", "捕获到报错"].forEach((x, i) => at(4.05 + i * 0.5, { type: "step.title", stepId: "s2", title: x }));

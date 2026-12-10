@@ -11,6 +11,7 @@ import { memo, useEffect, useLayoutEffect, useRef } from "react";
 import { PetWorld, renderPets, seasonFor, hourOf, PET_TOKENS_DARK, PET_TOKENS_LIGHT, SH, type PetAgent, type PetSettings, type Season, type Zone } from "@kite/assets";
 import { now } from "./clock.ts";
 import { MEMORY_KEY, parseMemory } from "./pets.ts";
+import { AmbientField, SpriteCache, ambientFor, type AmbientMode } from "./ambient.ts";
 
 const params = new URLSearchParams(location.search);
 const DEMO = params.has("demo");
@@ -20,12 +21,31 @@ const HOUR_Q = params.get("hour") !== null ? Number(params.get("hour")) : null;
 export const STAGE_PAD = 60, STAGE_H = 240;
 const MASK = "linear-gradient(to bottom, rgba(0,0,0,.4) 0%, rgba(0,0,0,.72) 30%, #000 52%)";
 
-interface Props { width: number; /** 对话已开始：舞台上半截淡出，雪和星星不压在对话文字上 */ fade?: boolean; agent: PetAgent; errors: number; done: number; settings: PetSettings; light: boolean; rec?: number; onNight?: (n: number) => void }
+interface Props { width: number; /** 对话已开始：舞台上半截淡出，雪和星星不压在对话文字上 */ fade?: boolean; agent: PetAgent; errors: number; done: number; settings: PetSettings & { ambient?: import("./ambient.ts").AmbientSetting }; light: boolean; rec?: number; onNight?: (n: number) => void }
 
 export const PetStage = memo(function PetStage({ width, fade, agent, errors, done, settings, light, rec, onNight }: Props) {
   const cv = useRef<HTMLCanvasElement>(null);
+  const ambientCv = useRef<HTMLCanvasElement>(null);
+  const widthRef = useRef(width); widthRef.current = width;
   const SW = Math.round((width + STAGE_PAD * 2) / 2);
   const SWref = useRef(SW); SWref.current = SW;
+  const amb = useRef<{ f: AmbientField; sp: SpriteCache; mode: AmbientMode; dirty: boolean; lastDraw: number } | null>(null);
+  if (!amb.current) {
+    const mode = ambientFor(settings.ambient);
+    const f = new AmbientField(DEMO ? 7 : (Date.now() & 0xffff));
+    f.motion = settings.motion;
+    f.light = light;
+    f.fade = !!fade;
+    f.setMode(mode);
+    amb.current = {
+      f,
+      sp: new SpriteCache((size: number) => { const c = document.createElement("canvas"); c.width = c.height = size; return c; }),
+      mode,
+      dirty: true,
+      lastDraw: 0,
+    };
+  }
+  const AC = amb.current;
   const wr = useRef<PetWorld | null>(null);
   if (!wr.current) {
     const w = new PetWorld({
@@ -66,23 +86,75 @@ export const PetStage = memo(function PetStage({ width, fade, agent, errors, don
     });
     w.setZones(zs);
   };
+  /** 氛围粒子：量输入框位置，调整画布大小和粒子活动区域 */
+  const ambientAt = useRef(0);
+  const measureAmbient = (t: number) => {
+    const c = ambientCv.current; if (!c) return;
+    const comp = c.parentElement?.querySelector(".comp") as HTMLElement | null; if (!comp) return;
+    const cw = Math.round(widthRef.current + 280);
+    const ch = Math.round(260 + comp.getBoundingClientRect().height + 40);
+    const dpr = Math.min(2, devicePixelRatio || 1);
+    if (c.width !== Math.round(cw * dpr) || c.height !== Math.round(ch * dpr)) {
+      c.width = Math.round(cw * dpr); c.height = Math.round(ch * dpr);
+      c.style.width = cw + "px"; c.style.height = ch + "px";
+      AC.dirty = true;
+    }
+    const cr = c.getBoundingClientRect();
+    const br = comp.getBoundingClientRect();
+    AC.f.resize(cw, ch, { x: br.left - cr.left, y: br.top - cr.top, w: br.width, h: br.height, r: parseFloat(getComputedStyle(comp).borderTopLeftRadius) || 16 });
+    AC.f.avoid = [];
+    document.querySelectorAll<HTMLElement>(".welcome h1, .welcome p").forEach((el) => {
+      const parent = el.parentElement;
+      if (!parent || parseFloat(getComputedStyle(parent).opacity) <= 0.05) return;
+      const r = el.getBoundingClientRect(); if (!r.width) return;
+      AC.f.avoid.push({ x0: r.left - cr.left, y0: r.top - cr.top, x1: r.right - cr.left, y1: r.bottom - cr.top });
+    });
+  };
+  const drawAmbient = () => {
+    const c = ambientCv.current; if (!c) return;
+    const x = c.getContext("2d"); if (!x) return;
+    const dpr = Math.min(2, devicePixelRatio || 1);
+    x.setTransform(dpr, 0, 0, dpr, 0, 0);
+    AC.f.snow = AC.mode === "winter" && !SEASON_Q
+      ? { flakes: w.flakes, depth: w.depth, rim0: w.L.RIM0, rim1: w.L.RIM1, ox: 140 + (widthRef.current - SW * 2) / 2, oy: 260, t: w.t }
+      : null;
+    AC.f.draw(x, AC.sp);
+    AC.dirty = false;
+  };
   const tick = (t: number) => {
     const S = st.current; let dt = t - S.last; S.last = t;
     if (dt < 0 || dt > 1) dt = 1 / 60;
     measureZones(t);
+    if (t - ambientAt.current > 0.15) { ambientAt.current = t; measureAmbient(t); }
     w.advance(dt);
     if (Math.floor(t) !== Math.floor(t - dt) && HOUR_Q === null && !DEMO) w.setHour(hourOf(new Date()));
+    AC.f.step(dt);
+    drawAmbient();
     draw();
   };
 
   // 尺寸跟着输入框宽度
-  useLayoutEffect(() => { const c = cv.current; if (!c) return; if (c.width !== SW) { c.width = SW; c.height = SH; } w.resize(SW); draw(); }, [SW]);
-  useEffect(() => { w.setAgent(agent); }, [agent]);
+  useLayoutEffect(() => {
+    const c = cv.current; if (!c) return;
+    if (c.width !== SW) { c.width = SW; c.height = SH; }
+    w.resize(SW); draw();
+    measureAmbient(now()); drawAmbient();
+  }, [SW]);
+  useEffect(() => { w.setAgent(agent); AC.f.setAgent(agent); }, [agent]);
   const pulses = useRef({ errors, done });
   useEffect(() => { if (errors > pulses.current.errors) w.pulse("error"); pulses.current.errors = errors; }, [errors]);
-  useEffect(() => { if (done > pulses.current.done) w.pulse("done"); pulses.current.done = done; }, [done]);
-  useEffect(() => { w.setSettings(settings); draw(); }, [settings]);
-  useEffect(() => { draw(); }, [light]);
+  useEffect(() => { if (done > pulses.current.done) { w.pulse("done"); AC.f.done(); } pulses.current.done = done; }, [done]);
+  useEffect(() => {
+    w.setSettings(settings);
+    AC.f.setMotion(settings.motion);
+    const mode = ambientFor(settings.ambient);
+    if (mode !== AC.mode) { AC.mode = mode; AC.f.setMode(mode); }
+    AC.dirty = true;
+    draw();
+    drawAmbient();
+  }, [settings]);
+  useEffect(() => { draw(); AC.f.light = light; AC.dirty = true; drawAmbient(); }, [light]);
+  useEffect(() => { AC.f.fade = !!fade; AC.dirty = true; }, [fade]);
 
   // 录屏：App 每帧传 rec=t 进来
   useLayoutEffect(() => { if (rec !== undefined) tick(rec); }, [rec]);
@@ -153,5 +225,15 @@ export const PetStage = memo(function PetStage({ width, fade, agent, errors, don
     return () => { removeEventListener("input", on, true); removeEventListener("keydown", on, true); };
   }, []);
 
-  return <canvas ref={cv} className="petstage" width={SW} height={SH} style={{ width: SW * 2, height: STAGE_H, left: (width - SW * 2) / 2, ...(fade ? { maskImage: MASK, WebkitMaskImage: MASK } : null) }} />;
+  return (
+    <>
+      <canvas
+        ref={ambientCv}
+        className="ambient"
+        aria-hidden
+        style={{ position: "absolute", left: -140, top: -260, width: width + 280, pointerEvents: "none", zIndex: 0 }}
+      />
+      <canvas ref={cv} className="petstage" width={SW} height={SH} style={{ width: SW * 2, height: STAGE_H, left: (width - SW * 2) / 2, ...(fade ? { maskImage: MASK, WebkitMaskImage: MASK } : null) }} />
+    </>
+  );
 });

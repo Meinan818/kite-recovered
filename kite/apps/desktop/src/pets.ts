@@ -3,6 +3,7 @@
  * 世界本身在 @kite/assets（PetWorld），画在 PetStage.tsx。
  */
 import type { PetAgent, PetMemory, PetSettings, Motion } from "@kite/assets";
+import { AMBIENT_MODES, type AmbientSetting } from "./ambient.ts";
 import type { State } from "./store.ts";
 
 /** 会话状态 → 宠物状态：等审批 > 当前步骤类型（思考/读改/跑命令）> 待机 */
@@ -30,8 +31,8 @@ export function petPulses(s: State): { errors: number; done: number } {
 }
 
 /** 设置（存 localStorage kite.pets）：motion = auto 时跟随系统“减少动态效果” */
-export interface PetPrefs extends Omit<PetSettings, "motion"> { motion: Motion | "auto" }
-export const DEFAULT_PREFS: PetPrefs = { pets: true, minis: 3, motion: "auto", weather: true, props: true };
+export interface PetPrefs extends Omit<PetSettings, "motion"> { motion: Motion | "auto"; ambient: AmbientSetting }
+export const DEFAULT_PREFS: PetPrefs = { pets: true, minis: 3, motion: "auto", weather: true, props: true, ambient: "auto" };
 export const PREFS_KEY = "kite.pets", MEMORY_KEY = "kite.pets.memory";
 
 export function parsePrefs(raw: string | null): PetPrefs {
@@ -43,6 +44,7 @@ export function parsePrefs(raw: string | null): PetPrefs {
       motion: o.motion === "full" || o.motion === "reduced" || o.motion === "off" ? o.motion : "auto",
       weather: typeof o.weather === "boolean" ? o.weather : true,
       props: typeof o.props === "boolean" ? o.props : true,
+      ambient: AMBIENT_MODES.includes(o.ambient as AmbientSetting) ? (o.ambient as AmbientSetting) : o.weather === false ? "off" : "auto",
     };
   } catch { return { ...DEFAULT_PREFS }; }
 }
