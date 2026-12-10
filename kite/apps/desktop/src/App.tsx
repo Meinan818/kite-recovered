@@ -251,6 +251,13 @@ export function App() {
     const id = userTermRef.current?.id; if (!id) return;
     void fetch(`${apiBase()}/api/term/stop${apiQ()}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id }) }).catch(() => {});
   };
+  const sendUserTermInput = (text: string) => {
+    const id = userTermRef.current?.id;
+    if (!id || !text) return;
+    void fetch(`${apiBase()}/api/term/input${apiQ()}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, text }) })
+      .then(async (r) => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error ?? `内核返回 ${r.status}`); })
+      .catch((e) => toast(`输入失败：${e instanceof Error ? e.message : e}`, true));
+  };
   const toggleAutoVerify = () => {
     const next = !autoVerifyRef.current;
     setAutoVerify(next);
@@ -506,10 +513,15 @@ export function App() {
   };
   const deleteSession = (id: string, name: string) => {
     if (DEMO) { toast("演示数据不能删除"); return; }
-    if (id === sid.current) { toast("当前会话不能删除，先新开一个对话", true); return; }
+    if (id === sid.current && sRef.current.busy) { toast("当前回合还在进行，等它结束或中断后再删除", true); return; }
     void fetch(`${apiBase()}/api/session/delete${apiQ("?")}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: id }) })
       .then(async (r) => { const j = await r.json().catch(() => ({})) as { error?: string }; if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`); })
-      .then(() => { setRealSessions((prev) => prev.filter((x) => x.id !== id)); setSessMenu(undefined); toast("会话已删除"); })
+      .then(() => {
+        setRealSessions((prev) => prev.filter((x) => x.id !== id));
+        setSessMenu(undefined);
+        toast("会话已删除");
+        if (id === sid.current) newChat();
+      })
       .catch((e) => toast(`删除失败：${e instanceof Error ? e.message : e}`, true));
   };
   /** 会话分叉：服务端分叉并存盘后打开新会话；原会话保留，文件不回滚（turnIndex 缺席整段复制） */
@@ -678,6 +690,12 @@ export function App() {
   };
   const openPset = () => { const at = now(); act(); closePop(); closeMenu(); u.pset = { open: true, at, closeAt: -9 }; };
   const closePset = () => { if (u.pset.open) { u.pset.open = false; u.pset.closeAt = now(); } };
+  const openSettings = () => {
+    act();
+    if (!DEMO && window.kite) setSetupOpen(true);
+    else if (u.pset.open) closePset();
+    else openPset();
+  };
   const openPop = () => { const at = now(); act(); closeMenu(); u.pop = { open: true, at, closeAt: -9, last: at, changed: false }; };
   const closePop = () => { if (u.pop.open) { u.pop.open = false; u.pop.closeAt = now(); } };
 
@@ -740,6 +758,7 @@ export function App() {
       if (mod && key === "b") { e.preventDefault(); toggleSide("left", true); return; }
       if (mod && key === "j") { e.preventDefault(); toggleSide("right", true); return; }
       if (mod && key === "n") { e.preventDefault(); newChat(); return; }
+      if (mod && e.key === ",") { e.preventDefault(); openSettings(); return; }
       if (u.menu.open) {
         const n = models.length;
         if (!n) return;
@@ -937,6 +956,7 @@ export function App() {
     { id: "c-left", group: "命令", title: "切换左栏", icon: "sideL", kbd: ["Ctrl", "B"], run: () => toggleSide("left", true) },
     { id: "c-right", group: "命令", title: "切换右栏", icon: "sideR", kbd: ["Ctrl", "J"], run: () => toggleSide("right", true) },
     { id: "c-model", group: "命令", title: "切换模型", sub: model, icon: "model", run: () => openMenu() },
+    { id: "c-settings", group: "命令", title: "设置", sub: "模型 / 项目 / 桌宠", icon: "gear", kbd: ["Ctrl", ","], run: openSettings },
     { id: "c-effort", group: "命令", title: "思考强度", sub: LEVELS[li]![0], icon: "lightning", kbd: ["Tab"], run: () => openPop() },
     { id: "c-compact", group: "命令", title: "压缩上下文", sub: "手动 /compact", icon: "file", run: () => { if (DEMO) toast("演示模式不能压缩"); else send({ type: "session.compact", sessionId: sid.current }); } },
     { id: "c-pets", group: "命令", title: "桌宠设置", sub: "/pets", icon: "gear", run: () => setTimeout(openPset, 120) },
@@ -1030,7 +1050,7 @@ export function App() {
               </>}
               <div className="grow" />
             </div>
-            <button className="sfoot" title={!DEMO && window.kite ? "模型与项目设置" : "桌宠设置"} onClick={(e) => { e.stopPropagation(); if (!DEMO && window.kite) setSetupOpen(true); else if (u.pset.open) closePset(); else openPset(); }}><Icon name="gear" size={14} color="currentColor" />设置</button>
+            <button className="sfoot" title={!DEMO && window.kite ? "模型与项目设置（Ctrl+,）" : "桌宠设置（Ctrl+,）"} onClick={(e) => { e.stopPropagation(); openSettings(); }}><Icon name="gear" size={14} color="currentColor" />设置</button>
           </div>
         </aside>
 
@@ -1240,7 +1260,7 @@ export function App() {
               project={project} branch={branch} width={R} focus={u.focusFile} onRevert={revert} onCommit={commit} showBrowser={DEMO}
               checkpoints={checkpoints} onRewind={rewind}
               fileView={fileView} onOpenFile={openFile} onCloseFile={() => setFileView(undefined)}
-              userTerm={userTerm} onRunCommand={(c) => runUserCommand(c)} onStopCommand={stopUserCommand}
+              userTerm={userTerm} onRunCommand={(c) => runUserCommand(c)} onStopCommand={stopUserCommand} onTermInput={sendUserTermInput}
               verify={verify} autoVerify={autoVerify} onToggleAutoVerify={toggleAutoVerify} />
           </div>
         </div>

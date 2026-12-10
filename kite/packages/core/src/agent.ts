@@ -117,6 +117,9 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
       if (abort.signal.aborted) throw new DOMException("interrupted", "AbortError");
       injectSteer(s); // Steer：下一轮模型调用前注入改向，不串回合（只追加历史）
       const result = await modelRound(deps, turnId, abort.signal);
+      // 有些中转站/模型不发 tool_call id（或只发空串）。没有 id 就没法把工具结果
+      // 和调用对上，下一轮请求会被 OpenAI/DeepSeek 直接拒。这里统一补一个稳定 id。
+      for (const call of result.toolCalls) if (!call.id) call.id = newId("call");
       s.messages.push({
         role: "assistant", content: result.text,
         ...(result.reasoning ? { reasoning: result.reasoning } : {}),
@@ -367,8 +370,10 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal):
   const finish = (summary: string, ok: boolean, stats?: { added: number; removed: number }, exitCode?: number) =>
     emit({ type: "step.finished", stepId, summary, ok, ...(stats ? { stats } : {}), ...(exitCode !== undefined ? { exitCode } : {}), durationMs: Date.now() - t0 });
   // 入历史前统一过总上限兜底截断（见 MAX_TOOL_RESULT_CHARS）
-  const reply = (content: string, isError?: boolean) =>
-    s.messages.push({ role: "tool", callId: call.id, content: clipMiddle(content, MAX_TOOL_RESULT_CHARS, "工具结果"), ...(isError ? { isError } : {}) });
+  const reply = (content: string, isError?: boolean) => {
+    const body = isError ? `[工具执行失败] ${content}` : content;
+    s.messages.push({ role: "tool", callId: call.id, content: clipMiddle(body, MAX_TOOL_RESULT_CHARS, "工具结果"), ...(isError ? { isError } : {}) });
+  };
 
   emit({ type: "step.started", stepId, kind: kindOf(call.name) });
   let title = `正在调用 ${call.name}`;

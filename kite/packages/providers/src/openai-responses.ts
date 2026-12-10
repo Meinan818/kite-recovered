@@ -8,6 +8,7 @@ import { joinUrl, parseArgs, postStream } from "./sse.ts";
 
 // Responses 接口 effort 取值 none/low/medium/high/xhigh：off→none，max→xhigh（该接口无 max）
 const EFFORT: Record<string, string> = { off: "none", low: "low", high: "high", max: "xhigh" };
+const DEFAULT_MAX_OUTPUT_TOKENS = 8192;
 
 export function toResponsesInput(messages: ChatMessage[]): { instructions: string; input: unknown[] } {
   const instructions = messages.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");
@@ -32,7 +33,7 @@ export function openAIResponses(cfg: ProviderConfig): Provider {
       const body: Record<string, unknown> = { model: req.model, input, stream: true, store: false };
       if (instructions) body.instructions = instructions;
       if (req.tools?.length) body.tools = req.tools.map((t) => ({ type: "function", ...t }));
-      if (req.maxTokens) body.max_output_tokens = req.maxTokens;
+      body.max_output_tokens = req.maxTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
       if (req.effort) body.reasoning = { effort: EFFORT[normalizeEffort(req.effort)], summary: "auto" };
 
       const sse = await postStream(joinUrl(cfg.baseUrl, "/responses"),

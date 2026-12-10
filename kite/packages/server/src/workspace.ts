@@ -196,6 +196,15 @@ export class TermManager {
     };
   }
 
+  /** 往正在跑的用户终端写输入（真 PTY 时把换行转成回车；管道时写 stdin） */
+  input(id: string, text: string): void {
+    const s = this.sessions.get(id);
+    if (!s || !s.running) throw new Error("终端会话已结束，不能再输入");
+    if (s.ptyProc) s.ptyProc.write(text.replace(/\r\n|\r|\n/g, "\r"));
+    else if (s.child?.stdin) s.child.stdin.write(text);
+    else throw new Error("这个终端会话没有可写入的 stdin");
+  }
+
   stop(id: string): void {
     const s = this.sessions.get(id);
     if (!s || !s.running) return;

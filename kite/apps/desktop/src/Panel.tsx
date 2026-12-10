@@ -42,6 +42,7 @@ export interface PanelProps {
   userTerm?: { command: string; output: string; running: boolean; exitCode?: number | null };
   onRunCommand?: (command: string) => void;
   onStopCommand?: () => void;
+  onTermInput?: (text: string) => void;
   /** autoVerify：默认开，本机跑测试不烧 token；结果/跳过原因如实显示 */
   verify?: VerifyState;
   autoVerify?: boolean;
@@ -306,10 +307,11 @@ function TermLine({ text }: { text: string }) {
   const parts = s.split(/(✓|✗|\d+ passed|\d+ failed|\(\d+\)|· [\d.]+m?s)/);
   return <div>{parts.map((p, i) => <span key={i} className={/^(✓|\d+ passed)$/.test(p) ? "ok" : /^(✗|\d+ failed)$/.test(p) ? "err" : /^(\(\d+\)|· )/.test(p) ? "mute" : undefined}>{p}</span>)}</div>;
 }
-function TermView({ term, running, termDone, t, userTerm, onRunCommand, onStopCommand, verify, autoVerify, onToggleAutoVerify }: Pick<PanelProps, "term" | "running" | "termDone" | "t" | "userTerm" | "onRunCommand" | "onStopCommand" | "verify" | "autoVerify" | "onToggleAutoVerify">) {
+function TermView({ term, running, termDone, t, userTerm, onRunCommand, onStopCommand, onTermInput, verify, autoVerify, onToggleAutoVerify }: Pick<PanelProps, "term" | "running" | "termDone" | "t" | "userTerm" | "onRunCommand" | "onStopCommand" | "onTermInput" | "verify" | "autoVerify" | "onToggleAutoVerify">) {
   const ref = useRef<HTMLDivElement>(null);
   const uref = useRef<HTMLDivElement>(null);
   const [cmd, setCmd] = useState("");
+  const [termIn, setTermIn] = useState("");
   useLayoutEffect(() => { const el = ref.current; if (el) el.scrollTop = el.scrollHeight; }, [term.length]);
   useLayoutEffect(() => { const el = uref.current; if (el) el.scrollTop = el.scrollHeight; }, [userTerm?.output]);
   const run = () => { const c = cmd.trim(); if (c && onRunCommand) { onRunCommand(c); setCmd(""); } };
@@ -339,6 +341,15 @@ function TermView({ term, running, termDone, t, userTerm, onRunCommand, onStopCo
           <div className="term userterm" ref={uref}>
             {userTerm.output ? userTerm.output.replace(/\n$/, "").split("\n").map((l, i) => <TermLine key={i} text={l} />) : <span className="mute">（暂无输出）</span>}
           </div>
+          {userTerm.running && onTermInput && (
+            <div className="termrun terminput">
+              <span className="mute">›</span>
+              <input value={termIn} placeholder="对正在跑的程序输入，回车发送（y / 密码 / REPL 代码）"
+                onChange={(e) => setTermIn(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); const v = termIn; setTermIn(""); onTermInput(v + "\n"); } }} />
+              <button className="b sm pri" onClick={() => { const v = termIn; setTermIn(""); onTermInput(v + "\n"); }}>发送</button>
+            </div>
+          )}
         </>
       )}
       {onRunCommand && (

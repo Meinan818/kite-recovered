@@ -6,7 +6,7 @@
 import { randomUUID } from "node:crypto";
 import type { ChatMessage, ImagePart, Provider } from "@kite/providers";
 import { readImages } from "./images.ts";
-import { createDefaultRegistry, type ToolRegistry } from "@kite/tools";
+import { closeExecSessions, createDefaultRegistry, type ToolRegistry } from "@kite/tools";
 import { migrateModelId, normalizeEffort, normalizeSandboxMode, normalizeSessionMode, type Command, type KiteEvent, type ModelRef, type SandboxMode } from "@kite/protocol";
 import { runTurn, type Draft, type TurnOutcome } from "./agent.ts";
 import {
@@ -438,6 +438,20 @@ export class Kernel implements KernelLike {
     s.title = cleanSessionTitle(title);
     this.emitSettings(s);
     return s.title;
+  }
+
+  /**
+   * 删掉一个会话的运行态（存盘由调用方删）。
+   * 正在跑的会话拒绝删除，必须先中断；删的时候连同它拥有的后台 exec 进程一起清掉，
+   * 否则会话没了、dev server 还在后台占端口。
+   */
+  dropSession(sessionId: string): "missing" | "running" | "dropped" {
+    const s = this.sessions.get(sessionId);
+    if (!s) return "missing";
+    if (s.running) return "running";
+    try { closeExecSessions(sessionId); } catch { /* 清理失败不挡删除 */ }
+    this.sessions.delete(sessionId);
+    return "dropped";
   }
 
   /** 从快照恢复一个会话（沿用原 id，所以继续存盘会覆盖同一个文件）。已存在同 id 的会话时直接返回它。 */

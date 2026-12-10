@@ -76,6 +76,28 @@ const SESSION_ID_OK = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 export function createServer(opts: ServerOptions): http.Server {
   const { kernel } = opts;
   const terms = new TermManager(); // 右栏用户终端会话（起服务/跑测试），与模型工具的 exec 会话互不干扰
+  // 崩溃恢复：回合结束才存盘的话，长任务中途关窗/断电会丢掉整回合。
+  // 每个工具步骤完成后防抖存一次；同会话 800ms 内多次步骤只写最后一份。
+  const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const saveNow = (id: string) => {
+    if (!opts.store) return;
+    const t = saveTimers.get(id);
+    if (t) { clearTimeout(t); saveTimers.delete(id); }
+    try { void opts.store.save(kernel.snapshot(id)).catch(() => { /* 存盘失败不挡服务 */ }); } catch { /* 会话可能已被清掉 */ }
+  };
+  const saveSoon = (id: string) => {
+    if (!opts.store || saveTimers.has(id)) return;
+    const timer = setTimeout(() => {
+      saveTimers.delete(id);
+      try { void opts.store!.save(kernel.snapshot(id)).catch(() => { /* 同上 */ }); } catch { /* 同上 */ }
+    }, 800);
+    timer.unref?.();
+    saveTimers.set(id, timer);
+  };
+  const stopAutosave = kernel.subscribe((e) => {
+    if (e.type === "turn.finished") saveNow(e.sessionId);
+    else if (e.type === "step.finished") saveSoon(e.sessionId);
+  });
   /**
    * 打开一个会话：内核里活着就直接接上；不在内存但存盘里有，就 load+restore
    * （恢复会把 session.history 回放进事件日志，订阅补发即可看到旧对话）；
@@ -192,7 +214,10 @@ export function createServer(opts: ServerOptions): http.Server {
         const body = JSON.parse(await readBody(req)) as { sessionId?: unknown };
         const id = typeof body.sessionId === "string" ? body.sessionId : "";
         if (!id) return json(400, { error: "sessionId required" });
-        return (await opts.store.remove(id)) ? json(200, { ok: true }) : json(404, { error: `没有这个会话：${id}` });
+        const live = kernel.dropSession(id);
+        if (live === "running") return json(409, { error: "会话正在跑，先中断再删除" });
+        const disk = await opts.store.remove(id);
+        return (live === "dropped" || disk) ? json(200, { ok: true }) : json(404, { error: `没有这个会话：${id}` });
       }
       // 右栏闭环：文件树（递归）/ 读文件 / autoVerify 探测 / 用户终端。全部锁在允许根内，令牌照旧
       if (req.method === "GET" && url.pathname === "/api/tree") {
@@ -228,6 +253,13 @@ export function createServer(opts: ServerOptions): http.Server {
         const body = JSON.parse(await readBody(req)) as { id?: unknown };
         terms.stop(typeof body.id === "string" ? body.id : "");
         return json(200, { ok: true });
+      }
+      if (req.method === "POST" && url.pathname === "/api/term/input") {
+        const body = JSON.parse(await readBody(req)) as { id?: unknown; text?: unknown };
+        if (typeof body.id !== "string" || !body.id) return json(400, { error: "id required" });
+        if (typeof body.text !== "string") return json(400, { error: "text required" });
+        try { terms.input(body.id, body.text); return json(200, { ok: true }); }
+        catch (e) { return json(400, { error: e instanceof Error ? e.message : String(e) }); }
       }
       if (req.method === "GET" && url.pathname === "/api/worktrees") {
         const cwd = path.resolve(url.searchParams.get("cwd") ?? process.cwd());
@@ -293,6 +325,12 @@ export function createServer(opts: ServerOptions): http.Server {
     } catch (e) {
       json(400, { error: e instanceof Error ? e.message : String(e) });
     }
+  });
+  server.on("close", () => {
+    stopAutosave();
+    for (const id of [...saveTimers.keys()]) saveNow(id);
+    for (const t of saveTimers.values()) clearTimeout(t);
+    saveTimers.clear();
   });
   // 畸形请求行等解析层错误：只断开这一条连接，不打崩进程
   server.on("clientError", (_err, socket) => { socket.destroy(); });

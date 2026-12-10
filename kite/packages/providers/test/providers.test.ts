@@ -37,6 +37,63 @@ test("openai-chat：思考、文字、分片工具调用、用量（DeepSeek 风
   assert.equal(req.body.reasoning_effort, "high");
   assert.equal(req.body.messages[2].reasoning_content, "先想想再读"); // 历史思考回传
   assert.equal(req.body.thinking, undefined); // 中转/本地地址不发官方 thinking 字段
+  assert.equal(req.body.max_tokens, 8192); // 默认输出预算，防大文件/长 diff 被 4K 截断
+});
+
+test("openai-chat 兼容老 function_call 与 reasoning 字段；缺 id 时保留空串交给内核补", async () => {
+  const s = await mockServer(() => ({ events: [
+    { data: { choices: [{ delta: { reasoning: "老格式思考" } }] } },
+    { data: { choices: [{ delta: { function_call: { name: "read_file", arguments: '{"path":"a"}' } } }] } },
+    { data: { choices: [{ delta: {}, finish_reason: "tool_calls" }] } },
+    "[DONE]",
+  ] }));
+  const p = createProvider({ id: "r", kind: "openai-chat", baseUrl: s.url, apiKey: "k" });
+  const r = await collect(p.stream({ model: "relay-model", messages: history, tools }));
+  await s.close();
+  assert.equal(r.reasoning, "老格式思考");
+  assert.equal(r.toolCalls[0]!.name, "read_file");
+  assert.equal(r.toolCalls[0]!.id, "");
+  assert.deepEqual(r.toolCalls[0]!.args, { path: "a" });
+});
+
+test("OpenAI 新推理模型用 max_completion_tokens，其余用 max_tokens", async () => {
+  const bodies: any[] = [];
+  const orig = globalThis.fetch;
+  globalThis.fetch = (async (_u: any, init: any) => {
+    bodies.push(JSON.parse(init.body));
+    return new Response('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', { status: 200, headers: { "content-type": "text/event-stream" } });
+  }) as any;
+  try {
+    const p = createProvider({ id: "o", kind: "openai-chat", baseUrl: "https://api.openai.com/v1", apiKey: "k" });
+    await collect(p.stream({ model: "gpt-5.2", messages: history }));
+    await collect(p.stream({ model: "deepseek-flash", messages: history }));
+  } finally { globalThis.fetch = orig; }
+  assert.equal(bodies[0].max_completion_tokens, 8192);
+  assert.equal(bodies[0].max_tokens, undefined);
+  assert.equal(bodies[1].max_tokens, 8192);
+  assert.equal(bodies[1].max_completion_tokens, undefined);
+});
+
+test("中转站 400 不认可选字段：去掉 stream_options/reasoning_effort/max_* 重试一次，核心消息和工具保留", async () => {
+  let calls = 0;
+  const s = await mockServer(() => {
+    calls++;
+    if (calls === 1) return { status: 400, text: "unknown field: stream_options" };
+    return { events: [{ data: { choices: [{ delta: { content: "兼容成功" }, finish_reason: "stop" }] } }, "[DONE]"] };
+  });
+  const p = createProvider({ id: "relay", kind: "openai-chat", baseUrl: s.url, apiKey: "k" });
+  const r = await collect(p.stream({ model: "relay-model", messages: history, tools, effort: "high" }));
+  await s.close();
+  assert.equal(r.text, "兼容成功");
+  assert.equal(s.requests.length, 2);
+  assert.equal(s.requests[0]!.body.stream_options.include_usage, true);
+  assert.equal(s.requests[0]!.body.reasoning_effort, "high");
+  assert.equal(s.requests[0]!.body.max_tokens, 8192);
+  assert.equal(s.requests[1]!.body.stream_options, undefined);
+  assert.equal(s.requests[1]!.body.reasoning_effort, undefined);
+  assert.equal(s.requests[1]!.body.max_tokens, undefined);
+  assert.equal(s.requests[1]!.body.messages.length, history.length);
+  assert.equal(s.requests[1]!.body.tools[0].function.name, "read_file");
 });
 
 test("anthropic：system 拆出、tool_result 放进 user、流式工具调用", async () => {
@@ -91,6 +148,7 @@ test("openai-responses：input 转换、function_call、用量", async () => {
   assert.equal(req.body.input[1].type, "function_call");
   assert.equal(req.body.input[2].type, "function_call_output");
   assert.equal(req.body.tools[0].name, "read_file");
+  assert.equal(req.body.max_output_tokens, 8192);
 });
 
 test("服务报错时抛出带状态码的 ProviderError（比如 502）", async () => {

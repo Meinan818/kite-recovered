@@ -10,9 +10,9 @@
 ### 1. 全量测试
 
 - 命令：`cd kite; npm test`
-- 结果：`229`（packages）+ `139`（apps）+ `11`（evals）= **379 pass / 0 fail / 4 skipped**
+- 结果：`235`（packages）+ `139`（apps）+ `11`（evals）= **385 pass / 0 fail / 4 skipped**
 - 4 个 skip 全是 Windows 当前账户没有创建符号链接权限，测试自身检测 EPERM 后跳过，不是业务失败。
-- 日志：`E:\LITE\test-final2.log`
+- 日志：`E:\LITE\test-final4.log`
 
 ### 2. 类型检查 / 桌面构建
 
@@ -39,6 +39,13 @@
 - 独立复跑：`3 pass / 0 fail`
 - 日志：`E:\LITE\real-task1.log`
 
+### 4.1 真实模型难题子集（本轮模型适配改完后复跑）
+
+- 服务/模型：`121 / cn:glm-5.3-flash`
+- 题目：`multi-version-bump`、`fix-bug-two-funcs`、`create-clamp`、`retry-crlf`、`long-output-cmd`
+- 结果：**5/5 通过，57.6s，25 次模型调用，23 次工具调用**
+- 报告：`E:\LITE\eval-hard-121\2026-12-10T19-00-00-639Z-121.md`
+
 ### 5. 本轮新增/修复
 
 - 会话管理：重命名（当前会话也生效，SSE 标题同步）、删除、复制为新会话；左栏 `⋯` 菜单。
@@ -46,6 +53,13 @@
 - 真 PTY：exec 长驻会话与右栏用户终端优先走 `@lydell/node-pty`，保留管道回退；输出去 ANSI 控制码。
 - Windows 红测试清零：符号链接 EPERM 平台跳过、cmd.exe 描述、跨平台超时命令、serve cwd、web_fetch 超时测试保活。
 - 测试脚本加 `--test-force-exit`：原生 PTY 会留下已 unref 的管道 handle，避免整套测试挂住。
+- 模型适配：缺 `tool_call id` 自动补（否则下一轮历史对不上）、老 `function_call` 兼容、`reasoning` 字段兼容、默认输出预算 8K、新 OpenAI 推理模型用 `max_completion_tokens`、中转站 400 不认可选字段时自动去掉重试一次。
+- 错误工具结果加 `[工具执行失败]` 前缀，模型能明确知道这是失败而不是正常输出。
+- 长回合每完成一个工具步骤就防抖存盘（800ms）；关窗/断电最多丢最后一步，不是整回合。
+- 存盘并发安全：同会话自动存盘 + 手动改名不再抢临时文件（实测并发 30 次写不坏）。
+- 右栏终端支持向正在运行的程序输入（`/api/term/input`），真 PTY 换行自动转回车。
+- 删除当前会话：运行态和存盘一起删；正在跑时明确拒绝；后台 exec 进程一起清掉。
+- `Ctrl+,` 和命令面板都能打开设置。
 
 ## 未完成 / 明说
 
