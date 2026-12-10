@@ -105,6 +105,15 @@ d984714 Align smoke hook order and update recovery report
    ```
    > 已在 `package.json` 的 `build.electronVersion` 固定 `45.7.0`，避免 electron-builder 解析 `^45.7.0` 范围失败。
 
+## 打包结果（2026-12-10）
+
+- `electron-builder` 第一次打包时下载 Electron 45.7.0 超时（600 秒），已改用本地运行时打包。
+- 便携打包脚本：`E:\Kite-recovered\pack-portable.ps1`
+- 产物：
+  - `E:\Kite-recovered\work\release\Kite-0.0.1-recovered\`（解压即用）
+  - `E:\Kite-recovered\work\release\Kite-0.0.1-recovered.zip`（约 137 MB）
+- 验证：`work\release\package-smoke.png`，界面与成品 `shipped-smoke2.png` 一致，氛围雪点正常。
+
 ## 防止再丢
 
 - 给 `E:\Kite-recovered` 加一个私有 GitHub/Gitee 远程仓库并 push。

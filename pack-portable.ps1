@@ -1,0 +1,62 @@
+param(
+  [string]$Runtime = "E:\LITE\Kite-0.0.1-win-x64",
+  [string]$Out = "$PSScriptRoot\work\release"
+)
+
+# 不依赖 electron-builder 的便携打包：
+# - 用仓库里的 apps/electron 构建 out/
+# - 打成 resources/app.asar
+# - 复用一份现成的 Electron 运行时（默认是成品 Kite-0.0.1-win-x64）
+# - 生成 zip
+# 这样即使 electron-builder 下载超时也能出包。
+
+$ErrorActionPreference = "Stop"
+$root = Join-Path $PSScriptRoot "kite"
+if (!(Test-Path $Runtime)) { throw "找不到 Electron 运行时目录：$Runtime" }
+if (!(Test-Path (Join-Path $root "package.json"))) { throw "找不到源码目录：$root" }
+
+Push-Location $root
+try {
+  npm run build -w @kite/electron
+  if ($LASTEXITCODE -ne 0) { throw "构建 apps/electron 失败" }
+
+  $stage = Join-Path $Out "app"
+  $pkg = Join-Path $Out "Kite-0.0.1-recovered"
+  $asar = Join-Path $Out "app.asar"
+  if (Test-Path $Out) { Remove-Item $Out -Recurse -Force }
+  New-Item -ItemType Directory -Force -Path $stage | Out-Null
+
+  robocopy (Join-Path $root "apps\electron\out") (Join-Path $stage "out") /E /XF *.map /NFL /NDL /NJH /NJS /NC /NS | Out-Null
+
+  @'
+{
+  "name": "@kite/electron",
+  "productName": "Kite",
+  "version": "0.0.1",
+  "description": "Kite 桌面版（Electron 壳）",
+  "author": "Kite",
+  "private": true,
+  "main": "out/main.cjs"
+}
+'@ | Set-Content -Encoding utf8 (Join-Path $stage "package.json")
+
+  npx --yes @electron/asar pack $stage $asar
+  if ($LASTEXITCODE -ne 0) { throw "打包 app.asar 失败" }
+
+  robocopy $Runtime $pkg /E /NFL /NDL /NJH /NJS /NC /NS | Out-Null
+  Copy-Item $asar (Join-Path $pkg "resources\app.asar") -Force
+
+  $zip = Join-Path $Out "Kite-0.0.1-recovered.zip"
+  $sevenZip = "E:\7-zip\7z.exe"
+  if (Test-Path $sevenZip) {
+    Push-Location $pkg
+    try { & $sevenZip a -tzip $zip ".\*" | Out-Null } finally { Pop-Location }
+  } else {
+    Compress-Archive -Path (Join-Path $pkg "*") -DestinationPath $zip -Force
+  }
+
+  Write-Host "完成：$pkg"
+  Write-Host "压缩包：$zip"
+} finally {
+  Pop-Location
+}
