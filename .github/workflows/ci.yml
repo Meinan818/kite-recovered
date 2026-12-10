@@ -1,0 +1,43 @@
+name: ci
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: kite
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: kite/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: node --experimental-strip-types evals/src/cli.ts --provider mock
+  package-windows:
+    needs: test
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: kite
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: kite/package-lock.json
+      - run: npm ci
+      - run: npm run pack:win -w @kite/electron
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kite-win-x64
+          path: kite/apps/electron/dist/*.zip
+          if-no-files-found: error
