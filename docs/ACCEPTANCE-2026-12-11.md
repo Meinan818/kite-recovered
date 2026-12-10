@@ -1,0 +1,57 @@
+# Kite 第四阶段真机验收记录（2026-12-11）
+
+## 结论
+
+本轮在 Windows 真机完成：全量测试、类型检查、桌面打包、打包后真 PTY 验证、真实模型修 bug 任务。
+没有用测试数量冒充“能打”；下面每条都有可复现证据和真实数字。
+
+## 证据
+
+### 1. 全量测试
+
+- 命令：`cd kite; npm test`
+- 结果：`229`（packages）+ `139`（apps）+ `11`（evals）= **379 pass / 0 fail / 4 skipped**
+- 4 个 skip 全是 Windows 当前账户没有创建符号链接权限，测试自身检测 EPERM 后跳过，不是业务失败。
+- 日志：`E:\LITE\test-final2.log`
+
+### 2. 类型检查 / 桌面构建
+
+- `npm run typecheck`：10 个 tsconfig 全部通过。
+- `npm run build -w @kite/electron`：界面 + 主进程 + preload 构建通过。
+- 便携包：`E:\Kite-recovered\work\release\Kite-0.0.1-recovered.zip`
+- 外发副本：`E:\LITE\Kite-0.0.1-recovered-win-x64.zip`
+
+### 3. 打包后真 PTY（不是管道）
+
+在打包后的 Electron 应用里通过共享服务起终端命令，实测：
+
+- `/api/term/start` 返回 `pty=true`
+- 子进程输出：`TTY:true:true:TERM:xterm-256color`
+- 进程正常退出，`exitCode=0`
+
+说明：桌面进程内加载原生 PTY 成功；如果原生模块缺失，会自动回退管道并在接口/工具结果里标 `pty=false`，不会假装成功。
+
+### 4. 真实模型干活（独立验证）
+
+- 试验场：`E:\Kite-real-task`（小顶堆优先队列，初始 3/3 测试失败）
+- 模型：`121/cn:glm-5.3-flash`，思考强度 high，`kite exec --standalone --full-auto`
+- Kite 实际动作：读 README、读实现、读测试 → 两处比较方向修正 → 跑 `npm test` 退出码 0
+- 独立复跑：`3 pass / 0 fail`
+- 日志：`E:\LITE\real-task1.log`
+
+### 5. 本轮新增/修复
+
+- 会话管理：重命名（当前会话也生效，SSE 标题同步）、删除、复制为新会话；左栏 `⋯` 菜单。
+- 内置弹窗：Electron 不支持 `window.prompt`，重命名/删除改用应用内弹窗，不依赖浏览器 prompt/confirm。
+- 真 PTY：exec 长驻会话与右栏用户终端优先走 `@lydell/node-pty`，保留管道回退；输出去 ANSI 控制码。
+- Windows 红测试清零：符号链接 EPERM 平台跳过、cmd.exe 描述、跨平台超时命令、serve cwd、web_fetch 超时测试保活。
+- 测试脚本加 `--test-force-exit`：原生 PTY 会留下已 unref 的管道 handle，避免整套测试挂住。
+
+## 未完成 / 明说
+
+- OS 级沙箱（Windows 受限令牌 / Job Object）尚未实现；当前是命令级拦截 + 审批，拦不住脚本内部行为。
+- 真浏览器工具尚未实现，浏览器标签只在演示模式出现，真模式没有假入口。
+- MCP 已支持 stdio 与 Streamable HTTP（含 Bearer/自定义头），OAuth 仍未支持。
+- 当前会话可以直接改名，但删除当前会话仍要求先新开对话（避免把正在用的会话抽走）。
+- PTY 是可选原生依赖：换平台/重装依赖后若加载失败，会回退管道并在结果里标明，不会崩。
+

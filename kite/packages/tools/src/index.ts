@@ -11,5 +11,6 @@ export { McpClient, registerMcpServer, registerMcpServers, connectMcpServers, ty
 export { checkCommandSandbox, DISASTER_COMMANDS, type SandboxMode, type SandboxVerdict, type DisasterRule } from "./sandbox.ts";
 export { discoverSkills, readSkill, type SkillInfo } from "./skills.ts";
 export { createWorktree, mergeWorktree, discardWorktree, listWorktrees, type WorktreeInfo } from "./worktree.ts";
+export { loadPty, ptyLoadError, stripAnsi, type PtyModule, type PtyProcess } from "./pty.ts";
 export { diffLines } from "./diff.ts";
 export { resolveInside } from "./paths.ts";

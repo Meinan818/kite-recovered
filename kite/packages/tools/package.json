@@ -1,1 +1,1 @@
-{ "name": "@kite/tools", "version": "0.0.1", "type": "module", "main": "src/index.ts" }
+{"name":"@kite/tools","version":"0.0.1","type":"module","main":"src/index.ts","dependencies":{"@lydell/node-pty":"1.2.0-beta.18"}}

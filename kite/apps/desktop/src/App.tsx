@@ -93,6 +93,11 @@ export function App() {
   const [realTree, setRealTree] = useState<string[]>([]);
   const [closedProjects, setClosedProjects] = useState<Set<string>>(new Set());
   const [sessMenu, setSessMenu] = useState<{ id: string; name: string; x: number; y: number } | undefined>(undefined);
+  const [sessDialog, setSessDialog] = useState<
+    | { kind: "rename"; id: string; name: string; value: string }
+    | { kind: "delete"; id: string; name: string }
+    | undefined
+  >(undefined);
   // 右栏闭环状态：文件查看器 / 用户终端 / autoVerify（默认开）
   const [fileView, setFileView] = useState<{ path: string; content?: string; size?: number; binary?: boolean; truncated?: boolean; error?: string; loading?: boolean } | undefined>(undefined);
   const [userTerm, setUserTerm] = useState<{ command: string; output: string; running: boolean; exitCode?: number | null } | undefined>(undefined);
@@ -492,7 +497,7 @@ export function App() {
   };
   const renameSession = (id: string, name: string) => {
     if (DEMO) { toast("演示数据不能重命名"); return; }
-    const title = window.prompt("新的会话名", name)?.trim();
+    const title = name.trim();
     if (!title) return;
     void fetch(`${apiBase()}/api/session/rename${apiQ("?")}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: id, title }) })
       .then(async (r) => { const j = await r.json().catch(() => ({})) as { error?: string }; if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`); })
@@ -502,7 +507,6 @@ export function App() {
   const deleteSession = (id: string, name: string) => {
     if (DEMO) { toast("演示数据不能删除"); return; }
     if (id === sid.current) { toast("当前会话不能删除，先新开一个对话", true); return; }
-    if (!window.confirm(`删除会话「${name}」？这会删除存盘和冻结快照，不可恢复。`)) return;
     void fetch(`${apiBase()}/api/session/delete${apiQ("?")}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: id }) })
       .then(async (r) => { const j = await r.json().catch(() => ({})) as { error?: string }; if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`); })
       .then(() => { setRealSessions((prev) => prev.filter((x) => x.id !== id)); setSessMenu(undefined); toast("会话已删除"); })
@@ -725,6 +729,10 @@ export function App() {
     const k = (e: KeyboardEvent) => {
       if (isComposingKey(e)) return; // 输入法组词中：回车是选词，不发送/不批准/不确认
       act();
+      if (document.querySelector(".dlg-bg")) {
+        if (e.key === "Escape") { e.preventDefault(); setSessDialog(undefined); }
+        return; // 弹窗自己处理键盘，别让 Ctrl+N 等在背后开新会话
+      }
       const mod = e.ctrlKey || e.metaKey, key = e.key.toLowerCase();
       if (mod && key === "k") { e.preventDefault(); if (u.pal.open) closePal(); else openPal(); return; }
       if (mod && key === "p") { e.preventDefault(); if (!u.pal.open) openPal(); return; }
@@ -1272,9 +1280,35 @@ export function App() {
           <div className="sessmenu" style={{ left: sessMenu.x, top: sessMenu.y }} onClick={(e) => e.stopPropagation()}>
             <div className="smname" title={sessMenu.name}>{sessMenu.name}</div>
             <button onClick={() => { const m = sessMenu; setSessMenu(undefined); openSession(m.id); }}>打开</button>
-            <button onClick={() => { const m = sessMenu; setSessMenu(undefined); renameSession(m.id, m.name); }}>重命名</button>
+            <button onClick={() => { const m = sessMenu; setSessMenu(undefined); setSessDialog({ kind: "rename", id: m.id, name: m.name, value: m.name }); }}>重命名</button>
             <button onClick={() => { const m = sessMenu; setSessMenu(undefined); forkSession(m.id); }}>复制为新会话</button>
-            <button className="danger" onClick={() => { const m = sessMenu; setSessMenu(undefined); deleteSession(m.id, m.name); }}>删除</button>
+            <button className="danger" onClick={() => { const m = sessMenu; setSessMenu(undefined); setSessDialog({ kind: "delete", id: m.id, name: m.name }); }}>删除</button>
+          </div>
+        </div>
+      )}
+      {sessDialog && (
+        <div className="dlg-bg" onClick={() => setSessDialog(undefined)}>
+          <div className="dlg" onClick={(e) => e.stopPropagation()}>
+            {sessDialog.kind === "rename" ? <>
+              <b>重命名会话</b>
+              <input autoFocus value={sessDialog.value} maxLength={120}
+                onChange={(e) => setSessDialog({ ...sessDialog, value: e.target.value })}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing) { const d = sessDialog; setSessDialog(undefined); renameSession(d.id, d.value); }
+                  if (e.key === "Escape") setSessDialog(undefined);
+                }} />
+              <div className="dlgbtns">
+                <button className="b sm" onClick={() => setSessDialog(undefined)}>取消</button>
+                <button className="b sm pri" disabled={!sessDialog.value.trim()} onClick={() => { const d = sessDialog; setSessDialog(undefined); renameSession(d.id, d.value); }}>保存</button>
+              </div>
+            </> : <>
+              <b>删除会话</b>
+              <p>删除「{sessDialog.name}」？这会删除存盘和冻结快照，不可恢复。</p>
+              <div className="dlgbtns">
+                <button className="b sm" onClick={() => setSessDialog(undefined)}>取消</button>
+                <button className="b sm danger" onClick={() => { const d = sessDialog; setSessDialog(undefined); deleteSession(d.id, d.name); }}>删除</button>
+              </div>
+            </>}
           </div>
         </div>
       )}
