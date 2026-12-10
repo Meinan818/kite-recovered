@@ -321,6 +321,24 @@ export function App() {
     addEventListener("pointerdown", dn); return () => removeEventListener("pointerdown", dn);
   }, []);
   useEffect(() => { const r = () => { u.winW = innerWidth - WIN_INSET.side * 2; }; addEventListener("resize", r); return () => removeEventListener("resize", r); }, []);
+  // 窄窗口自动收起左右栏，保证对话区有最小可读宽度；用户手动再打开不会被立刻关掉
+  const lastWinW = useRef(innerWidth);
+  useEffect(() => {
+    const closeFor = (w: number) => {
+      if (w < 1200 && u.layout.rightOpen) toggleSide("right", false);
+      if (w < 980 && u.layout.leftOpen) toggleSide("left", false);
+    };
+    if (innerWidth < 1200 && u.layout.rightOpen) toggleSide("right", false);
+    if (innerWidth < 980 && u.layout.leftOpen) toggleSide("left", false);
+    const on = () => {
+      const w = innerWidth, p = lastWinW.current;
+      lastWinW.current = w;
+      if (w < 1200 && p >= 1200 && u.layout.rightOpen) toggleSide("right", false);
+      if (w < 980 && p >= 980 && u.layout.leftOpen) toggleSide("left", false);
+    };
+    addEventListener("resize", on);
+    return () => removeEventListener("resize", on);
+  }, []);
   // 量对话区和输入区的高度（欢迎页居中要用）；对话变长时贴底滚动（用户往上翻了就不打扰）
   const lastH = useRef(0);
   useLayoutEffect(() => {

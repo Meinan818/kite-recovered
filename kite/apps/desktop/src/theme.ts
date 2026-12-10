@@ -22,9 +22,9 @@ const DARK = {
   "line-2": "rgba(255,255,255,.11)",
   "line-3": "rgba(255,255,255,.17)",
   t1: "#eeeef1", // 主文字
-  t2: "#a3a3ad", // 次文字
-  t3: "#64646e", // 弱文字
-  t4: "#3d3d45", // 更弱：分隔符、占位
+  t2: "#b8b8c2", // 次文字
+  t3: "#8f8f9a", // 弱文字
+  t4: "#7a7a85", // 更弱：分隔符、占位
   accent: "#e0825f", // 唯一点缀色：螃蟹橙
   "accent-hi": "#f2a483",
   "accent-a": "rgba(224,130,95,.16)",
@@ -68,7 +68,7 @@ const DARK = {
   "sh-3": "0 2px 4px rgba(0,0,0,.32), 0 12px 32px rgba(0,0,0,.36), 0 40px 90px rgba(0,0,0,.42), inset 0 1px 0 rgba(255,255,255,.09)",
   blur: "blur(28px) saturate(160%)",
   "blur-hi": "blur(40px) saturate(180%)",
-  sans: '"Inter","Noto Sans SC","Noto Sans CJK SC","PingFang SC","Microsoft YaHei UI",system-ui,sans-serif',
+  sans: '"Inter","Microsoft YaHei UI","PingFang SC","DengXian",system-ui,sans-serif',
   mono: '"JetBrains Mono","Cascadia Mono","DejaVu Sans Mono",Consolas,monospace',
   /* CSS 过渡用的缓动（悬停这类小反馈用 CSS；大动作都由时间算弹簧） */
   "ease-out": "cubic-bezier(.23,1,.32,1)",
@@ -76,7 +76,7 @@ const DARK = {
   /* ---- 第 2 步：主题切换要用到的补充 token ---- */
   fg: "255,255,255", // 叠加在玻璃上的“前景色” rgb 三元组（CSS 里写 rgba(var(--fg),.05)）
   shd: "0,0,0", // 阴影色 rgb 三元组
-  icon: "#6a6a73", "icon-on": "#eeeef1", // 图标默认灰 / 点亮
+  icon: "#8a8a93", "icon-on": "#eeeef1", // 图标默认灰 / 点亮
   "add-bg": "rgba(124,199,154,.07)", "del-bg": "rgba(224,122,122,.07)",
   page: "#0f1013", "page-2": "#16171b",
   scheme: "dark",

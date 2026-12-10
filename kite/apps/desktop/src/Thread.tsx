@@ -336,7 +336,7 @@ function retime(titles: Stamped[]): Stamped[] {
   for (const x of titles) out.push({ text: x.text, at: out.length ? Math.max(x.at, out[out.length - 1]!.at + DWELL) : x.at });
   return out;
 }
-function LiveTitle({ titles: raw, t, sweep = true, warm = false }: { titles: Stamped[]; t: number; sweep?: boolean; warm?: boolean }) {
+function LiveTitle({ titles: raw, t, warm = false }: { titles: Stamped[]; t: number; warm?: boolean }) {
   const titles = retime(raw);
   let idx = -1;
   for (let i = 0; i < titles.length; i++) if (titles[i]!.at <= t) idx = i;
@@ -344,48 +344,24 @@ function LiveTitle({ titles: raw, t, sweep = true, warm = false }: { titles: Sta
   const cur = titles[idx]!;
   const cls = "atx live" + (warm ? " warm" : "");
   if (REDUCED) return <span className={cls}><Rich text={cur.text} /></span>;
-  const style = sweep && !warm ? { backgroundPosition: `${130 - ((t / 1.8) % 1) * 160}% 0` } : undefined;
-  const p = idx > 0 ? eo(prog(t, cur.at, 0.14)) : 1;
+  const p = idx > 0 ? eo(prog(t, cur.at, 0.16)) : 1;
   return (
     <span className={cls}>
       {p < 1 && (
-        <span className="ghost" style={{ transform: `translateY(${-p * 12}px) scale(${1 - p * 0.04})`, filter: `blur(${p * 6}px)`, opacity: (1 - p) * (1 - p) }}>
+        <span className="ghost" style={{ transform: `translateY(${-p * 10}px) scale(${1 - p * 0.03})`, filter: `blur(${p * 5}px)`, opacity: (1 - p) * (1 - p) }}>
           <Rich text={titles[idx - 1]!.text} />
         </span>
       )}
-      <span className={sweep && !warm ? "sweep" : undefined} style={style}>
-        <DecodeText text={cur.text} at={cur.at + (idx > 0 ? 0.12 : 0)} t={t} />
+      <span style={{ display: "inline-block", opacity: p, filter: p < 1 ? `blur(${(1 - p) * 4}px)` : undefined, transform: `translateY(${(1 - p) * 5}px)` }}>
+        <Rich text={cur.text} />
       </span>
     </span>
   );
 }
 
 /* ---------------- 耗时数字滚动 ---------------- */
-function RollTimer({ x, live }: { x: number; live: boolean }) {
-  const v = Math.max(0, x);
-  const text = v.toFixed(1);
-  const dot = text.indexOf(".");
-  if (!live || REDUCED) return <span className="tm">{text}s</span>;
-  return (
-    <span className="tm roll">
-      {[...text].map((d, i) => {
-        if (d === ".") return <span key={i}>.</span>;
-        const unit = i < dot ? Math.pow(10, dot - 1 - i) : 0.1;
-        const target = Math.floor(v / unit + 1e-6) * unit;
-        const dur = Math.min(0.2, unit * 0.7);
-        const p = eo(prog(v, target, dur));
-        if (p >= 1 || target === 0) return <span key={i} className="dgt">{d}</span>;
-        const old = Math.floor((v - unit) / unit + 1e-6) % 10;
-        return (
-          <span key={i} className="dgt">
-            <span style={{ transform: `translateY(${(1 - p) * 0.7}em)`, opacity: p }}>{d}</span>
-            <span className="old" style={{ transform: `translateY(${-p * 0.7}em)`, opacity: 1 - p }}>{old}</span>
-          </span>
-        );
-      })}
-      <span>s</span>
-    </span>
-  );
+function RollTimer({ x }: { x: number; live?: boolean }) {
+  return <span className="tm">{Math.max(0, x).toFixed(1)}s</span>;
 }
 
 /* ---------------- 总结：`代码` 变行内代码；“ · ”后面的部分弱化 ---------------- */
@@ -539,11 +515,13 @@ function ThoughtPreview({ s, t, full }: { s: Step; t: number; full: boolean }) {
 }
 
 function FileChips({ s, t }: { s: Step; t: number }) {
-  const files = stepFiles(s);
+  const files = stepFiles(s).filter((f) => f.at <= t);
   if (!files.length) return null;
+  const visible = files.slice(0, 4);
+  const more = files.length - visible.length;
   return (
     <div className="chips">
-      {files.filter((f) => f.at <= t).map((f) => {
+      {visible.map((f) => {
         const k = spR(t - f.at, "bouncy");
         const o = eo(prog(t, f.at, 0.2));
         const reading = !s.done && f === files[files.length - 1];
@@ -554,6 +532,7 @@ function FileChips({ s, t }: { s: Step; t: number }) {
           </span>
         );
       })}
+      {more > 0 && <span className="chip more">+{more}</span>}
     </div>
   );
 }
@@ -791,7 +770,6 @@ function GroupRow({ g, ctx, last, nextAt, mergeAt }: { g: Extract<GroupItem, { t
                   <span className="n add">+{stats.added}</span> <span className="n del">−{stats.removed}</span>
                 </>
               )}
-              <span className="gcount">{count}</span>
               <Icon name="caretR" size={10} color={THEME.t3} className="chev" />
             </span>
             <span className="tm">{totalDuration(g.steps).toFixed(1)}s</span>
@@ -937,7 +915,6 @@ export function TurnView({
         >
           <span className="fic"><Orb t={t} mode={turn.reason === "error" ? "error" : "done"} size={3} /></span>
           思考了 <b>{spent.toFixed(1)}</b> 秒<span className="d">·</span>{nSteps} 步
-          {foldAt !== undefined && <Trail items={items} t={t} at={foldAt} />}
           <Icon name="caretR" size={10} color={THEME.t3} style={{ transform: `rotate(${open * 90}deg)` }} />
         </button>
       )}

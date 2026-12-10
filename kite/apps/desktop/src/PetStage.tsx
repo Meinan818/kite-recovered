@@ -20,6 +20,9 @@ const SEASON_Q = params.get("season") as Season | null;
 const HOUR_Q = params.get("hour") !== null ? Number(params.get("hour")) : null;
 /** 调试/截图用：?ambient=stardust|winter|spring|summer|autumn|off 强制氛围模式 */
 const AMBIENT_Q = params.get("ambient") as AmbientMode | null;
+/** 氛围模式 → 桌宠世界的季节（让桌宠自己也下场：花瓣/萤火/落叶/雪） */
+const petSeasonFor = (mode: AmbientMode): Season =>
+  mode === "winter" ? "snow" : mode === "spring" ? "petal" : mode === "summer" ? "firefly" : mode === "autumn" ? "leaf" : "none";
 export const STAGE_PAD = 60, STAGE_H = 240;
 const MASK = "linear-gradient(to bottom, rgba(0,0,0,.4) 0%, rgba(0,0,0,.72) 30%, #000 52%)";
 
@@ -52,7 +55,7 @@ export const PetStage = memo(function PetStage({ width, fade, agent, errors, don
   if (!wr.current) {
     const mode0 = AMBIENT_Q ?? ambientFor(settings.ambient);
     const w = new PetWorld({
-      width: SW, seed: DEMO ? 20261210 : (Date.now() & 0xffffff), settings: { ...settings, weather: mode0 === "winter" }, season: SEASON_Q ?? (mode0 === "winter" ? "snow" : "none"),
+      width: SW, seed: DEMO ? 20261210 : (Date.now() & 0xffffff), settings: { ...settings, weather: mode0 !== "off" && mode0 !== "stardust" }, season: SEASON_Q ?? petSeasonFor(mode0),
       hour: HOUR_Q ?? (DEMO ? 15.5 : hourOf(new Date())), memory: DEMO ? { kiteStar: params.has("kitestar") } : parseMemory(localStorage.getItem(MEMORY_KEY)),
     });
     wr.current = w;
@@ -149,8 +152,8 @@ export const PetStage = memo(function PetStage({ width, fade, agent, errors, don
   useEffect(() => { if (done > pulses.current.done) { w.pulse("done"); AC.f.done(); } pulses.current.done = done; }, [done]);
   useEffect(() => {
     const mode = AMBIENT_Q ?? ambientFor(settings.ambient);
-    w.setSettings({ ...settings, weather: mode === "winter" });
-    if (!SEASON_Q) w.setSeason(mode === "winter" ? "snow" : "none");
+    w.setSettings({ ...settings, weather: mode !== "off" && mode !== "stardust" });
+    if (!SEASON_Q) w.setSeason(petSeasonFor(mode));
     AC.f.setMotion(settings.motion);
     if (mode !== AC.mode) { AC.mode = mode; AC.f.setMode(mode); }
     AC.dirty = true;

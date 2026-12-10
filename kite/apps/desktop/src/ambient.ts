@@ -32,11 +32,11 @@ export function seasonAmbient(date = new Date()): AmbientMode {
 export const ambientFor = (setting: AmbientSetting | undefined, date = new Date()): AmbientMode =>
   !setting || setting === "auto" ? seasonAmbient(date) : setting;
 export const AMBIENT_CFG = {
-  stardust: { main: "dot", n: 40, dust: 0, rise: 9, warm: 0.12 },
-  winter: { main: "glint", n: 30, dust: 0, rise: 5, warm: 0.04 },
-  spring: { main: "petal", n: 13, dust: 14, rise: 8, warm: 0.3 },
-  summer: { main: "firefly", n: 13, dust: 8, rise: 3, warm: 0.75 },
-  autumn: { main: "leaf", n: 10, dust: 10, rise: -5, warm: 0.6 },
+  stardust: { main: "dot", n: 56, dust: 0, rise: 9, warm: 0.12 },
+  winter: { main: "glint", n: 34, dust: 0, rise: 5, warm: 0.04 },
+  spring: { main: "petal", n: 28, dust: 18, rise: 8, warm: 0.3 },
+  summer: { main: "firefly", n: 34, dust: 12, rise: 3, warm: 0.75 },
+  autumn: { main: "leaf", n: 22, dust: 14, rise: -5, warm: 0.6 },
 };
 export class AmbientField {
   W = 600;
@@ -179,12 +179,12 @@ export class AmbientField {
         i === "bokeh"
           ? 7 + u() * 6
           : i === "petal"
-            ? 3.6 + u() * 2.4
+            ? 5.2 + u() * 3.2
             : i === "leaf"
-              ? 4.6 + u() * 2.6
+              ? 6.2 + u() * 3.4
               : i === "firefly"
-                ? 1.3 + u() * 0.8
-                : 0.7 + u() * 0.9;
+                ? 2.4 + u() * 1.6
+                : 1.0 + u() * 1.1;
     return {
       kind: i,
       x: p,
@@ -358,7 +358,9 @@ export class AmbientField {
   draw(i, c) {
     const u = this.W,
       f = this.H;
-    if ((i.clearRect(0, 0, u, f), this.mode === "off" && !this.snow)) return;
+    i.clearRect(0, 0, u, f);
+    this.drawSeasonProps(i);
+    if (this.mode === "off" && !this.snow) return;
     const d = this.light,
       g = this.box,
       X = this.t,
@@ -403,7 +405,11 @@ export class AmbientField {
       const [S, _] = A(y),
         m = y.x + S,
         Z = y.y + _,
-        D = y.warm ? p.warm : p.cool,
+        D = this.mode === "spring"
+          ? (y.warm ? "255,190,205" : "255,235,240")
+          : this.mode === "autumn"
+            ? (y.warm ? "235,160,90" : "205,125,65")
+            : y.warm ? p.warm : p.cool,
         J = 0.72 + 0.28 * Math.sin(X * y.tw * 1.3 + y.ph),
         lt = Math.hypot(y.vx, y.vy);
       switch (y.kind) {
@@ -456,13 +462,13 @@ export class AmbientField {
           (c.draw(
             i,
             "glow",
-            y.warm ? p.warm : p.cool,
+            this.mode === "summer" ? (y.warm ? "255,220,120" : "190,255,150") : y.warm ? p.warm : p.cool,
             m,
             Z,
-            y.size * 9,
-            x * 0.55,
+            y.size * 12,
+            x * 0.9,
           ),
-            c.draw(i, "glow", d ? p.cool : "255,244,232", m, Z, y.size * 3, x));
+            c.draw(i, "glow", this.mode === "summer" ? (y.warm ? "255,235,170" : "220,255,190") : d ? p.cool : "255,244,232", m, Z, y.size * 4, x));
           break;
         }
         case "petal":
@@ -493,6 +499,57 @@ export class AmbientField {
     (this.snow && this.drawSnow(i, this.snow, p.snow, d),
       (i.globalCompositeOperation = "source-over"));
   }
+  drawSeasonProps(i) {
+    const b = this.box, t = this.t;
+    if (this.mode === "off" || this.mode === "stardust" || this.mode === "winter") return;
+    i.globalCompositeOperation = "source-over";
+    if (this.mode === "spring") {
+      for (const side of [-1, 1]) {
+        const x = b.x + (side < 0 ? 16 : b.w - 16), y = b.y - 1;
+        i.strokeStyle = "rgba(150,200,140,.55)";
+        i.lineWidth = 1;
+        for (let k = -2; k <= 2; k++) {
+          i.beginPath();
+          i.moveTo(x + k * 2, y);
+          i.quadraticCurveTo(x + k * 3, y - 6, x + k * 5, y - 9 - Math.abs(k));
+          i.stroke();
+        }
+        i.fillStyle = "rgba(255,190,205,.85)";
+        for (let k = 0; k < 5; k++) {
+          const a = (k * Math.PI * 2) / 5;
+          i.beginPath();
+          i.arc(x + Math.cos(a) * 2.6, y - 10 + Math.sin(a) * 2.6, 1.6, 0, Math.PI * 2);
+          i.fill();
+        }
+        i.fillStyle = "rgba(255,230,150,.9)";
+        i.beginPath();
+        i.arc(x, y - 10, 1.2, 0, Math.PI * 2);
+        i.fill();
+      }
+    } else if (this.mode === "summer") {
+      for (const side of [-1, 1]) {
+        const x = b.x + (side < 0 ? 14 : b.w - 14), y = b.y - 1;
+        i.strokeStyle = "rgba(170,210,130,.5)";
+        i.lineWidth = 1;
+        for (let k = -2; k <= 2; k++) {
+          i.beginPath();
+          i.moveTo(x + k * 2, y);
+          i.quadraticCurveTo(x + k * 3, y - 6, x + k * 4, y - 8 - Math.abs(k) * 0.5);
+          i.stroke();
+        }
+      }
+    } else if (this.mode === "autumn") {
+      for (const side of [-1, 1]) {
+        const x = b.x + (side < 0 ? 12 : b.w - 12), y = b.y - 1;
+        for (let k = 0; k < 6; k++) {
+          i.fillStyle = k % 2 ? "rgba(210,130,70,.55)" : "rgba(170,100,60,.5)";
+          i.beginPath();
+          i.ellipse(x + Math.sin(k * 2.1) * 8, y - 2 - Math.abs(Math.cos(k * 1.7)) * 4, 3, 1.4, k + t * 0.1, 0, Math.PI * 2);
+          i.fill();
+        }
+      }
+    }
+  }
   cross(i, c, u, f, d, g) {
     ((i.lineWidth = 0.6), (i.lineCap = "round"));
     for (const [X, M] of [
@@ -520,7 +577,7 @@ export class AmbientField {
       p = Math.max(0.18, Math.abs(M)),
       b = c.size,
       A = 0.65 + 0.35 * Math.max(0, M);
-    ((d *= (X ? 0.5 : 0.62) * A * (0.55 + 0.45 * c.z)),
+    ((d *= (X ? 0.72 : 0.92) * A * (0.65 + 0.35 * c.z)),
       i.save(),
       i.translate(u, f),
       i.rotate(c.rot),

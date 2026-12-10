@@ -3748,3 +3748,51 @@ button.ib:hover {
   font: 500 9.5px var(--mono);
   color: var(--t4);
 }
+
+/* ============================================================
+   polish: legibility, thinking chain, responsive approval
+   ============================================================ */
+
+.thread { gap: 38px; }
+.act { font-size: 14px; height: 26px; gap: 12px; }
+.act .ic { width: 24px; height: 24px; }
+.atx { line-height: 26px; }
+.act .tm { font-size: 11.5px; color: var(--t3); }
+.act.live .tm { color: var(--t2); }
+.chips { gap: 7px; margin-top: 9px; }
+.chip { height: 24px; padding: 0 9px 0 7px; font-size: 12px; color: var(--t2); background: var(--s1); }
+.chip.on { color: var(--t1); background: var(--s2); }
+.plan { gap: 4px; }
+.pi { height: 26px; font-size: 13px; }
+.pbar { width: 64px; height: 5px; margin: 0 10px; }
+.pbar i { width: 10px; height: 4px; }
+.answer { font-size: 15px; line-height: 1.8; }
+.umsg { font-size: 14.5px; line-height: 1.65; }
+.title { font-size: 13px; color: var(--t2); }
+.title .crumb { color: var(--t3); }
+.title .crumb.cur { color: var(--t2); }
+.foot { font-size: 12px; color: var(--t3); }
+.sidein { font-size: 13.5px; }
+.item .meta { font-size: 11.5px; color: var(--t3); }
+.item .sub { font-size: 11.5px; }
+.grp { font-size: 11.5px; color: var(--t3); }
+.thought { font-size: 13px; line-height: 22px; }
+.tprev { font-size: 12px; }
+.term { font-size: 12.5px; }
+.pset { max-height: calc(100vh - 180px); overflow-y: auto; }
+.pset .prow { min-height: 34px; }
+.pset .seg button { padding: 3px 7px; }
+
+/* 审批面板：窄窗口不再被绝对定位挤爆 */
+.appr .ds { max-width: 100%; white-space: normal; }
+@media (max-width: 1200px) {
+  .appr { padding: 14px 14px 12px 18px; }
+  .appr .btns { position: static; margin-top: 12px; justify-content: flex-end; flex-wrap: wrap; }
+  .appr .cmd { white-space: normal; }
+}
+
+/* 窄窗口：左右栏自动收起后，保证对话区最小可读宽度 */
+@media (max-width: 980px) {
+  .win { inset: 14px 16px; }
+  .title { padding-left: 14px; }
+}

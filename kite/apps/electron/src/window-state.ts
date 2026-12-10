@@ -9,7 +9,7 @@ export interface Rect { x: number; y: number; width: number; height: number }
 export interface WindowState { x?: number; y?: number; width: number; height: number; maximized: boolean }
 
 export const DEFAULT_STATE: WindowState = { width: 1440, height: 900, maximized: false };
-export const MIN_SIZE = { width: 960, height: 620 };
+export const MIN_SIZE = { width: 1080, height: 700 };
 
 export function loadWindowState(file: string): WindowState {
   try {
