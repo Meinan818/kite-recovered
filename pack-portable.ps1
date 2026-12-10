@@ -1,4 +1,4 @@
-param(
+﻿param(
   [string]$Runtime = "E:\LITE\Kite-0.0.1-win-x64",
   [string]$Out = "$PSScriptRoot\work\release"
 )
