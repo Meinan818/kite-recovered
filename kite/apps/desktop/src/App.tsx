@@ -524,7 +524,7 @@ export function App() {
           <div className="scroll" ref={scroller} style={{ visibility: sent ? "visible" : "hidden" }}>
             <div className="thread" style={{ width: cw }}>
               {s.turns.map((turn, i) => (
-                <TurnView key={turn.id} turn={turn} t={t} latest={i === s.turns.length - 1} changes={s.changes} changesAt={s.changesAt} browser={s.browser} 
+                <TurnView key={turn.id} turn={turn} t={t} latest={i === s.turns.length - 1} changes={s.changes} changesAt={s.changesAt} browser={s.browser} waiting={!!s.approval}
                   ui={{
                     expanded: u.expanded, toggle: (id) => { if (u.expanded.has(id)) u.expanded.delete(id); else u.expanded.add(id); },
                     folds: u.folds, fold: (id, open) => { u.folds.set(id, { open, at: now() }); act(); },
