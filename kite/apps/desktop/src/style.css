@@ -4141,3 +4141,10 @@ button.item.on:hover { background: var(--s2); color: var(--t1); }
 .wtbtns { display: flex; gap: 6px; justify-content: flex-end; }
 .wtbtns .b.sm { height: 26px; padding: 0 9px; }
 .wtbtns .b.danger { color: var(--del); }
+/* 会话操作菜单 */
+.sessmenu-bg { position: fixed; inset: 0; z-index: 60; }
+.sessmenu { position: fixed; width: 164px; padding: 6px; display: flex; flex-direction: column; gap: 2px; border-radius: 10px; background: var(--s2); box-shadow: 0 12px 36px rgba(0,0,0,.45); }
+.smname { padding: 5px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--t3); }
+.sessmenu button { padding: 7px 9px; border-radius: 7px; text-align: left; font-size: 12.5px; color: var(--t2); }
+.sessmenu button:hover { background: var(--s1); }
+.sessmenu button.danger { color: var(--del); }

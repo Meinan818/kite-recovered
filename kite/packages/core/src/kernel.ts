@@ -15,7 +15,7 @@ import {
 } from "./goal.ts";
 import { sandboxNote } from "./sandbox.ts";
 import { newSession, type Session } from "./session.ts";
-import { titleOf, type SessionSnapshot } from "./store.ts";
+import { cleanSessionTitle, titleOf, type SessionSnapshot } from "./store.ts";
 import { forkMessages, forkTitleOf, isTurnStartMessage, turnStartIndexes } from "./fork.ts";
 import { planTool, PLAN_TOOL, enterPlan, leavePlan, rejectPlan, inheritPlan } from "./plan.ts";
 import { contextLimitForModel } from "./model-limit.ts";
@@ -429,6 +429,15 @@ export class Kernel implements KernelLike {
       ...(s.queue.length ? { queue: [...s.queue] } : {}),
       ...(s.planItems?.length ? { planItems: structuredClone(s.planItems) } : {}),
     };
+  }
+
+  /** 重命名正在内核里跑的会话：立即改内存标题并发 session.updated（桌面不用刷新就能看到） */
+  renameSession(sessionId: string, title: string): string | undefined {
+    const s = this.sessions.get(sessionId);
+    if (!s) return undefined;
+    s.title = cleanSessionTitle(title);
+    this.emitSettings(s);
+    return s.title;
   }
 
   /** 从快照恢复一个会话（沿用原 id，所以继续存盘会覆盖同一个文件）。已存在同 id 的会话时直接返回它。 */

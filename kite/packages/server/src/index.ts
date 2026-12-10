@@ -174,6 +174,26 @@ export function createServer(opts: ServerOptions): http.Server {
         const list = opts.store ? await opts.store.list(url.searchParams.get("cwd") ?? undefined) : [];
         return json(200, { sessions: list.map((x) => ({ id: x.id, title: x.title, cwd: x.cwd, model: x.model, savedAt: x.savedAt, turns: turnStartIndexes(x.messages).length, ...(x.forkedFrom ? { forkedFrom: x.forkedFrom } : {}) })) });
       }
+      if (req.method === "POST" && url.pathname === "/api/session/rename") {
+        if (!opts.store) return json(400, { error: "会话存盘未开启" });
+        const body = JSON.parse(await readBody(req)) as { sessionId?: unknown; title?: unknown };
+        const id = typeof body.sessionId === "string" ? body.sessionId : "";
+        const title = typeof body.title === "string" ? body.title.trim() : "";
+        if (!id || !title) return json(400, { error: "sessionId/title required" });
+        const live = kernel.renameSession(id, title);
+        if (live !== undefined) {
+          await opts.store.save(kernel.snapshot(id));
+          return json(200, { ok: true, title: live });
+        }
+        return (await opts.store.rename(id, title)) ? json(200, { ok: true, title }) : json(404, { error: `没有这个会话：${id}` });
+      }
+      if (req.method === "POST" && url.pathname === "/api/session/delete") {
+        if (!opts.store) return json(400, { error: "会话存盘未开启" });
+        const body = JSON.parse(await readBody(req)) as { sessionId?: unknown };
+        const id = typeof body.sessionId === "string" ? body.sessionId : "";
+        if (!id) return json(400, { error: "sessionId required" });
+        return (await opts.store.remove(id)) ? json(200, { ok: true }) : json(404, { error: `没有这个会话：${id}` });
+      }
       // 右栏闭环：文件树（递归）/ 读文件 / autoVerify 探测 / 用户终端。全部锁在允许根内，令牌照旧
       if (req.method === "GET" && url.pathname === "/api/tree") {
         const p = path.resolve(url.searchParams.get("path") ?? process.cwd());

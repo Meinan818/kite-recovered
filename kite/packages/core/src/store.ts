@@ -52,6 +52,11 @@ export function titleOf(messages: ChatMessage[]): string {
   return chars.length > 40 ? chars.slice(0, 40).join("") + "…" : text || "（空会话）";
 }
 
+/** 会话标题统一清洗：去首尾空白、限 120 字，空标题回落“未命名会话” */
+export function cleanSessionTitle(title: string): string {
+  return title.trim().slice(0, 120) || "未命名会话";
+}
+
 export class SessionStore {
   private readonly dir: string;
   constructor(dir: string) { this.dir = dir; }
@@ -108,4 +113,22 @@ export class SessionStore {
 
   /** 某个目录下最近的一次会话（`kite -c` 用） */
   async latest(cwd: string): Promise<SessionSnapshot | undefined> { return (await this.list(cwd))[0]; }
+
+  /** 删除会话及其冻结快照；不存在返回 false */
+  async remove(id: string): Promise<boolean> {
+    const exists = await this.load(id);
+    if (!exists) return false;
+    await rm(this.file(id), { force: true });
+    await rm(this.frozenFile(id), { force: true });
+    return true;
+  }
+
+  /** 重命名会话标题并立即存盘；不存在返回 false */
+  async rename(id: string, title: string): Promise<boolean> {
+    const snap = await this.load(id);
+    if (!snap) return false;
+    snap.title = cleanSessionTitle(title);
+    await this.save(snap);
+    return true;
+  }
 }

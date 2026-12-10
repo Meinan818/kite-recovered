@@ -92,6 +92,7 @@ export function App() {
   const [realSessions, setRealSessions] = useState<{ id: string; title: string; cwd: string; savedAt?: number; turns?: number }[]>([]);
   const [realTree, setRealTree] = useState<string[]>([]);
   const [closedProjects, setClosedProjects] = useState<Set<string>>(new Set());
+  const [sessMenu, setSessMenu] = useState<{ id: string; name: string; x: number; y: number } | undefined>(undefined);
   // 右栏闭环状态：文件查看器 / 用户终端 / autoVerify（默认开）
   const [fileView, setFileView] = useState<{ path: string; content?: string; size?: number; binary?: boolean; truncated?: boolean; error?: string; loading?: boolean } | undefined>(undefined);
   const [userTerm, setUserTerm] = useState<{ command: string; output: string; running: boolean; exitCode?: number | null } | undefined>(undefined);
@@ -488,6 +489,24 @@ export function App() {
         force();
       })
       .catch((e) => toast(`打开会话失败：${e instanceof Error ? e.message : e}`, true));
+  };
+  const renameSession = (id: string, name: string) => {
+    if (DEMO) { toast("演示数据不能重命名"); return; }
+    const title = window.prompt("新的会话名", name)?.trim();
+    if (!title) return;
+    void fetch(`${apiBase()}/api/session/rename${apiQ("?")}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: id, title }) })
+      .then(async (r) => { const j = await r.json().catch(() => ({})) as { error?: string }; if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`); })
+      .then(() => { setRealSessions((prev) => prev.map((x) => x.id === id ? { ...x, title } : x)); toast("会话已重命名"); })
+      .catch((e) => toast(`重命名失败：${e instanceof Error ? e.message : e}`, true));
+  };
+  const deleteSession = (id: string, name: string) => {
+    if (DEMO) { toast("演示数据不能删除"); return; }
+    if (id === sid.current) { toast("当前会话不能删除，先新开一个对话", true); return; }
+    if (!window.confirm(`删除会话「${name}」？这会删除存盘和冻结快照，不可恢复。`)) return;
+    void fetch(`${apiBase()}/api/session/delete${apiQ("?")}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: id }) })
+      .then(async (r) => { const j = await r.json().catch(() => ({})) as { error?: string }; if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`); })
+      .then(() => { setRealSessions((prev) => prev.filter((x) => x.id !== id)); setSessMenu(undefined); toast("会话已删除"); })
+      .catch((e) => toast(`删除失败：${e instanceof Error ? e.message : e}`, true));
   };
   /** 会话分叉：服务端分叉并存盘后打开新会话；原会话保留，文件不回滚（turnIndex 缺席整段复制） */
   const forkSession = (id: string, turnIndex?: number) => {
@@ -986,7 +1005,7 @@ export function App() {
                         <div key={x.id} className="item" title={`${x.name}${x.meta ? ` · ${x.meta}` : ""}`}>
                           <span className={"dot" + (x.state === "review" ? " rev" : "")} />
                           <button className="nm" style={{ textAlign: "left" }} onClick={() => openSession(x.id!)} title="打开这个会话">{x.name}</button>
-                          <button className="sessfork" onClick={() => forkSession(x.id!)} title="复制为新会话打开，原会话保留不动，文件不回滚">⋯</button>
+                          <button className="sessfork" onClick={(e) => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); setSessMenu({ id: x.id!, name: x.name, x: Math.min(innerWidth - 188, r.right - 160), y: Math.min(innerHeight - 170, r.bottom + 4) }); }} title="会话操作：重命名 / 删除 / 复制">⋯</button>
                         </div>
                       ) : (
                         <div key={x.name} className="item" title="演示数据">
@@ -1248,6 +1267,17 @@ export function App() {
       </>}
       {openError && <div className="toast err" style={{ transform: "translateX(-50%)" }}><Icon name="warning" size={13} color={THEME.del} /><Rich text={openError} /><button className="chip" onClick={newChat}>新对话</button></div>}
       {setupOpen && <Setup onClose={closeSetup} />}
+      {sessMenu && (
+        <div className="sessmenu-bg" onClick={() => setSessMenu(undefined)}>
+          <div className="sessmenu" style={{ left: sessMenu.x, top: sessMenu.y }} onClick={(e) => e.stopPropagation()}>
+            <div className="smname" title={sessMenu.name}>{sessMenu.name}</div>
+            <button onClick={() => { const m = sessMenu; setSessMenu(undefined); openSession(m.id); }}>打开</button>
+            <button onClick={() => { const m = sessMenu; setSessMenu(undefined); renameSession(m.id, m.name); }}>重命名</button>
+            <button onClick={() => { const m = sessMenu; setSessMenu(undefined); forkSession(m.id); }}>复制为新会话</button>
+            <button className="danger" onClick={() => { const m = sessMenu; setSessMenu(undefined); deleteSession(m.id, m.name); }}>删除</button>
+          </div>
+        </div>
+      )}
     </>
   );
 }
