@@ -43,6 +43,8 @@ test("会话管理：运行中会话改名立即生效并落盘；存盘会话�
     await store.save(kernel.snapshot(other.sessionId));
     assert.equal((await post(base, "/api/session/delete", { sessionId: other.sessionId })).status, 200);
     assert.equal(await store.load(other.sessionId), undefined);
+    const live = await (await fetch(base + "/api/live")).json() as { sessions: { id: string }[] };
+    assert.ok(!live.sessions.some((s) => s.id === other.sessionId), "运行态也一起删掉");
 
     assert.equal((await post(base, "/api/session/rename", { sessionId: "missing", title: "x" })).status, 404);
     assert.equal((await post(base, "/api/session/delete", { sessionId: "missing" })).status, 404);

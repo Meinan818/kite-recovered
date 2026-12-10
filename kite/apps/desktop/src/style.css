@@ -4150,6 +4150,16 @@ button.item.on:hover { background: var(--s2); color: var(--t1); }
 .sessmenu button { padding: 7px 9px; border-radius: 7px; text-align: left; font-size: 12.5px; color: var(--t2); }
 .sessmenu button:hover { background: var(--s1); }
 .sessmenu button.danger { color: var(--del); }
+/* 内置确认/重命名弹窗：Electron 不支持 window.prompt，也不依赖系统 confirm */
+.dlg-bg { position: fixed; inset: 0; z-index: 70; display: grid; place-items: center; background: rgba(0,0,0,.36); }
+.dlg { width: 320px; padding: 16px; display: flex; flex-direction: column; gap: 12px; border-radius: 12px; background: var(--s2); box-shadow: 0 18px 48px rgba(0,0,0,.5); }
+.dlg b { font-size: 13px; color: var(--t1); }
+.dlg p { margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--t2); }
+.dlg input { height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; outline: none; background: var(--s1); color: var(--t1); font-size: 13px; }
+.dlg input:focus { border-color: var(--acc); }
+.dlgbtns { display: flex; justify-content: flex-end; gap: 8px; }
+.dlgbtns .b.sm { height: 28px; padding: 0 12px; }
+.dlgbtns .b.danger { color: var(--del); }
 
 /* 设置 → 外观：季节感氛围开关（样式同桌宠浮层的 .tog） */
 .setup-prow { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; height: 32px; font-size: 13px; color: var(--t2); }

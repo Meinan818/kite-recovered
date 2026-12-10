@@ -25,3 +25,15 @@ test("SessionStore：重命名写回标题，删除同时清掉主文件和冻�
     assert.equal(await store.remove("s1"), false);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("SessionStore：同一会话并发存盘不会抢临时文件/写坏主文件", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kite-store-race-"));
+  const store = new SessionStore(dir);
+  try {
+    await Promise.all(Array.from({ length: 30 }, (_, i) => store.save(snap("race", `标题${i}`))));
+    const got = await store.load("race");
+    assert.ok(got, "并发写完后必须还能读回完整会话");
+    assert.match(got!.title, /标题\d/);
+    assert.equal(got!.messages.length, 1);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

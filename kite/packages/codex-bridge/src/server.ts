@@ -1,0 +1,173 @@
+/**
+ * codex-bridge 的 HTTP 服务
+ * ------------------------------------------------------------
+ * 对外：POST /v1/responses（stream=true → SSE；stream=false → 一次性 JSON）
+ *       GET  /v1/models    （Codex 偶尔会查模型列表，回一个最小列表）
+ * 对内：@kite/providers 的适配器（默认 openai-chat → DeepSeek chat/completions）
+ *
+ * 只监听 127.0.0.1，端口默认 0（系统分配随机端口），启动后从返回值拿真实地址。
+ * 设置 authToken 时要求请求头 Authorization: Bearer <token>，防止本机其它进程蹭用。
+ */
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { createProvider, type Provider, type ProviderConfig } from "@kite/providers";
+import { effortOf, toChat, type SystemMode } from "./convert.ts";
+import { mapError } from "./errors.ts";
+import type { ResponsesRequest } from "./responses-types.ts";
+import { ResponseBuilder } from "./stream.ts";
+
+export interface BridgeOptions {
+  /** 上游：直接给 Provider 实例，或给配置让桥自己建 */
+  provider?: Provider;
+  upstream?: ProviderConfig;
+  /** 覆盖 Codex 传来的 model 名（Codex 那边的名字只是个标签，真正发给上游的是这个） */
+  upstreamModel?: string;
+  /** 多条 developer/system 的处理方式；不填时 anthropic 上游默认 merge，其余 keep */
+  systemMode?: SystemMode;
+  /** 监听端口，默认 0 = 随机 */
+  port?: number;
+  /** 本地鉴权 token；Codex 通过 config.toml 的 env_key 带上 */
+  authToken?: string;
+  /** 日志回调（不传就不打印） */
+  log?: (line: string) => void;
+}
+
+export interface BridgeHandle {
+  /** 例如 http://127.0.0.1:53121/v1 —— 直接写进 config.toml 的 base_url */
+  baseUrl: string;
+  port: number;
+  close(): Promise<void>;
+}
+
+const MAX_BODY = 64 * 1024 * 1024;
+
+export async function startBridge(opts: BridgeOptions): Promise<BridgeHandle> {
+  const provider = opts.provider ?? (opts.upstream ? createProvider(opts.upstream) : undefined);
+  if (!provider) throw new Error("codex-bridge：必须提供 provider 或 upstream 配置");
+  const systemMode: SystemMode = opts.systemMode ?? (opts.upstream?.kind === "anthropic" ? "merge" : "keep");
+  const log = opts.log;
+
+  // 正在进行的上游请求：关闭桥时一起中止
+  const inflight = new Set<AbortController>();
+
+  const server = http.createServer((req, res) => {
+    const url = (req.url ?? "").split("?")[0] ?? "";
+    if (opts.authToken && req.headers.authorization !== `Bearer ${opts.authToken}`) {
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { code: "unauthorized", message: "bridge token 不对" } }));
+      return;
+    }
+    if (req.method === "GET" && url.endsWith("/models")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ object: "list", data: [{ id: opts.upstreamModel ?? "kite-model", object: "model" }] }));
+      return;
+    }
+    if (req.method !== "POST" || !url.endsWith("/responses")) {
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { code: "not_found", message: `不支持 ${req.method} ${url}` } }));
+      return;
+    }
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on("data", (d: Buffer) => {
+      size += d.length;
+      if (size > MAX_BODY) { req.destroy(); return; }
+      chunks.push(d);
+    });
+    req.on("end", () => {
+      let body: ResponsesRequest;
+      try {
+        body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as ResponsesRequest;
+      } catch {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { code: "invalid_request", message: "请求体不是合法 JSON" } }));
+        return;
+      }
+      const ac = new AbortController();
+      inflight.add(ac);
+      // 客户端（Codex）断开就中止上游
+      res.on("close", () => ac.abort());
+      void handleResponses(body, res, { provider, systemMode, upstreamModel: opts.upstreamModel, log, signal: ac.signal })
+        .finally(() => inflight.delete(ac));
+    });
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(opts.port ?? 0, "127.0.0.1", () => resolve());
+  });
+  const port = (server.address() as AddressInfo).port;
+  const baseUrl = `http://127.0.0.1:${port}/v1`;
+  log?.(`[bridge] 监听 ${baseUrl}/responses（system=${systemMode}）`);
+
+  return {
+    baseUrl,
+    port,
+    close: () => new Promise<void>((resolve) => {
+      for (const ac of inflight) ac.abort();
+      server.close(() => resolve());
+      server.closeAllConnections();
+    }),
+  };
+}
+
+interface HandleCtx {
+  provider: Provider;
+  systemMode: SystemMode;
+  upstreamModel: string | undefined;
+  log: ((line: string) => void) | undefined;
+  signal: AbortSignal;
+}
+
+/** 处理一次 /v1/responses 请求（导出给测试用） */
+export async function handleResponses(req: ResponsesRequest, res: http.ServerResponse, ctx: HandleCtx): Promise<void> {
+  const { messages, tools, customTools } = toChat(req, { systemMode: ctx.systemMode });
+  const model = req.model ?? "kite-model";
+  const stream = req.stream !== false;
+  let seq = 0;
+  const builder = new ResponseBuilder({
+    model,
+    customTools,
+    emit: (type, data) => {
+      if (!stream || res.writableEnded) return;
+      res.write(`event: ${type}\ndata: ${JSON.stringify({ type, sequence_number: seq++, ...data })}\n\n`);
+    },
+  });
+  ctx.log?.(`[bridge] ${builder.id} model=${model}→${ctx.upstreamModel ?? model} msgs=${messages.length} tools=${tools.length} effort=${req.reasoning?.effort ?? "-"}`);
+
+  if (stream) {
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+    builder.start();
+  }
+  try {
+    const effort = effortOf(req);
+    const upstream = ctx.provider.stream({
+      model: ctx.upstreamModel ?? model,
+      messages,
+      tools,
+      ...(effort ? { effort } : {}),
+      ...(req.max_output_tokens ? { maxTokens: req.max_output_tokens } : {}),
+      signal: ctx.signal,
+    });
+    for await (const ev of upstream) builder.push(ev);
+    const final = builder.complete();
+    const u = final.usage;
+    ctx.log?.(`[bridge] ${builder.id} 完成 items=${final.output.map((o) => o.type).join(",")} in=${u?.input_tokens ?? 0} cached=${u?.input_tokens_details.cached_tokens ?? 0} out=${u?.output_tokens ?? 0}`);
+    if (stream) res.end();
+    else {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(final));
+    }
+  } catch (e) {
+    if (ctx.signal.aborted) { if (!res.writableEnded) res.end(); return; }
+    const err = mapError(e);
+    ctx.log?.(`[bridge] ${builder.id} 上游出错 ${err.code}: ${err.message}`);
+    if (stream) {
+      builder.fail({ code: err.code, message: err.message });
+      res.end();
+    } else {
+      res.writeHead(err.status, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { code: err.code, message: err.message, type: err.code } }));
+    }
+  }
+}

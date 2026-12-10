@@ -1,0 +1,15 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "composite": false,
+    "declaration": false,
+    "types": ["node"],
+    // 生成的协议类型（src/protocol）用无扩展名的相对 import，NodeNext 不认；
+    // 改用 Bundler 解析。这些 import 全是 import type，运行时会被擦除，不影响 node 直接跑。
+    "module": "ESNext",
+    "moduleResolution": "Bundler"
+  },
+  "include": ["src", "test"]
+}

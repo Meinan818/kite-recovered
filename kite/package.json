@@ -11,7 +11,7 @@
   "scripts": {
     "build": "npm run typecheck && npm run build -w @kite/electron",
     "test": "node scripts/test-all.mjs",
-    "typecheck": "tsc -p packages/assets && tsc -p packages/protocol && tsc -p packages/providers && tsc -p packages/tools && tsc -p packages/core && tsc -p packages/server && tsc -p apps/cli && tsc -p apps/desktop && tsc -p apps/electron && tsc -p evals"
+    "typecheck": "tsc -p packages/assets && tsc -p packages/protocol && tsc -p packages/providers && tsc -p packages/codex-bridge && tsc -p packages/codex-host && tsc -p packages/tools && tsc -p packages/core && tsc -p packages/server && tsc -p apps/cli && tsc -p apps/desktop && tsc -p apps/electron && tsc -p evals"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",

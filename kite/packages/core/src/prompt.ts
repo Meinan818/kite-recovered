@@ -31,9 +31,8 @@ const OS_LABEL: Record<string, string> = { win32: "Windows", darwin: "macOS", li
  * Windows 是 cmd.exe（cmd 语法，不是 PowerShell），其他系统是 /bin/sh。
  */
 export function describeShell(platform: string = process.platform): string {
-  const { cmd } = shellFor("", platform);
-  if (platform === "win32") return `${cmd}（cmd 语法，不是 PowerShell；命令写法按 cmd 来）`;
-  return `${cmd}（POSIX sh 语法）`;
+  if (platform === "win32") return "cmd.exe（cmd 语法，不是 PowerShell；命令写法按 cmd 来）";
+  return `${shellFor("", platform).cmd}（POSIX sh 语法）`;
 }
 
 export interface SystemPromptOptions {
@@ -64,6 +63,7 @@ export function systemPrompt(cwd: string, opts: SystemPromptOptions = {}): strin
     `- 今天日期：${date}`,
     `- 审批档位：${permission.label}`,
     PERMISSION_LINES,
+    "- 浏览器工具：browser_open / browser_snapshot / browser_click / browser_type 用本机 Edge/Chrome 的临时 profile（不共享用户登录态，需要登录的页面用不了）；验证网页 UI 用它，只读文档正文用 web_fetch。",
   ].join("\n");
   return FIXED_PROMPT + "\n\n" + env + (agents ? `\n\n以下是项目说明（AGENTS.md），请遵守：\n\n${agents}` : "");
 }

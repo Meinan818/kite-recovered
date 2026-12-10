@@ -1,0 +1,13 @@
+@kite/codex-host — license notes
+================================
+Kite's own code in this package (src/*.ts outside src/protocol/, test/, scripts/) is
+GPL-3.0-only, like the rest of Kite (see LICENSE at the repository root).
+
+Third-party material from OpenAI Codex (Apache-2.0), each with its LICENSE and NOTICE
+next to it:
+  - src/protocol/        generated protocol types (codex app-server generate-ts, 0.175.0)
+  - resources/           Codex default system prompt (codex-default-instructions.md)
+
+The codex binary itself is not in this package. In development it comes from the npm
+package @openai/codex (devDependency); packaged builds ship it under resources/codex/
+together with its LICENSE/NOTICE and bundled third-party licenses.

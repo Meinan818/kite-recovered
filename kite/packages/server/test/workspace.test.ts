@@ -78,6 +78,15 @@ test("终端会话：起命令看输出、长驻服务能停、退出码如实",
   tm.stop(svc.id);
   await tm.wait(svc.id, 5000);
   assert.equal(tm.poll(svc.id, 0).running, false);
+
+  // 交互输入：真 PTY 能收到回车（管道回退也能写 stdin）
+  const script = `process.stdout.write('ready\\n');process.stdin.once('data',d=>{process.stdout.write('got:'+d.toString().trim());process.exit(0)})`;
+  const inter = tm.start(root, `node -e "${script}"`);
+  for (let i = 0; i < 20 && !/ready/.test(tm.poll(inter.id, 0).output); i++) await new Promise((r) => setTimeout(r, 100));
+  assert.match(tm.poll(inter.id, 0).output, /ready/);
+  tm.input(inter.id, "hello\n");
+  await tm.wait(inter.id, 5000);
+  assert.match(tm.poll(inter.id, 0).output, /got:hello/);
   tm.stopAll();
 });
 

@@ -106,6 +106,11 @@ export function App() {
   const [realTree, setRealTree] = useState<string[]>([]);
   const [closedProjects, setClosedProjects] = useState<Set<string>>(new Set());
   const [sessMenu, setSessMenu] = useState<{ id: string; name: string; x: number; y: number } | undefined>(undefined);
+  const [sessDialog, setSessDialog] = useState<
+    | { kind: "rename"; id: string; name: string; value: string }
+    | { kind: "delete"; id: string; name: string }
+    | undefined
+  >(undefined);
   // 右栏闭环状态：文件查看器 / 用户终端 / autoVerify（默认开）
   const [fileView, setFileView] = useState<{ path: string; content?: string; size?: number; binary?: boolean; truncated?: boolean; error?: string; loading?: boolean } | undefined>(undefined);
   const [userTerm, setUserTerm] = useState<{ command: string; output: string; running: boolean; exitCode?: number | null } | undefined>(undefined);
@@ -263,6 +268,13 @@ export function App() {
   const stopUserCommand = () => {
     const id = userTermRef.current?.id; if (!id) return;
     void fetch(`${apiBase()}/api/term/stop${apiQ()}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id }) }).catch(() => {});
+  };
+  const sendUserTermInput = (text: string) => {
+    const id = userTermRef.current?.id;
+    if (!id || !text) return;
+    void fetch(`${apiBase()}/api/term/input${apiQ()}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, text }) })
+      .then(async (r) => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error ?? `内核返回 ${r.status}`); })
+      .catch((e) => toast(`输入失败：${e instanceof Error ? e.message : e}`, true));
   };
   const toggleAutoVerify = () => {
     const next = !autoVerifyRef.current;
@@ -524,7 +536,7 @@ export function App() {
   };
   const renameSession = (id: string, name: string) => {
     if (DEMO) { toast("演示数据不能重命名"); return; }
-    const title = window.prompt("新的会话名", name)?.trim();
+    const title = name.trim();
     if (!title) return;
     void fetch(`${apiBase()}/api/session/rename${apiQ("?")}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: id, title }) })
       .then(async (r) => { const j = await r.json().catch(() => ({})) as { error?: string }; if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`); })
@@ -533,11 +545,15 @@ export function App() {
   };
   const deleteSession = (id: string, name: string) => {
     if (DEMO) { toast("演示数据不能删除"); return; }
-    if (id === sid.current) { toast("当前会话不能删除，先新开一个对话", true); return; }
-    if (!window.confirm(`删除会话「${name}」？这会删除存盘和冻结快照，不可恢复。`)) return;
+    if (id === sid.current && sRef.current.busy) { toast("当前回合还在进行，等它结束或中断后再删除", true); return; }
     void fetch(`${apiBase()}/api/session/delete${apiQ("?")}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: id }) })
       .then(async (r) => { const j = await r.json().catch(() => ({})) as { error?: string }; if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`); })
-      .then(() => { setRealSessions((prev) => prev.filter((x) => x.id !== id)); setSessMenu(undefined); toast("会话已删除"); })
+      .then(() => {
+        setRealSessions((prev) => prev.filter((x) => x.id !== id));
+        setSessMenu(undefined);
+        toast("会话已删除");
+        if (id === sid.current) newChat();
+      })
       .catch((e) => toast(`删除失败：${e instanceof Error ? e.message : e}`, true));
   };
   /** 会话分叉：服务端分叉并存盘后打开新会话；原会话保留，文件不回滚（turnIndex 缺席整段复制） */
@@ -742,6 +758,13 @@ export function App() {
   };
   const openPset = () => { const at = now(); act(); closePop(); closeMenu(); u.pset = { open: true, at, closeAt: -9 }; };
   const closePset = () => { if (u.pset.open) { u.pset.open = false; u.pset.closeAt = now(); } };
+  const openSettings = () => {
+    act();
+    // 0.0.2：真模式先开「模型服务」（里面有“更多设置”进项目设置、桌宠入口）；演示模式开桌宠设置
+    if (!DEMO) setMsvcOpen(true);
+    else if (u.pset.open) closePset();
+    else openPset();
+  };
   const openPop = () => { const at = now(); act(); closeMenu(); u.pop = { open: true, at, closeAt: -9, last: at, changed: false }; };
   const closePop = () => { if (u.pop.open) { u.pop.open = false; u.pop.closeAt = now(); } };
 
@@ -793,6 +816,10 @@ export function App() {
     const k = (e: KeyboardEvent) => {
       if (isComposingKey(e)) return; // 输入法组词中：回车是选词，不发送/不批准/不确认
       act();
+      if (document.querySelector(".dlg-bg")) {
+        if (e.key === "Escape") { e.preventDefault(); setSessDialog(undefined); }
+        return; // 弹窗自己处理键盘，别让 Ctrl+N 等在背后开新会话
+      }
       const mod = e.ctrlKey || e.metaKey, key = e.key.toLowerCase();
       if (mod && key === "k") { e.preventDefault(); if (u.pal.open) closePal(); else openPal(); return; }
       if (mod && key === "p") { e.preventDefault(); if (!u.pal.open) openPal(); return; }
@@ -800,6 +827,7 @@ export function App() {
       if (mod && key === "b") { e.preventDefault(); toggleSide("left", true); return; }
       if (mod && key === "j") { e.preventDefault(); toggleSide("right", true); return; }
       if (mod && key === "n") { e.preventDefault(); newChat(); return; }
+      if (mod && e.key === ",") { e.preventDefault(); openSettings(); return; }
       if (u.menu.open) {
         const n = models.length;
         if (!n) return;
@@ -1021,14 +1049,15 @@ export function App() {
     { id: "c-left", group: "命令", title: "切换左栏", icon: "sideL", kbd: ["Ctrl", "B"], run: () => toggleSide("left", true) },
     { id: "c-right", group: "命令", title: "切换右栏", icon: "sideR", kbd: ["Ctrl", "J"], run: () => toggleSide("right", true) },
     { id: "c-model", group: "命令", title: "切换模型", sub: model, icon: "model", run: () => openMenu() },
+    { id: "c-settings", group: "命令", title: "设置", sub: "模型 / 项目 / 桌宠", icon: "gear", kbd: ["Ctrl", ","], run: openSettings },
     { id: "c-effort", group: "命令", title: "思考强度", sub: LEVELS[li]![0], icon: "lightning", kbd: ["Tab"], run: () => openPop() },
     { id: "c-compact", group: "命令", title: "压缩上下文", sub: "手动 /compact", icon: "file", run: () => { if (DEMO) toast("演示模式不能压缩"); else send({ type: "session.compact", sessionId: sid.current }); } },
     { id: "c-pets", group: "命令", title: "桌宠设置", sub: "/pets", icon: "gear", run: () => setTimeout(openPset, 120) },
     { id: "c-theme", group: "命令", title: u.theme.name === "dark" ? "切到浅色主题" : "切到深色主题", icon: u.theme.name === "dark" ? "sun" : "moon", run: () => setTimeout(flipTheme, 200) },
     { id: "c-diff", group: "命令", title: "查看改动", sub: s.changes.length ? `${s.changes.length} 个文件` : undefined, icon: "diff", run: () => { openSide("right"); setTab(2, now(), true); } },
     { id: "c-term", group: "命令", title: "打开终端", icon: "term", run: () => { openSide("right"); setTab(3, now(), true); } },
+    { id: "c-browser", group: "命令", title: "浏览器（实时网页）", sub: DEMO ? "演示截图" : "让 Kite 打开网页/验证 UI", icon: "globe", run: () => { openSide("right"); setTab(1, now(), true); } },
     { id: "c-worktree", group: "命令", title: "并行任务（Worktree）", icon: "branch", run: () => { openSide("right"); setTab(5, now(), true); } },
-    ...(DEMO ? [{ id: "c-web", group: "命令" as const, title: "打开浏览器（演示）", icon: "globe" as const, run: () => { openSide("right"); setTab(1, now(), true); } }] : []),
     { id: "c-goal", group: "命令", title: s.goal ? `目标：${s.goal.text.slice(0, 20)}` : "设目标（先在输入框写目标）", sub: s.goal ? GOAL_STATUS_LABEL[s.goal.status] : "自动续跑到完成", icon: "checkCircle", run: () => { if (!s.goal) setGoalFromInput(); else ta.current?.focus(); } },
     { id: "c-sandbox", group: "命令", title: "切换沙箱档位", sub: SANDBOX_LABEL[s.sandbox], icon: "shield", run: cycleSandbox },
     { id: "c-skills", group: "命令", title: "技能列表", sub: s.skills.length ? `${s.skills.length} 个` : undefined, icon: "file", run: () => void toggleSkills() },
@@ -1114,7 +1143,7 @@ export function App() {
               </>}
               <div className="grow" />
             </div>
-            <button className="sfoot" title={DEMO ? "桌宠设置" : "设置：模型服务等"} onClick={(e) => { e.stopPropagation(); if (!DEMO) setMsvcOpen(true); else if (u.pset.open) closePset(); else openPset(); }}><Icon name="gear" size={14} color="currentColor" />设置</button>
+            <button className="sfoot" title={DEMO ? "桌宠设置（Ctrl+,）" : "设置：模型服务等（Ctrl+,）"} onClick={(e) => { e.stopPropagation(); openSettings(); }}><Icon name="gear" size={14} color="currentColor" />设置</button>
           </div>
         </aside>
 
@@ -1358,10 +1387,10 @@ export function App() {
               tree={tree} changes={s.changes} changesAt={s.changesAt} browser={s.browser} browsing={browsing}
               term={s.termLines} running={runStep && !s.approval ? { title: runStep.title, at: runStep.startedAt } : undefined}
               termDone={lastRun ? { ok: lastRun.ok, secs: (lastRun.durationMs ?? 0) / 1000 } : undefined}
-              project={project} branch={branch} width={R} focus={u.focusFile} onRevert={revert} onCommit={commit} showBrowser={DEMO}
+              project={project} branch={branch} width={R} focus={u.focusFile} onRevert={revert} onCommit={commit} showBrowser={true}
               checkpoints={checkpoints} onRewind={rewind}
               fileView={fileView} onOpenFile={openFile} onCloseFile={() => setFileView(undefined)}
-              userTerm={userTerm} onRunCommand={(c) => runUserCommand(c)} onStopCommand={stopUserCommand}
+              userTerm={userTerm} onRunCommand={(c) => runUserCommand(c)} onStopCommand={stopUserCommand} onTermInput={sendUserTermInput}
               verify={verify} autoVerify={autoVerify} onToggleAutoVerify={toggleAutoVerify} />
           </div>
         </div>
@@ -1406,9 +1435,35 @@ export function App() {
           <div className="sessmenu" style={{ left: sessMenu.x, top: sessMenu.y }} onClick={(e) => e.stopPropagation()}>
             <div className="smname" title={sessMenu.name}>{sessMenu.name}</div>
             <button onClick={() => { const m = sessMenu; setSessMenu(undefined); openSession(m.id); }}>打开</button>
-            <button onClick={() => { const m = sessMenu; setSessMenu(undefined); renameSession(m.id, m.name); }}>重命名</button>
+            <button onClick={() => { const m = sessMenu; setSessMenu(undefined); setSessDialog({ kind: "rename", id: m.id, name: m.name, value: m.name }); }}>重命名</button>
             <button onClick={() => { const m = sessMenu; setSessMenu(undefined); forkSession(m.id); }}>复制为新会话</button>
-            <button className="danger" onClick={() => { const m = sessMenu; setSessMenu(undefined); deleteSession(m.id, m.name); }}>删除</button>
+            <button className="danger" onClick={() => { const m = sessMenu; setSessMenu(undefined); setSessDialog({ kind: "delete", id: m.id, name: m.name }); }}>删除</button>
+          </div>
+        </div>
+      )}
+      {sessDialog && (
+        <div className="dlg-bg" onClick={() => setSessDialog(undefined)}>
+          <div className="dlg" onClick={(e) => e.stopPropagation()}>
+            {sessDialog.kind === "rename" ? <>
+              <b>重命名会话</b>
+              <input autoFocus value={sessDialog.value} maxLength={120}
+                onChange={(e) => setSessDialog({ ...sessDialog, value: e.target.value })}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing) { const d = sessDialog; setSessDialog(undefined); renameSession(d.id, d.value); }
+                  if (e.key === "Escape") setSessDialog(undefined);
+                }} />
+              <div className="dlgbtns">
+                <button className="b sm" onClick={() => setSessDialog(undefined)}>取消</button>
+                <button className="b sm pri" disabled={!sessDialog.value.trim()} onClick={() => { const d = sessDialog; setSessDialog(undefined); renameSession(d.id, d.value); }}>保存</button>
+              </div>
+            </> : <>
+              <b>删除会话</b>
+              <p>删除「{sessDialog.name}」？这会删除存盘和冻结快照，不可恢复。</p>
+              <div className="dlgbtns">
+                <button className="b sm" onClick={() => setSessDialog(undefined)}>取消</button>
+                <button className="b sm danger" onClick={() => { const d = sessDialog; setSessDialog(undefined); deleteSession(d.id, d.name); }}>删除</button>
+              </div>
+            </>}
           </div>
         </div>
       )}

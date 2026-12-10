@@ -3,9 +3,11 @@
  * 要点：工具调用参数是分片流过来的，按 index 累加，流结束再统一吐出。
  * DeepSeek 的思考原文在 delta.reasoning_content 里。
  */
-import { normalizeEffort, type ChatMessage, type ChatRequest, type Provider, type ProviderConfig, type StreamEvent } from "./types.ts";
+import { normalizeEffort, ProviderError, type ChatMessage, type ChatRequest, type Provider, type ProviderConfig, type StreamEvent } from "./types.ts";
 import { joinUrl, parseArgs, postStream } from "./sse.ts";
 
+/** OpenAI chat 默认输出预算：不传时很多模型只给 4K，写大文件/长 diff 很容易半截截断 */
+export const OPENAI_CHAT_DEFAULT_MAX_TOKENS = 8192;
 
 function safeHost(u: string): string { try { return new URL(u).hostname; } catch { return ""; } }
 
@@ -46,7 +48,10 @@ export function openAIChat(cfg: ProviderConfig): Provider {
         stream_options: { include_usage: true },
       };
       if (req.tools?.length) body.tools = req.tools.map((t) => ({ type: "function", function: t }));
-      if (req.maxTokens) body.max_tokens = req.maxTokens;
+      const maxTokens = req.maxTokens ?? OPENAI_CHAT_DEFAULT_MAX_TOKENS;
+      // 新 OpenAI 推理模型只认 max_completion_tokens；其余兼容接口仍用 max_tokens。
+      if (/^(o\d|gpt-5)/i.test(req.model)) body.max_completion_tokens = maxTokens;
+      else body.max_tokens = maxTokens;
       if (req.effort) {
         const effort = normalizeEffort(req.effort);
         // thinking 开关是 DeepSeek 官方字段，只对官方地址发；中转站只发 reasoning_effort，off 时不发（避免不认识的字段报错）
@@ -55,8 +60,23 @@ export function openAIChat(cfg: ProviderConfig): Provider {
         if (effort !== "off") body.reasoning_effort = effort;
       }
 
-      const sse = await postStream(joinUrl(cfg.baseUrl, "/chat/completions"),
-        { authorization: `Bearer ${cfg.apiKey}`, ...cfg.headers }, body, req.signal);
+      const url = joinUrl(cfg.baseUrl, "/chat/completions");
+      const headers = { authorization: `Bearer ${cfg.apiKey}`, ...cfg.headers };
+      let sse;
+      try {
+        sse = await postStream(url, headers, body, req.signal);
+      } catch (e) {
+        // 中转站/本地网关的兼容兜底：不少实现不认 stream_options、reasoning_effort、
+        // 新的 max_completion_tokens 或显式 max_tokens，直接 400。去掉这些可选字段重试一次，
+        // 核心 messages/tools 原样保留——不是降级能力，只是让“能用的模型”别被可选字段挡在门外。
+        if (!(e instanceof ProviderError) || (e.status !== 400 && e.status !== 422)) throw e;
+        const relaxed: Record<string, unknown> = { ...body };
+        delete relaxed.stream_options;
+        delete relaxed.reasoning_effort;
+        delete relaxed.max_tokens;
+        delete relaxed.max_completion_tokens;
+        sse = await postStream(url, headers, relaxed, req.signal);
+      }
 
       const pending = new Map<number, Pending>();
       let finish: string | undefined;
@@ -73,8 +93,17 @@ export function openAIChat(cfg: ProviderConfig): Provider {
         const choice = j.choices?.[0];
         if (!choice) continue;
         const d = choice.delta ?? {};
-        if (d.reasoning_content) yield { type: "reasoning", text: d.reasoning_content };
+        const reasoningText = typeof d.reasoning_content === "string" ? d.reasoning_content
+          : typeof d.reasoning === "string" ? d.reasoning : "";
+        if (reasoningText) yield { type: "reasoning", text: reasoningText };
         if (d.content) yield { type: "text", text: d.content };
+        // 老接口/部分中转仍发 function_call（不是 tool_calls）：按 index -1 收进同一套 pending
+        if (d.function_call) {
+          const p = pending.get(-1) ?? { id: "", name: "", args: "" };
+          if (typeof d.function_call.name === "string") p.name += d.function_call.name;
+          if (typeof d.function_call.arguments === "string") p.args += d.function_call.arguments;
+          pending.set(-1, p);
+        }
         for (const tc of d.tool_calls ?? []) {
           const p = pending.get(tc.index) ?? { id: "", name: "", args: "" };
           if (tc.id) p.id = tc.id;

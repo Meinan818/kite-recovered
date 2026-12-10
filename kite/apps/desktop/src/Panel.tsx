@@ -26,7 +26,7 @@ export interface PanelProps {
   /** 当前会话工作目录（并行任务/Worktree 用） */
   cwd: string;
   demo?: boolean;
-  /** 浏览器标签只在演示模式出现（内核还没有浏览器工具，真模式不许有点了看假图的入口） */
+  /** 浏览器标签入口：真模式接系统 Edge/Chrome 的真实截图，演示模式才是预录帧 */
   showBrowser?: boolean;
   /** 命令面板里选中的文件：文件树高亮它 */
   focus?: string;
@@ -42,6 +42,7 @@ export interface PanelProps {
   userTerm?: { command: string; output: string; running: boolean; exitCode?: number | null };
   onRunCommand?: (command: string) => void;
   onStopCommand?: () => void;
+  onTermInput?: (text: string) => void;
   /** autoVerify：默认开，本机跑测试不烧 token；结果/跳过原因如实显示 */
   verify?: VerifyState;
   autoVerify?: boolean;
@@ -197,7 +198,7 @@ function Empty({ icon, title, sub }: { icon: IconName; title: string; sub: strin
   return <div className="empty"><span className="eic"><Icon name={icon} size={18} color={THEME.icon} /></span><b>{title}</b><span>{sub}</span></div>;
 }
 
-function BrowserView({ browser, browsing, t }: Pick<PanelProps, "browser" | "browsing" | "t">) {
+function BrowserView({ browser, browsing, t, demo }: Pick<PanelProps, "browser" | "browsing" | "t" | "demo">) {
   // 只在演示模式挂载：画面是演示截图帧，不是真浏览器（标题里写明）
   const src = browser ? (/^(data:|https?:|\/|demo\/)/.test(browser.image) ? browser.image : `data:image/png;base64,${browser.image}`) : "";
   return (
@@ -205,11 +206,11 @@ function BrowserView({ browser, browsing, t }: Pick<PanelProps, "browser" | "bro
       <div className="url">
         <span className="nav"><Icon name="caretR" size={11} color={THEME.icon} style={{ transform: "scaleX(-1)" }} /><Icon name="caretR" size={11} color={THEME.icon} /></span>
         <Icon name={browser ? "shield" : "globe"} size={12} color={browser ? THEME.t3 : THEME.icon} />
-        <span className="u">{browser?.url ?? "about:blank"}（演示截图）</span>
+        <span className="u">{browser?.url ?? "about:blank"}{demo ? "（演示截图）" : browser ? "（实时截图）" : ""}</span>
         {browsing && <span className="ld" style={{ transform: `rotate(${t * 360}deg)` }}><Icon name="notch" size={12} color={THEME.t2} /></span>}
       </div>
       <div className="page">
-        {browser ? <img src={src} alt="" draggable={false} /> : <Empty icon="globe" title="还没有打开网页" sub="Kite 用浏览器复现、验证时，画面会实时出现在这里" />}
+        {browser ? <img src={src} alt="" draggable={false} /> : <Empty icon="globe" title="还没有打开网页" sub={demo ? "Kite 用浏览器复现、验证时，画面会实时出现在这里" : "让 Kite 用 browser_open 打开网页，或点命令面板里的「浏览器」；真实截图会出现在这里"} />}
         {browser && browsing && (
           <div className="agentTag" style={{ opacity: 0.6 + 0.4 * Math.sin(t * 5) }}>
             <Canvas w={13} h={8} draw={(x) => drawGrid(x, CRAB.idle!, 0, 0, 1, CRAB_MAP)} />Kite 正在操作
@@ -306,10 +307,11 @@ function TermLine({ text }: { text: string }) {
   const parts = s.split(/(✓|✗|\d+ passed|\d+ failed|\(\d+\)|· [\d.]+m?s)/);
   return <div>{parts.map((p, i) => <span key={i} className={/^(✓|\d+ passed)$/.test(p) ? "ok" : /^(✗|\d+ failed)$/.test(p) ? "err" : /^(\(\d+\)|· )/.test(p) ? "mute" : undefined}>{p}</span>)}</div>;
 }
-function TermView({ term, running, termDone, t, userTerm, onRunCommand, onStopCommand, verify, autoVerify, onToggleAutoVerify }: Pick<PanelProps, "term" | "running" | "termDone" | "t" | "userTerm" | "onRunCommand" | "onStopCommand" | "verify" | "autoVerify" | "onToggleAutoVerify">) {
+function TermView({ term, running, termDone, t, userTerm, onRunCommand, onStopCommand, onTermInput, verify, autoVerify, onToggleAutoVerify }: Pick<PanelProps, "term" | "running" | "termDone" | "t" | "userTerm" | "onRunCommand" | "onStopCommand" | "onTermInput" | "verify" | "autoVerify" | "onToggleAutoVerify">) {
   const ref = useRef<HTMLDivElement>(null);
   const uref = useRef<HTMLDivElement>(null);
   const [cmd, setCmd] = useState("");
+  const [termIn, setTermIn] = useState("");
   useLayoutEffect(() => { const el = ref.current; if (el) el.scrollTop = el.scrollHeight; }, [term.length]);
   useLayoutEffect(() => { const el = uref.current; if (el) el.scrollTop = el.scrollHeight; }, [userTerm?.output]);
   const run = () => { const c = cmd.trim(); if (c && onRunCommand) { onRunCommand(c); setCmd(""); } };
@@ -339,6 +341,15 @@ function TermView({ term, running, termDone, t, userTerm, onRunCommand, onStopCo
           <div className="term userterm" ref={uref}>
             {userTerm.output ? userTerm.output.replace(/\n$/, "").split("\n").map((l, i) => <TermLine key={i} text={l} />) : <span className="mute">（暂无输出）</span>}
           </div>
+          {userTerm.running && onTermInput && (
+            <div className="termrun terminput">
+              <span className="mute">›</span>
+              <input value={termIn} placeholder="对正在跑的程序输入，回车发送（y / 密码 / REPL 代码）"
+                onChange={(e) => setTermIn(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); const v = termIn; setTermIn(""); onTermInput(v + "\n"); } }} />
+              <button className="b sm pri" onClick={() => { const v = termIn; setTermIn(""); onTermInput(v + "\n"); }}>发送</button>
+            </div>
+          )}
         </>
       )}
       {onRunCommand && (
@@ -364,7 +375,7 @@ const tabHist = { cur: -1, prev: -1 };
 export function Panel(p: PanelProps) {
   const tabsRef = useRef<HTMLDivElement>(null);
   const [geo, setGeo] = useState<{ x: number; w: number }[]>([]);
-  const [openTabs, setOpenTabs] = useState<Set<TabIx>>(() => new Set([4]));
+  const [openTabs, setOpenTabs] = useState<Set<TabIx>>(() => new Set(p.showBrowser ? [4, 1] : [4]));
   useEffect(() => { setOpenTabs((prev) => prev.has(p.tab) ? prev : new Set(prev).add(p.tab)); }, [p.tab]);
   useLayoutEffect(() => {
     const els = tabsRef.current ? Array.from(tabsRef.current.querySelectorAll<HTMLElement>(".tab")) : [];

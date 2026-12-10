@@ -1,0 +1,17 @@
+{
+  "name": "@kite/codex-host",
+  "version": "0.0.1",
+  "license": "GPL-3.0-only",
+  "type": "module",
+  "main": "src/index.ts",
+  "scripts": {
+    "gen-protocol": "node --experimental-strip-types scripts/gen-protocol.mjs"
+  },
+  "dependencies": {
+    "@kite/codex-bridge": "*",
+    "@kite/providers": "*"
+  },
+  "devDependencies": {
+    "@openai/codex": "0.175.0"
+  }
+}

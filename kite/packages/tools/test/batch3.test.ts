@@ -79,8 +79,14 @@ test("exec 会话：启动/增量 poll/输入/退出码/stop/上限/清理", asy
     const p1b = await reg.execute("exec_poll", { id }, { cwd });
     assert.doesNotMatch(p1b.content, /ready/); // 增量：不重复
     await reg.execute("exec_input", { id, text: "hello\n" }, { cwd });
-    const p2 = await reg.execute("exec_poll", { id, wait_ms: 5000 }, { cwd });
-    assert.match(p2.content, /got:hello/);
+    // 真 PTY 会先回显输入（"hello"），poll 拿到任何新输出就返回；把增量累积起来再断言
+    let p2 = await reg.execute("exec_poll", { id, wait_ms: 5000 }, { cwd });
+    let acc = p2.content;
+    for (let i = 0; i < 20 && !/got:hello/.test(acc) && !/已退出/.test(p2.content); i++) {
+      p2 = await reg.execute("exec_poll", { id, wait_ms: 500 }, { cwd });
+      acc += p2.content;
+    }
+    assert.match(acc, /got:hello/);
     // 等退出状态落定
     let last = p2;
     for (let i = 0; i < 20 && !/已退出/.test(last.content); i++) {

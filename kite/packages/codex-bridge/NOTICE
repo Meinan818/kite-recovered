@@ -1,0 +1,7 @@
+@kite/codex-bridge — license notes
+==================================
+All code in this package is Kite's own (GPL-3.0-only, see LICENSE at the repository root).
+It implements the OpenAI Responses wire format; it contains no OpenAI Codex code.
+
+Exception: test/fixtures/sample-responses-request.json was captured from OpenAI Codex
+(Apache-2.0); its LICENSE and NOTICE sit next to it.

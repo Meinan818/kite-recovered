@@ -6,6 +6,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
+import { loadPty, shellFor, stripAnsi, type PtyProcess } from "@kite/tools";
 
 const SKIP_DIRS = new Set(["node_modules", ".git"]);
 const MAX_TREE = 2000;
@@ -128,7 +129,7 @@ export function detectVerifyCommand(root: string, changedPaths: string[]): Verif
 
 interface TermSession {
   id: string; command: string; cwd: string;
-  child: ChildProcess; output: string; total: number;
+  child?: ChildProcess; ptyProc?: PtyProcess; pty: boolean; output: string; total: number;
   running: boolean; exitCode: number | null; startedAt: number;
   waiters: (() => void)[];
 }
@@ -139,53 +140,82 @@ export class TermManager {
   private sessions = new Map<string, TermSession>();
   private seq = 0;
 
-  start(cwd: string, command: string): { id: string } {
+  start(cwd: string, command: string): { id: string; pty: boolean } {
     const id = `term-${++this.seq}`;
-    const child = spawn(command, {
-      cwd, shell: true,
-      detached: process.platform !== "win32", // POSIX 自成进程组，停的时候整组杀（服务派生的子进程一起停）
-      windowsHide: true,
-      env: { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1" },
-    });
-    const s: TermSession = { id, command, cwd, child, output: "", total: 0, running: true, exitCode: null, startedAt: Date.now(), waiters: [] };
-    const push = (chunk: Buffer) => {
-      const text = chunk.toString("utf8");
+    const env = { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1", TERM: "xterm-256color" };
+    let ptyProc: PtyProcess | undefined;
+    let child: ChildProcess | undefined;
+    const ptyModule = loadPty();
+    if (ptyModule) {
+      try {
+        const sh = shellFor(command, process.platform, process.env.ComSpec);
+        ptyProc = ptyModule.spawn(sh.cmd, process.platform === "win32" ? sh.args.join(" ") : sh.args, {
+          name: "xterm-color", cols: 120, rows: 30, cwd, env,
+        });
+      } catch { ptyProc = undefined; }
+    }
+    if (!ptyProc) {
+      child = spawn(command, {
+        cwd, shell: true,
+        detached: process.platform !== "win32", // POSIX 自成进程组，停的时候整组杀（服务派生的子进程一起停）
+        windowsHide: true, env,
+      });
+    }
+    const s: TermSession = { id, command, cwd, child, ptyProc, pty: !!ptyProc, output: "", total: 0, running: true, exitCode: null, startedAt: Date.now(), waiters: [] };
+    const push = (text: string) => {
       s.output = (s.output + text).slice(-MAX_OUTPUT);
       s.total += text.length;
     };
-    child.stdout?.on("data", push);
-    child.stderr?.on("data", push);
-    child.on("error", (e) => { push(Buffer.from(`\n[启动失败] ${e.message}\n`)); });
-    child.on("close", (code) => {
-      s.running = false; s.exitCode = code;
-      for (const w of s.waiters.splice(0)) w();
-    });
+    if (ptyProc) {
+      ptyProc.onData((d) => { const text = stripAnsi(d); if (text) push(text); });
+      ptyProc.onExit(({ exitCode }) => { s.running = false; s.exitCode = exitCode; for (const w of s.waiters.splice(0)) w(); });
+    } else {
+      child!.stdout?.on("data", (c) => push(c.toString("utf8")));
+      child!.stderr?.on("data", (c) => push(c.toString("utf8")));
+      child!.on("error", (e) => { push(`\n[启动失败] ${e.message}\n`); });
+      child!.on("close", (code) => {
+        s.running = false; s.exitCode = code;
+        for (const w of s.waiters.splice(0)) w();
+      });
+    }
     this.sessions.set(id, s);
     // 只留最近 8 个会话，旧的已结束的清掉
     const done = [...this.sessions.values()].filter((x) => !x.running);
     for (const x of done.slice(0, Math.max(0, done.length - 8))) this.sessions.delete(x.id);
-    return { id };
+    return { id, pty: !!ptyProc };
   }
 
-  poll(id: string, since: number): { output: string; offset: number; running: boolean; exitCode: number | null; command: string; reset: boolean } {
+  poll(id: string, since: number): { output: string; offset: number; running: boolean; exitCode: number | null; command: string; reset: boolean; pty: boolean } {
     const s = this.sessions.get(id);
     if (!s) throw new Error("没有这个终端会话");
     const keptFrom = s.total - s.output.length;
     const reset = since < keptFrom;
     return {
       output: reset ? s.output : s.output.slice(Math.max(0, since - keptFrom)),
-      offset: s.total, running: s.running, exitCode: s.exitCode, command: s.command, reset,
+      offset: s.total, running: s.running, exitCode: s.exitCode, command: s.command, reset, pty: s.pty,
     };
+  }
+
+  /** 往正在跑的用户终端写输入（真 PTY 时把换行转成回车；管道时写 stdin） */
+  input(id: string, text: string): void {
+    const s = this.sessions.get(id);
+    if (!s || !s.running) throw new Error("终端会话已结束，不能再输入");
+    if (s.ptyProc) s.ptyProc.write(text.replace(/\r\n|\r|\n/g, "\r"));
+    else if (s.child?.stdin) s.child.stdin.write(text);
+    else throw new Error("这个终端会话没有可写入的 stdin");
   }
 
   stop(id: string): void {
     const s = this.sessions.get(id);
-    if (!s || !s.running || !s.child.pid) return;
+    if (!s || !s.running) return;
+    const pid = s.ptyProc?.pid ?? s.child?.pid;
+    if (!pid) return;
+    if (s.ptyProc) try { s.ptyProc.kill(); } catch { /* 已死 */ }
     if (process.platform === "win32") {
-      spawn("taskkill", ["/pid", String(s.child.pid), "/T", "/F"], { windowsHide: true });
+      spawn("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true });
     } else {
-      try { process.kill(-s.child.pid, "SIGTERM"); } catch { try { s.child.kill("SIGTERM"); } catch { /* 已死 */ } }
-      setTimeout(() => { if (s.running && s.child.pid) { try { process.kill(-s.child.pid, "SIGKILL"); } catch { /* 已死 */ } } }, 3000).unref();
+      try { process.kill(-pid, "SIGTERM"); } catch { try { s.child?.kill("SIGTERM"); } catch { /* 已死 */ } }
+      setTimeout(() => { if (s.running) { try { process.kill(-pid, "SIGKILL"); } catch { /* 已死 */ } } }, 3000).unref();
     }
   }
 

@@ -28,6 +28,11 @@ test("整改1：web_fetch 超时真生效（ctx.signal 存在时也超时）", a
   });
   const ac = new AbortController(); // 永不 abort，模拟内核传的 signal
   const t0 = Date.now();
-  await assert.rejects(fetchText("https://93.184.216.34/slow", ac.signal, hanging as typeof fetch, 30));
+  // AbortSignal.timeout 的定时器是 unref 的，测试进程没有其它 handle 会提前退出；
+  // 加一个 ref 的保活定时器，等到超时真的触发再断言。
+  const keepAlive = setTimeout(() => {}, 500);
+  try {
+    await assert.rejects(fetchText("https://93.184.216.34/slow", ac.signal, hanging as typeof fetch, 30));
+  } finally { clearTimeout(keepAlive); }
   assert.ok(Date.now() - t0 < 2000, "应在超时后很快失败，而不是永久挂住");
 });

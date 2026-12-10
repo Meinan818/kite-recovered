@@ -232,12 +232,17 @@ test("整改1：模型输出截断时半截工具调用不执行，报错让模�
   }
 });
 
-test("整改1：改动追踪不跟随指向工作区外的符号链接", async () => {
+test("整改1：改动追踪不跟随指向工作区外的符号链接", async (t) => {
   const { ChangeTracker } = await import("../src/changes.ts");
   const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "kite-ch-"));
   const outside = await fs.mkdtemp(path.join(os.tmpdir(), "kite-ch-out-"));
   await fs.writeFile(path.join(outside, "s.txt"), "secret");
-  await fs.symlink(path.join(outside, "s.txt"), path.join(cwd, "link.txt"), "file");
+  try {
+    await fs.symlink(path.join(outside, "s.txt"), path.join(cwd, "link.txt"), "file");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "EPERM") { t.skip("Windows 当前账户没有创建符号链接的权限"); return; }
+    throw e;
+  }
   const tracker = new ChangeTracker(cwd);
   await assert.rejects(tracker.snapshot("link.txt"), /工作目录之外/);
   assert.equal(await fs.readFile(path.join(outside, "s.txt"), "utf8"), "secret");

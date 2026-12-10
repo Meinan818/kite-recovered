@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseServeArgs } from "../src/serve.ts";
 import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 test("parseServeArgs 默认值与覆盖", () => {
   assert.deepEqual(parseServeArgs([]), { port: 4317, host: "127.0.0.1", demo: false });
@@ -15,7 +16,7 @@ test("parseServeArgs 拒绝坏参数", () => {
   assert.throws(() => parseServeArgs(["--token"]));
 });
 test("kite serve --demo 真起得来并回应 /api/health", async () => {
-  const p = spawn(process.execPath, ["--import", "tsx", "src/main.tsx", "serve", "--demo", "--port", "0"], { cwd: new URL("..", import.meta.url).pathname });
+  const p = spawn(process.execPath, ["--import", "tsx", "src/main.tsx", "serve", "--demo", "--port", "0"], { cwd: fileURLToPath(new URL("..", import.meta.url)) });
   try {
     let buf = "";
     const url = await new Promise<string>((ok, bad) => {

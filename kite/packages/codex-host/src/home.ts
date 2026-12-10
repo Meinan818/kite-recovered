@@ -1,0 +1,147 @@
+/**
+ * 生成 Kite 专用的 CODEX_HOME
+ * ------------------------------------------------------------
+ * Codex 的配置、会话记录、sqlite 状态都放在 CODEX_HOME 里。Kite 用一个独立目录
+ * （例如 %APPDATA%/Kite/codex），绝不碰用户自己的 ~/.codex，两边互不污染。
+ *
+ * 每次启动都会覆盖写：
+ *   config.toml          —— model_provider 指向本机桥（端口随机，所以每次重写）
+ *   kite-models.json     —— model_catalog_json：为 DeepSeek 等声明上下文窗口、工具形态、系统提示
+ * 其它文件（sessions/、*.sqlite）由 Codex 自己管理，保留不动。
+ */
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+/** 模型目录里一个模型的声明（字段名是 Codex model catalog 的 snake_case） */
+export interface KiteModelSpec {
+  /** Codex 侧的模型名（thread/start 的 model、config.toml 的 model） */
+  slug: string;
+  displayName?: string;
+  /** 上下文窗口（token） */
+  contextWindow: number;
+  /** 到多少 token 自动压缩；不填由 Codex 按窗口的 95% 估算 */
+  autoCompactTokenLimit?: number;
+  /** 是否支持图片输入（DeepSeek chat 不支持） */
+  images?: boolean;
+  /** 系统提示；不填用 Codex 0.175 的默认提示（resources/codex-default-instructions.md） */
+  baseInstructions?: string;
+  /** 默认推理强度 */
+  defaultEffort?: "low" | "medium" | "high";
+}
+
+/** Kite 内置的模型声明（窗口数值来自 DeepSeek 官方文档，换模型时在调用方覆盖即可） */
+export const DEEPSEEK_MODELS: KiteModelSpec[] = [
+  { slug: "deepseek-chat", displayName: "DeepSeek Chat", contextWindow: 128_000, images: false },
+  { slug: "deepseek-reasoner", displayName: "DeepSeek Reasoner", contextWindow: 128_000, images: false },
+];
+
+export interface CodexHomeOptions {
+  /** CODEX_HOME 目录（绝对路径） */
+  dir: string;
+  /** 桥的地址，例如 http://127.0.0.1:53121/v1 */
+  bridgeBaseUrl: string;
+  /** 默认模型（必须在 models 里） */
+  model: string;
+  models: KiteModelSpec[];
+  /** 桥的 token 从哪个环境变量读（拉起 codex 时设置），默认 KITE_BRIDGE_KEY */
+  envKey?: string;
+  approvalPolicy?: "untrusted" | "on-request" | "never";
+  sandboxMode?: "read-only" | "workspace-write" | "danger-full-access";
+}
+
+export interface CodexHomeResult {
+  dir: string;
+  configPath: string;
+  catalogPath: string;
+  envKey: string;
+}
+
+const PROVIDER_ID = "kite";
+
+/** 默认系统提示文件（随包分发，来自 OpenAI Codex，Apache-2.0，见 resources/NOTICE） */
+export function defaultInstructionsPath(): string {
+  return fileURLToPath(new URL("../resources/codex-default-instructions.md", import.meta.url));
+}
+
+let cachedInstructions: string | undefined;
+function defaultInstructions(): string {
+  cachedInstructions ??= readFileSync(defaultInstructionsPath(), "utf8");
+  return cachedInstructions;
+}
+
+/** 防呆：不允许把 CODEX_HOME 指到用户自己的 ~/.codex */
+export function assertNotUserCodexHome(dir: string): void {
+  const resolved = path.resolve(dir);
+  const userHome = path.resolve(os.homedir(), ".codex");
+  const same = process.platform === "win32" ? resolved.toLowerCase() === userHome.toLowerCase() : resolved === userHome;
+  if (same) throw new Error(`CODEX_HOME 不能用用户自己的 ~/.codex（${userHome}），请给 Kite 独立目录`);
+}
+
+/** Electron 下推荐的位置：<userData>/codex */
+export function defaultCodexHome(appDataDir: string): string {
+  return path.join(appDataDir, "codex");
+}
+
+/** TOML 基本字符串（与 JSON 字符串转义兼容） */
+const tomlStr = (s: string) => JSON.stringify(s);
+
+/** KiteModelSpec → Codex model catalog 条目（必填字段以 codex 0.175 实测为准） */
+export function toCatalogEntry(m: KiteModelSpec, priority: number): Record<string, unknown> {
+  return {
+    slug: m.slug,
+    display_name: m.displayName ?? m.slug,
+    description: `Kite 经本地桥接入的 ${m.displayName ?? m.slug}`,
+    context_window: m.contextWindow,
+    ...(m.autoCompactTokenLimit ? { auto_compact_token_limit: m.autoCompactTokenLimit } : {}),
+    default_reasoning_level: m.defaultEffort ?? "high",
+    supported_reasoning_levels: [
+      { effort: "low", description: "少思考，快速回答" },
+      { effort: "medium", description: "平衡" },
+      { effort: "high", description: "深度思考" },
+    ],
+    // unified_exec = exec_command/write_stdin 工具；改文件靠 exec_command 里的 apply_patch heredoc（spike 已验证）
+    shell_type: "unified_exec",
+    apply_patch_tool_type: null,
+    visibility: "list",
+    supported_in_api: true,
+    priority,
+    support_verbosity: false,
+    supports_parallel_tool_calls: true,
+    truncation_policy: { mode: "tokens", limit: 10_000 },
+    experimental_supported_tools: [],
+    input_modalities: m.images ? ["text", "image"] : ["text"],
+    base_instructions: m.baseInstructions ?? defaultInstructions(),
+  };
+}
+
+export function writeCodexHome(opts: CodexHomeOptions): CodexHomeResult {
+  const dir = path.resolve(opts.dir);
+  assertNotUserCodexHome(dir);
+  if (!opts.models.some((m) => m.slug === opts.model)) throw new Error(`默认模型 ${opts.model} 不在 models 声明里`);
+  mkdirSync(dir, { recursive: true });
+
+  const envKey = opts.envKey ?? "KITE_BRIDGE_KEY";
+  const catalogPath = path.join(dir, "kite-models.json");
+  writeFileSync(catalogPath, JSON.stringify({ models: opts.models.map((m, i) => toCatalogEntry(m, i + 1)) }, null, 2));
+
+  const configPath = path.join(dir, "config.toml");
+  const lines = [
+    "# 由 Kite 自动生成，每次启动都会覆盖；请不要手改。",
+    `model = ${tomlStr(opts.model)}`,
+    `model_provider = ${tomlStr(PROVIDER_ID)}`,
+    `model_catalog_json = ${tomlStr(catalogPath)}`,
+    `approval_policy = ${tomlStr(opts.approvalPolicy ?? "on-request")}`,
+    `sandbox_mode = ${tomlStr(opts.sandboxMode ?? "workspace-write")}`,
+    "",
+    `[model_providers.${PROVIDER_ID}]`,
+    `name = "Kite Bridge"`,
+    `base_url = ${tomlStr(opts.bridgeBaseUrl)}`,
+    `env_key = ${tomlStr(envKey)}`,
+    `wire_api = "responses"`,
+    "",
+  ];
+  writeFileSync(configPath, lines.join("\n"));
+  return { dir, configPath, catalogPath, envKey };
+}
