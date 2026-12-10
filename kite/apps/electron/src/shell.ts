@@ -2,6 +2,7 @@
  * 窗口外壳的纯逻辑（不依赖 electron，方便单测）：
  * 毛玻璃材质选择、界面地址拼装、app:// 静态文件路径、/api 代理。
  */
+import fs from "node:fs";
 import path from "node:path";
 
 export { IPC, type WindowAction } from "./ipc.ts";
@@ -78,3 +79,15 @@ export const MIME: Record<string, string> = {
   ".webp": "image/webp", ".gif": "image/gif", ".ico": "image/x-icon", ".woff2": "font/woff2", ".woff": "font/woff",
   ".ttf": "font/ttf", ".mp4": "video/mp4", ".wasm": "application/wasm", ".txt": "text/plain; charset=utf-8",
 };
+
+/** 从启动参数里找一个存在的文件夹（双击/命令行带项目目录启动） */
+export function folderFromArgv(args: string[], isDir: (p: string) => boolean = (p) => {
+  try { return fs.statSync(p).isDirectory(); } catch { return false; }
+}): string | undefined {
+  for (const a of args) {
+    if (!a || a.startsWith("-") || a === "." || a.endsWith(".asar") || /[\\/]resources[\\/]app/.test(a)) continue;
+    const p = path.resolve(a);
+    if (isDir(p)) return p;
+  }
+  return undefined;
+}

@@ -14,7 +14,7 @@ import path from "node:path";
 import { ensureService, startLocalService, discoverIn, type ServiceHandle } from "./service.ts";
 import { loadSecretsIntoEnv, saveApiKey, removeApiKey, setupStatus, type Cipher, type SaveKeyInput } from "./settings.ts";
 import { loadWindowState, saveWindowState, fitToDisplays, MIN_SIZE, type WindowState } from "./window-state.ts";
-import { APP_ORIGIN, APP_SCHEME, IPC, MIME, pickMaterial, proxyHeaders, proxyTarget, rendererUrl, staticFile, type WindowAction } from "./shell.ts";
+import { APP_ORIGIN, APP_SCHEME, IPC, MIME, folderFromArgv, pickMaterial, proxyHeaders, proxyTarget, rendererUrl, staticFile, type WindowAction } from "./shell.ts";
 import { shimCss } from "./shim.ts";
 
 const DEMO = process.argv.includes("--demo") || process.env.KITE_DEMO === "1";
@@ -30,9 +30,9 @@ const BG = "#0c0c0f";
 /** 解析配置用的私有环境变量：含解密出的 key，不写回 process.env，免得漏给 agent 跑的命令 */
 const secretEnv: NodeJS.ProcessEnv = { ...process.env };
 const cipher: Cipher = {
-  available: () => safeStorage.isEncryptionAvailable(),
-  encrypt: (s) => safeStorage.encryptString(s),
-  decrypt: (b) => safeStorage.decryptString(b),
+  available: () => safeStorage.isAsyncEncryptionAvailable(),
+  encrypt: (s) => safeStorage.encryptStringAsync(s),
+  decrypt: async (b) => (await safeStorage.decryptStringAsync(b)).result,
 };
 
 let svc: ServiceHandle | undefined;
@@ -55,11 +55,24 @@ const PREFS = () => path.join(app.getPath("userData"), "prefs.json");
 function readPrefs(): { lastCwd?: string } { try { return JSON.parse(fs.readFileSync(PREFS(), "utf8")); } catch { return {}; } }
 function writePrefs(p: { lastCwd?: string }): void { try { fs.mkdirSync(path.dirname(PREFS()), { recursive: true }); fs.writeFileSync(PREFS(), JSON.stringify(p)); } catch { /* 忽略 */ } }
 function currentCwd(): string { const c = readPrefs().lastCwd; return c && fs.existsSync(c) ? c : os.homedir(); }
+/** 启动参数/第二次启动带文件夹时，把它记为工作目录 */
+function takeFolderArg(argv: string[]): boolean {
+  const dir = folderFromArgv(argv.slice(1));
+  if (!dir) return false;
+  writePrefs({ ...readPrefs(), lastCwd: dir });
+  return true;
+}
 
 /* ---------- 单实例 ---------- */
 if (!app.requestSingleInstanceLock()) { app.quit(); }
 else {
-  app.on("second-instance", () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
+  app.on("second-instance", (_e, argv) => {
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    if (takeFolderArg(argv)) void currentUrl().then((u) => win?.loadURL(u));
+  });
   protocol.registerSchemesAsPrivileged([{ scheme: APP_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true, codeCache: true } }]);
   if (process.platform === "win32") app.setAppUserModelId("dev.kite.desktop");
   app.whenReady().then(boot).catch((e) => { log("启动失败", e); dialog.showErrorBox("Kite 启动失败", `${e instanceof Error ? e.message : e}\n\n详细日志：${LOG}`); app.exit(1); });
@@ -87,7 +100,8 @@ async function firstModel(h: ServiceHandle): Promise<{ provider: string; model: 
 
 async function boot(): Promise<void> {
   if (process.platform !== "darwin") Menu.setApplicationMenu(null);
-  const r = loadSecretsIntoEnv({ home: HOME, env: secretEnv, cipher });
+  takeFolderArg(process.argv);
+  const r = await loadSecretsIntoEnv({ home: HOME, env: secretEnv, cipher });
   if (r.failed.length) log("这些服务的 key 解不开（换了电脑或 Windows 账户？），需要重新填写：", r.failed.join(", "));
   registerProtocol();
   lockDownSession();
@@ -181,11 +195,38 @@ function createWindow(): void {
   w.webContents.on("render-process-gone", (_e, d) => log("界面进程退出", d));
   w.once("ready-to-show", () => w.show());
   w.on("closed", () => { if (win === w) win = undefined; });
-  void w.loadURL(currentUrl());
+  if (process.env.KITE_SMOKE) smoke(w, process.env.KITE_SMOKE);
+  void currentUrl().then((u) => w.loadURL(u));
 }
 
-function currentUrl(): string {
-  const st = DEMO ? undefined : setupStatus({ configFile: CONFIG, home: HOME, env: secretEnv, cipher });
+/** 打包冒烟：加载后检查 bridge/API/SSE，截图，退出（仅测试用） */
+function smoke(w: BrowserWindow, shot: string): void {
+  w.webContents.once("did-finish-load", () => setTimeout(async () => {
+    const r = await w.webContents.executeJavaScript(`(async () => {
+      const out = { href: location.href, node: typeof require !== "undefined" || typeof process !== "undefined", bridge: typeof window.kite, html: document.documentElement.className };
+      try { out.info = await window.kite.info(); if (out.info.direct) out.info.direct.token = "(隐藏)"; } catch (e) { out.infoErr = String(e); }
+      try { out.setup = await window.kite.setup.status(); } catch (e) { out.setupErr = String(e); }
+      try { out.models = await (await fetch("/api/models")).json(); } catch (e) { out.modelsErr = String(e); }
+      try {
+        const c = await (await fetch("/api/command", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ type: "session.create", cwd: ".", model: { provider: "x", model: "y" } }) })).json();
+        out.create = c;
+        out.sse = await new Promise((ok) => { const es = new EventSource("/api/events?sessionId=" + encodeURIComponent(c.sessionId || "none")); const t = setTimeout(() => { es.close(); ok("timeout"); }, 3000); es.onopen = () => { clearTimeout(t); es.close(); ok("open"); }; es.onerror = () => { clearTimeout(t); es.close(); ok("error"); }; });
+      } catch (e) { out.cmdErr = String(e); }
+      if (${JSON.stringify(process.env.KITE_SMOKE_KEY ?? "")}) {
+        out.save = await window.kite.setup.saveApiKey({ key: ${JSON.stringify(process.env.KITE_SMOKE_KEY ?? "")} });
+        out.setupAfter = await window.kite.setup.status();
+      }
+      return out;
+    })()`);
+    const img = await w.webContents.capturePage();
+    fs.writeFileSync(shot, img.toPNG());
+    process.stdout.write("KITE_SMOKE " + JSON.stringify(r) + "\n");
+    app.quit();
+  }, Number(process.env.KITE_SMOKE_WAIT ?? 3500)));
+}
+
+async function currentUrl(): Promise<string> {
+  const st = DEMO ? undefined : await setupStatus({ configFile: CONFIG, home: HOME, env: secretEnv, cipher });
   return rendererUrl({
     demo: DEMO, cwd: currentCwd(), ...(model ? { model } : {}), setup: !!st?.needsSetup,
     material: MATERIAL, platform: process.platform, shim: SHIM,
@@ -213,14 +254,14 @@ function registerIpc(): void {
   ipcMain.handle(IPC.saveApiKey, async (e, input: SaveKeyInput) => {
     if (!trusted(e)) throw new Error("forbidden");
     try {
-      const saved = saveApiKey({ configFile: CONFIG, home: HOME, env: secretEnv, cipher }, input);
+      const saved = await saveApiKey({ configFile: CONFIG, home: HOME, env: secretEnv, cipher }, input);
       let reloaded = false;
       if (svc?.owned) { // 自己起的服务：换上新配置重启，端口尽量不变
         const port = svc.info.port;
         await svc.stop();
         svc = await startService(port);
         reloaded = true;
-        setTimeout(() => win?.loadURL(currentUrl()), 50);
+        setTimeout(() => void currentUrl().then((u) => win?.loadURL(u)), 50);
       }
       log(`已保存服务 ${saved.provider} 的 key${reloaded ? "，内核已重启" : "（共享服务由终端启动，需重启它才生效）"}`);
       return { ok: true, ...saved, reloaded };

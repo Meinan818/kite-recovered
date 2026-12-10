@@ -16,9 +16,9 @@ import { lockPath, writeLock } from "@kite/server";
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "kite-electron-"));
 /** 假加密：可逆、但密文里看不到明文 */
 const fakeCipher = (ok = true): Cipher => ({
-  available: () => ok,
-  encrypt: (s) => Buffer.from([...Buffer.from(s, "utf8")].map((b) => b ^ 0x5a)),
-  decrypt: (b) => Buffer.from([...b].map((x) => x ^ 0x5a)).toString("utf8"),
+  available: async () => ok,
+  encrypt: async (s) => Buffer.from([...Buffer.from(s, "utf8")].map((b) => b ^ 0x5a)),
+  decrypt: async (b) => Buffer.from([...b].map((x) => x ^ 0x5a)).toString("utf8"),
 });
 
 /* ---------------- 服务复用 / 启动 ---------------- */
@@ -86,20 +86,20 @@ test("discoverIn：锁文件指向已死的进程，当作没有并清掉", asyn
 
 /* ---------------- 配置 / key 存储 ---------------- */
 
-test("setupStatus：没配置、没环境变量 → 需要引导；有 DEEPSEEK_API_KEY 环境变量 → 不需要", () => {
+test("setupStatus：没配置、没环境变量 → 需要引导；有 DEEPSEEK_API_KEY 环境变量 → 不需要", async () => {
   const home = tmp(), o = { configFile: path.join(home, "config.json"), home, cipher: fakeCipher() };
-  assert.equal(setupStatus({ ...o, env: {} }).needsSetup, true);
-  assert.equal(setupStatus({ ...o, env: { DEEPSEEK_API_KEY: "sk" } }).needsSetup, false);
+  assert.equal((await setupStatus({ ...o, env: {} })).needsSetup, true);
+  assert.equal((await setupStatus({ ...o, env: { DEEPSEEK_API_KEY: "sk" } })).needsSetup, false);
   // 本机服务（Ollama 等）不需要 key
   fs.writeFileSync(o.configFile, JSON.stringify({ providers: { ollama: { baseUrl: "http://localhost:11434/v1", models: ["qwen"] } } }));
-  assert.equal(setupStatus({ ...o, env: {} }).needsSetup, false);
+  assert.equal((await setupStatus({ ...o, env: {} })).needsSetup, false);
 });
 
-test("saveApiKey：密文落盘、明文不落盘；config 只记 apiKeyEnv，保留其他服务；重启后能解回", () => {
+test("saveApiKey：密文落盘、明文不落盘；config 只记 apiKeyEnv，保留其他服务；重启后能解回", async () => {
   const home = tmp(), configFile = path.join(home, "config.json");
   fs.writeFileSync(configFile, JSON.stringify({ default: "relay/gpt", ui: { theme: "dark" }, providers: { relay: { baseUrl: "https://r.example/v1", apiKey: "old", models: ["gpt"] } } }));
   const env: NodeJS.ProcessEnv = {};
-  const r = saveApiKey({ configFile, home, env, cipher: fakeCipher() }, { key: "  sk-secret-123  " });
+  const r = await saveApiKey({ configFile, home, env, cipher: fakeCipher() }, { key: "  sk-secret-123  " });
   assert.deepEqual(r, { provider: "deepseek", model: "deepseek-chat" });
   const cfg = JSON.parse(fs.readFileSync(configFile, "utf8"));
   assert.equal(cfg.default, "relay/gpt"); // 原默认还有效，不改
@@ -111,37 +111,37 @@ test("saveApiKey：密文落盘、明文不落盘；config 只记 apiKeyEnv，�
   if (process.platform !== "win32") assert.equal(fs.statSync(secretsPath(home)).mode & 0o077, 0); // 仅本人可读
   // 模拟重启：新环境里解密
   const env2: NodeJS.ProcessEnv = {};
-  assert.deepEqual(loadSecretsIntoEnv({ home, env: env2, cipher: fakeCipher() }), { loaded: ["deepseek"], failed: [] });
+  assert.deepEqual(await loadSecretsIntoEnv({ home, env: env2, cipher: fakeCipher() }), { loaded: ["deepseek"], failed: [] });
   assert.equal(env2.KITE_SECRET_DEEPSEEK, "sk-secret-123");
-  assert.equal(setupStatus({ configFile, home, env: env2, cipher: fakeCipher() }).needsSetup, false);
+  assert.equal((await setupStatus({ configFile, home, env: env2, cipher: fakeCipher() })).needsSetup, false);
   // 删除
   assert.equal(removeApiKey({ home, env: env2 }, "deepseek"), true);
   assert.equal(env2.KITE_SECRET_DEEPSEEK, undefined);
-  assert.deepEqual(loadSecretsIntoEnv({ home, env: {}, cipher: fakeCipher() }).loaded, []);
+  assert.deepEqual((await loadSecretsIntoEnv({ home, env: {}, cipher: fakeCipher() })).loaded, []);
 });
 
-test("saveApiKey：自定义服务覆盖旧明文 key；无配置时设默认模型；各种坏输入给中文错误", () => {
+test("saveApiKey：自定义服务覆盖旧明文 key；无配置时设默认模型；各种坏输入给中文错误", async () => {
   const home = tmp(), configFile = path.join(home, "sub", "config.json"), env: NodeJS.ProcessEnv = {};
   const o = { configFile, home, env, cipher: fakeCipher() };
-  saveApiKey(o, { provider: "my-relay", baseUrl: "https://relay.example/v1", models: ["gpt-4.1", " "], key: "k1" });
+  await saveApiKey(o, { provider: "my-relay", baseUrl: "https://relay.example/v1", models: ["gpt-4.1", " "], key: "k1" });
   const cfg = JSON.parse(fs.readFileSync(configFile, "utf8"));
   assert.equal(cfg.default, "my-relay/gpt-4.1");
   assert.deepEqual(cfg.providers["my-relay"], { apiKeyEnv: "KITE_SECRET_MY_RELAY", models: ["gpt-4.1"], baseUrl: "https://relay.example/v1", kind: "openai-chat" });
   assert.equal(secretEnvName("my.relay-2"), "KITE_SECRET_MY_RELAY_2");
-  assert.throws(() => saveApiKey(o, { key: " " }), /不能为空/);
-  assert.throws(() => saveApiKey(o, { key: "a b" }), /空格/);
-  assert.throws(() => saveApiKey(o, { provider: "x", key: "k" }), /baseUrl/);
-  assert.throws(() => saveApiKey(o, { provider: "x", baseUrl: "不是网址", models: ["m"], key: "k" }), /网址/);
-  assert.throws(() => saveApiKey(o, { provider: "x", baseUrl: "https://a.b", key: "k" }), /模型/);
-  assert.throws(() => saveApiKey(o, { provider: "../x", key: "k" }), /服务名/);
-  assert.throws(() => saveApiKey({ ...o, cipher: fakeCipher(false) }, { key: "k" }), /无法加密/);
+  await assert.rejects(saveApiKey(o, { key: " " }), /不能为空/);
+  await assert.rejects(saveApiKey(o, { key: "a b" }), /空格/);
+  await assert.rejects(saveApiKey(o, { provider: "x", key: "k" }), /baseUrl/);
+  await assert.rejects(saveApiKey(o, { provider: "x", baseUrl: "不是网址", models: ["m"], key: "k" }), /网址/);
+  await assert.rejects(saveApiKey(o, { provider: "x", baseUrl: "https://a.b", key: "k" }), /模型/);
+  await assert.rejects(saveApiKey(o, { provider: "../x", key: "k" }), /服务名/);
+  await assert.rejects(saveApiKey({ ...o, cipher: fakeCipher(false) }, { key: "k" }), /无法加密/);
 });
 
-test("loadSecretsIntoEnv：解不开的 key（换了账户）跳过并报出名字", () => {
+test("loadSecretsIntoEnv：解不开的 key（换了账户）跳过并报出名字", async () => {
   const home = tmp(), configFile = path.join(home, "config.json");
-  saveApiKey({ configFile, home, env: {}, cipher: fakeCipher() }, { key: "k" });
-  const bad: Cipher = { ...fakeCipher(), decrypt: () => { throw new Error("DPAPI 失败"); } };
-  assert.deepEqual(loadSecretsIntoEnv({ home, env: {}, cipher: bad }), { loaded: [], failed: ["deepseek"] });
+  await saveApiKey({ configFile, home, env: {}, cipher: fakeCipher() }, { key: "k" });
+  const bad: Cipher = { ...fakeCipher(), decrypt: async () => { throw new Error("DPAPI 失败"); } };
+  assert.deepEqual(await loadSecretsIntoEnv({ home, env: {}, cipher: bad }), { loaded: [], failed: ["deepseek"] });
 });
 
 /* ---------------- 窗口状态 ---------------- */

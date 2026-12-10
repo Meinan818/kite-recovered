@@ -12,9 +12,9 @@ import path from "node:path";
 
 /** 加解密接口：生产用 safeStorage，测试用假的 */
 export interface Cipher {
-  available(): boolean;
-  encrypt(plain: string): Buffer;
-  decrypt(data: Buffer): string;
+  available(): Promise<boolean>;
+  encrypt(plain: string): Promise<Buffer>;
+  decrypt(data: Buffer): Promise<string>;
 }
 
 export interface ProviderEntry {
@@ -75,8 +75,8 @@ export interface SetupStatus {
 }
 
 /** 判断配置状态（只读，不改任何文件） */
-export function setupStatus(o: { configFile: string; home: string; env: NodeJS.ProcessEnv; cipher: Cipher }): SetupStatus {
-  const canStoreSecrets = o.cipher.available();
+export async function setupStatus(o: { configFile: string; home: string; env: NodeJS.ProcessEnv; cipher: Cipher }): Promise<SetupStatus> {
+  const canStoreSecrets = await o.cipher.available();
   let cfg: ConfigFile | undefined;
   try { cfg = readJson<ConfigFile>(o.configFile); } catch (e) {
     return { needsSetup: true, providers: [], error: e instanceof Error ? e.message : String(e), canStoreSecrets };
@@ -114,11 +114,11 @@ export interface SaveKeyInput {
  * 保留 config.json 里其他服务和字段；该服务原来若写了明文 apiKey 会被删掉（改由加密存储接管）。
  * 返回服务名和默认模型，调用方随后重启内核服务让它读到新配置。
  */
-export function saveApiKey(o: { configFile: string; home: string; env: NodeJS.ProcessEnv; cipher: Cipher }, input: SaveKeyInput): { provider: string; model: string } {
+export async function saveApiKey(o: { configFile: string; home: string; env: NodeJS.ProcessEnv; cipher: Cipher }, input: SaveKeyInput): Promise<{ provider: string; model: string }> {
   const key = input.key.trim();
   if (!key) throw new Error("API key 不能为空");
   if (/\s/.test(key)) throw new Error("API key 里不应该有空格或换行，请检查是否复制完整");
-  if (!o.cipher.available()) throw new Error("这台电脑上无法加密保存 key，请改用环境变量（见使用说明）");
+  if (!await o.cipher.available()) throw new Error("这台电脑上无法加密保存 key，请改用环境变量（见使用说明）");
   const provider = (input.provider ?? "deepseek").trim();
   if (!/^[A-Za-z0-9._-]{1,40}$/.test(provider)) throw new Error("服务名只能用字母、数字、点、横线、下划线");
   const preset = input.preset ?? (input.baseUrl || input.kind ? undefined : provider in PRESET_MODELS ? provider : undefined);
@@ -140,7 +140,7 @@ export function saveApiKey(o: { configFile: string; home: string; env: NodeJS.Pr
 
   // 先写密文，再写配置：哪怕第二步失败，也不会出现“配置指向一个不存在的 key”
   const sec = readSecrets(o.home);
-  sec.entries[provider] = { enc: o.cipher.encrypt(key).toString("base64") };
+  sec.entries[provider] = { enc: (await o.cipher.encrypt(key)).toString("base64") };
   writeJsonAtomic(secretsPath(o.home), sec);
   const def = cfg.default && Object.keys(providers).some((p) => cfg.default!.startsWith(p + "/")) ? cfg.default : `${provider}/${models[0]}`;
   writeJsonAtomic(o.configFile, { ...cfg, default: def, providers });
@@ -159,11 +159,11 @@ export function removeApiKey(o: { home: string; env: NodeJS.ProcessEnv }, provid
 }
 
 /** 启动时：把所有已存 key 解密进环境变量。解不开的（换了电脑/换了 Windows 账户）跳过并返回名字 */
-export function loadSecretsIntoEnv(o: { home: string; env: NodeJS.ProcessEnv; cipher: Cipher }): { loaded: string[]; failed: string[] } {
+export async function loadSecretsIntoEnv(o: { home: string; env: NodeJS.ProcessEnv; cipher: Cipher }): Promise<{ loaded: string[]; failed: string[] }> {
   const loaded: string[] = [], failed: string[] = [];
-  if (!o.cipher.available()) return { loaded, failed: Object.keys(safeSecrets(o.home).entries) };
+  if (!await o.cipher.available()) return { loaded, failed: Object.keys(safeSecrets(o.home).entries) };
   for (const [id, e] of Object.entries(safeSecrets(o.home).entries)) {
-    try { o.env[secretEnvName(id)] = o.cipher.decrypt(Buffer.from(e.enc, "base64")); loaded.push(id); }
+    try { o.env[secretEnvName(id)] = await o.cipher.decrypt(Buffer.from(e.enc, "base64")); loaded.push(id); }
     catch { failed.push(id); }
   }
   return { loaded, failed };
