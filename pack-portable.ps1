@@ -54,6 +54,11 @@ try {
     New-Item -ItemType Directory -Force -Path (Split-Path $ptyDest) | Out-Null
     robocopy $ptySource $ptyDest /E /NFL /NDL /NJH /NJS /NC /NS | Out-Null
   }
+  $pwSource = "$PSScriptRoot\kite\node_modules\playwright-core"
+  if (Test-Path $pwSource) {
+    $pwDest = "$pkg\resources\app.asar.unpacked\node_modules\playwright-core"
+    robocopy $pwSource $pwDest /E /NFL /NDL /NJH /NJS /NC /NS | Out-Null
+  }
 
   @'
 @echo off

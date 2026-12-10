@@ -15,13 +15,16 @@
   "dependencies": {
     "@kite/cli": "*",
     "@kite/core": "*",
-    "@kite/server": "*"
+    "@kite/server": "*",
+    "@kite/tools": "*",
+    "playwright-core": "1.65.2"
   },
   "devDependencies": {
     "electron": "^45.7.0",
     "electron-builder": "^26.18.0"
   },
   "build": {
-    "electronVersion": "45.7.0"
+    "electronVersion": "45.7.0",
+    "asarUnpack": ["node_modules/playwright-core/**", "node_modules/@lydell/**"]
   }
 }

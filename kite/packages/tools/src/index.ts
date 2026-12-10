@@ -6,6 +6,7 @@ export {
   createDefaultRegistry, readFile, writeFile, editFile, applyPatch, parsePatch, patchPaths, listDir, search, findFiles, runCommand, shellFor,
   execStart, execPoll, execInput, execStop, execSessions, ExecSessionManager,
   closeExecSessions, closeAllExecSessions, type ExecSessionInfo,
+  browserOpen, browserSnapshot, browserClick, browserType, browserPress, browserScreenshot, browserClose, browserTools,
 } from "./builtin/index.ts";
 export { McpClient, registerMcpServer, registerMcpServers, connectMcpServers, type McpServerConfig, type McpConnectResult } from "./mcp.ts";
 export { checkCommandSandbox, DISASTER_COMMANDS, type SandboxMode, type SandboxVerdict, type DisasterRule } from "./sandbox.ts";

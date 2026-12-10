@@ -28,6 +28,7 @@ const RENDERER = path.join(__dirname, "renderer");
 // 真 PTY 原生模块不能从 asar 里加载：打包脚本会把它放到 app.asar.unpacked，
 // 这里把解析基准指过去；加载失败会自动回退管道（不会把应用带崩）。
 if (app.isPackaged) process.env.KITE_PTY_MODULE_DIR ??= path.join(process.resourcesPath, "app.asar.unpacked", "node_modules");
+if (app.isPackaged) process.env.KITE_BROWSER_MODULE_DIR ??= path.join(process.resourcesPath, "app.asar.unpacked", "node_modules");
 const MATERIAL = PERF ? "none" : process.platform === "darwin" ? "none" : pickMaterial(process.platform, os.release(), process.env);
 const SHIM = process.env.KITE_NO_SHIM !== "1";
 const DEVTOOLS = !app.isPackaged || process.env.KITE_DEVTOOLS === "1";

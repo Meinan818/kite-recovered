@@ -59,6 +59,13 @@ $env:DEEPSEEK_API_KEY=<redacted>
 如果原生 PTY 模块装不上（换平台、依赖被删），会自动回退管道，并在结果里明确写 `PTY 不可用，已回退管道`，不会假装。
 右栏终端在命令运行时会出现输入框，可以直接回答交互提问（`y`、密码、REPL 代码），回车发送。
 
+## 真浏览器
+
+真模式下右栏「浏览器」标签现在接的是本机 Edge/Chrome（headless、独立临时 profile，不碰你的登录态）：
+- Kite 可以 `browser_open` 打开 http(s) 页面、`browser_snapshot` 读正文/表单/按钮、`browser_click` 点击、`browser_type` 输入、`browser_screenshot` 刷新截图。
+- 每次操作后的真实截图会推到右栏和对话步骤里。
+- 需要登录的网站用不了；纯读文档仍用 `web_fetch`，省 token 也更快。
+
 ## 后台子 agent
 让 Kite 干大活时，它可以自己派“子 agent”在后台并行查资料或做小改动（只读探索 / 通用两种），你会看到“↗ 派出子 agent…”和“↙ 子 agent…完成”两行提示；需要改文件的子 agent 照样会先问你。按 Esc 中断时会连它们一起停下。
 

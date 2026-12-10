@@ -963,8 +963,8 @@ export function App() {
     { id: "c-theme", group: "命令", title: u.theme.name === "dark" ? "切到浅色主题" : "切到深色主题", icon: u.theme.name === "dark" ? "sun" : "moon", run: () => setTimeout(flipTheme, 200) },
     { id: "c-diff", group: "命令", title: "查看改动", sub: s.changes.length ? `${s.changes.length} 个文件` : undefined, icon: "diff", run: () => { openSide("right"); setTab(2, now(), true); } },
     { id: "c-term", group: "命令", title: "打开终端", icon: "term", run: () => { openSide("right"); setTab(3, now(), true); } },
+    { id: "c-browser", group: "命令", title: "浏览器（实时网页）", sub: DEMO ? "演示截图" : "让 Kite 打开网页/验证 UI", icon: "globe", run: () => { openSide("right"); setTab(1, now(), true); } },
     { id: "c-worktree", group: "命令", title: "并行任务（Worktree）", icon: "branch", run: () => { openSide("right"); setTab(5, now(), true); } },
-    ...(DEMO ? [{ id: "c-web", group: "命令" as const, title: "打开浏览器（演示）", icon: "globe" as const, run: () => { openSide("right"); setTab(1, now(), true); } }] : []),
     { id: "c-goal", group: "命令", title: s.goal ? `目标：${s.goal.text.slice(0, 20)}` : "设目标（先在输入框写目标）", sub: s.goal ? GOAL_STATUS_LABEL[s.goal.status] : "自动续跑到完成", icon: "checkCircle", run: () => { if (!s.goal) setGoalFromInput(); else ta.current?.focus(); } },
     { id: "c-sandbox", group: "命令", title: "切换沙箱档位", sub: SANDBOX_LABEL[s.sandbox], icon: "shield", run: cycleSandbox },
     { id: "c-skills", group: "命令", title: "技能列表", sub: s.skills.length ? `${s.skills.length} 个` : undefined, icon: "file", run: () => void toggleSkills() },
@@ -1257,7 +1257,7 @@ export function App() {
               tree={tree} changes={s.changes} changesAt={s.changesAt} browser={s.browser} browsing={browsing}
               term={s.termLines} running={runStep && !s.approval ? { title: runStep.title, at: runStep.startedAt } : undefined}
               termDone={lastRun ? { ok: lastRun.ok, secs: (lastRun.durationMs ?? 0) / 1000 } : undefined}
-              project={project} branch={branch} width={R} focus={u.focusFile} onRevert={revert} onCommit={commit} showBrowser={DEMO}
+              project={project} branch={branch} width={R} focus={u.focusFile} onRevert={revert} onCommit={commit} showBrowser={true}
               checkpoints={checkpoints} onRewind={rewind}
               fileView={fileView} onOpenFile={openFile} onCloseFile={() => setFileView(undefined)}
               userTerm={userTerm} onRunCommand={(c) => runUserCommand(c)} onStopCommand={stopUserCommand} onTermInput={sendUserTermInput}

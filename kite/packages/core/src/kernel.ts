@@ -82,6 +82,9 @@ export function historyTurnsOf(messages: ChatMessage[]): { user?: string; answer
 
 export type Listener = (e: KiteEvent) => void;
 
+/** 单会话事件日志上限（断线补发只补最近这些；浏览器截图帧本身不入日志，避免几十 MB base64 堆内存） */
+const MAX_EVENT_LOG = 5000;
+
 /**
  * 前端眼里的“内核”：进程内的 Kernel 和连共享后台服务的 RemoteKernel 都长这样，
  * 所以 CLI / exec 不关心内核在本进程还是在后台服务里。
@@ -899,7 +902,11 @@ export class Kernel implements KernelLike {
 
   private emit(s: Session, d: Draft) {
     const e = { ...d, sessionId: s.id, seq: ++s.seq, at: Date.now() } as KiteEvent;
-    s.log.push(e);
+    // 截图帧体积大且只对实时界面有用：不写进可回放日志，避免长会话/断线补发把内存撑爆。
+    if (e.type !== "browser.frame") {
+      s.log.push(e);
+      if (s.log.length > MAX_EVENT_LOG) s.log.splice(0, s.log.length - MAX_EVENT_LOG);
+    }
     for (const l of this.listeners) if (l.sessionId ? l.sessionId === s.id : !s.parent) l.fn(e);
     if (s.parent) this.relay(s, e);
   }

@@ -63,6 +63,7 @@ export function systemPrompt(cwd: string, opts: SystemPromptOptions = {}): strin
     `- 今天日期：${date}`,
     `- 审批档位：${permission.label}`,
     PERMISSION_LINES,
+    "- 浏览器工具：browser_open / browser_snapshot / browser_click / browser_type 用本机 Edge/Chrome 的临时 profile（不共享用户登录态，需要登录的页面用不了）；验证网页 UI 用它，只读文档正文用 web_fetch。",
   ].join("\n");
   return FIXED_PROMPT + "\n\n" + env + (agents ? `\n\n以下是项目说明（AGENTS.md），请遵守：\n\n${agents}` : "");
 }

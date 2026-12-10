@@ -198,7 +198,7 @@ function Empty({ icon, title, sub }: { icon: IconName; title: string; sub: strin
   return <div className="empty"><span className="eic"><Icon name={icon} size={18} color={THEME.icon} /></span><b>{title}</b><span>{sub}</span></div>;
 }
 
-function BrowserView({ browser, browsing, t }: Pick<PanelProps, "browser" | "browsing" | "t">) {
+function BrowserView({ browser, browsing, t, demo }: Pick<PanelProps, "browser" | "browsing" | "t" | "demo">) {
   // 只在演示模式挂载：画面是演示截图帧，不是真浏览器（标题里写明）
   const src = browser ? (/^(data:|https?:|\/|demo\/)/.test(browser.image) ? browser.image : `data:image/png;base64,${browser.image}`) : "";
   return (
@@ -206,11 +206,11 @@ function BrowserView({ browser, browsing, t }: Pick<PanelProps, "browser" | "bro
       <div className="url">
         <span className="nav"><Icon name="caretR" size={11} color={THEME.icon} style={{ transform: "scaleX(-1)" }} /><Icon name="caretR" size={11} color={THEME.icon} /></span>
         <Icon name={browser ? "shield" : "globe"} size={12} color={browser ? THEME.t3 : THEME.icon} />
-        <span className="u">{browser?.url ?? "about:blank"}（演示截图）</span>
+        <span className="u">{browser?.url ?? "about:blank"}{demo ? "（演示截图）" : browser ? "（实时截图）" : ""}</span>
         {browsing && <span className="ld" style={{ transform: `rotate(${t * 360}deg)` }}><Icon name="notch" size={12} color={THEME.t2} /></span>}
       </div>
       <div className="page">
-        {browser ? <img src={src} alt="" draggable={false} /> : <Empty icon="globe" title="还没有打开网页" sub="Kite 用浏览器复现、验证时，画面会实时出现在这里" />}
+        {browser ? <img src={src} alt="" draggable={false} /> : <Empty icon="globe" title="还没有打开网页" sub={demo ? "Kite 用浏览器复现、验证时，画面会实时出现在这里" : "让 Kite 用 browser_open 打开网页，或点命令面板里的「浏览器」；真实截图会出现在这里"} />}
         {browser && browsing && (
           <div className="agentTag" style={{ opacity: 0.6 + 0.4 * Math.sin(t * 5) }}>
             <Canvas w={13} h={8} draw={(x) => drawGrid(x, CRAB.idle!, 0, 0, 1, CRAB_MAP)} />Kite 正在操作
@@ -375,7 +375,7 @@ const tabHist = { cur: -1, prev: -1 };
 export function Panel(p: PanelProps) {
   const tabsRef = useRef<HTMLDivElement>(null);
   const [geo, setGeo] = useState<{ x: number; w: number }[]>([]);
-  const [openTabs, setOpenTabs] = useState<Set<TabIx>>(() => new Set([4]));
+  const [openTabs, setOpenTabs] = useState<Set<TabIx>>(() => new Set(p.showBrowser ? [4, 1] : [4]));
   useEffect(() => { setOpenTabs((prev) => prev.has(p.tab) ? prev : new Set(prev).add(p.tab)); }, [p.tab]);
   useLayoutEffect(() => {
     const els = tabsRef.current ? Array.from(tabsRef.current.querySelectorAll<HTMLElement>(".tab")) : [];

@@ -64,6 +64,8 @@ const KIND_BY_TOOL: Record<string, StepKind> = {
   read_file: "read", list_dir: "read", search: "search", find_files: "search",
   write_file: "edit", edit_file: "edit", apply_patch: "edit", run_command: "run", update_plan: "other",
   exec_start: "run", exec_poll: "run", exec_input: "run", exec_stop: "run",
+  browser_open: "browse", browser_snapshot: "browse", browser_click: "browse", browser_type: "browse",
+  browser_press: "browse", browser_screenshot: "browse", browser_close: "browse",
 };
 
 /**
@@ -434,6 +436,7 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal):
   const res = await registry.execute(call.name, call.args, {
     cwd: s.cwd, signal, sessionId: s.id, readCache: s.readCache,
     onOutput: (chunk) => emit({ type: "terminal.output", stepId, chunk }),
+      onBrowserFrame: (url, imageBase64) => emit({ type: "browser.frame", url, imageBase64 }),
   });
   if (call.name === PLAN_TOOL && !res.isError) {
     const items = normalizePlan(call.args);

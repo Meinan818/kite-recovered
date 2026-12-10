@@ -10,9 +10,9 @@
 ### 1. 全量测试
 
 - 命令：`cd kite; npm test`
-- 结果：`235`（packages）+ `139`（apps）+ `11`（evals）= **385 pass / 0 fail / 4 skipped**
+- 结果：`237`（packages）+ `139`（apps）+ `11`（evals）= **387 pass / 0 fail / 4 skipped**
 - 4 个 skip 全是 Windows 当前账户没有创建符号链接权限，测试自身检测 EPERM 后跳过，不是业务失败。
-- 日志：`E:\LITE\test-final4.log`
+- 日志：`E:\LITE\test-final6.log`
 
 ### 2. 类型检查 / 桌面构建
 
@@ -46,6 +46,15 @@
 - 报告：`E:\LITE\eval-full-fixed\2026-12-10T19-19-01-558Z-121.md`
 - 说明：中途跑过一次 19/20，唯一失败是 `create-clamp` 的题目措辞只写“导出函数”，模型用了 `export default`，隐藏测试按具名导出判失败；这是题目歧义，不是内核失败。把题目改成明确的“具名导出”后复跑 20/20。
 
+### 4.2 真浏览器（系统 Edge + 真模型）
+
+- 本地 fixture：`http://127.0.0.1:46731/`，标题「Kite 浏览器验收」，按钮点击后 `#r` 变成「按钮点到了」
+- 模型：`121 / cn:glm-5.3-flash`，使用 `browser_open` → `browser_click` → `browser_snapshot`
+- 实际结果：页面标题读到，点击成功，snapshot 读到「按钮点到了」
+- 日志：`E:\LITE\browser-real-task2.log`
+- 浏览器是 headless Edge、独立临时 profile；截图通过 `browser.frame` 推到桌面右栏和步骤预览
+- 打包后的 Electron 共享服务里同样通过：命令 + 日志 `E:\LITE\browser-packaged-final.log`，模型自己 `browser_open → browser_click → browser_snapshot`，页面文本从「浏览器真能用 计算」变成「浏览器真能用 计算 按钮点到了」
+
 ### 5. 本轮新增/修复
 
 - 会话管理：重命名（当前会话也生效，SSE 标题同步）、删除、复制为新会话；左栏 `⋯` 菜单。
@@ -60,12 +69,13 @@
 - 右栏终端支持向正在运行的程序输入（`/api/term/input`），真 PTY 换行自动转回车。
 - 删除当前会话：运行态和存盘一起删；正在跑时明确拒绝；后台 exec 进程一起清掉。
 - `Ctrl+,` 和命令面板都能打开设置。
+- 真浏览器：7 个工具（open/snapshot/click/type/press/screenshot/close），系统 Edge/Chrome 临时 profile，截图推 `browser.frame`；右栏浏览器标签真模式有入口，不再只有演示。
 
 ## 未完成 / 明说
 
 - OS 级沙箱（Windows 受限令牌 / Job Object）尚未实现；当前是命令级拦截 + 审批，拦不住脚本内部行为。
-- 真浏览器工具尚未实现，浏览器标签只在演示模式出现，真模式没有假入口。
 - MCP 已支持 stdio 与 Streamable HTTP（含 Bearer/自定义头），OAuth 仍未支持。
+- 浏览器只支持 http(s)、系统 Edge/Chrome、临时 profile；需要登录的网站、文件上传、扩展和用户 cookie 不支持。
 - 当前会话可以直接改名，但删除当前会话仍要求先新开对话（避免把正在用的会话抽走）。
 - PTY 是可选原生依赖：换平台/重装依赖后若加载失败，会回退管道并在结果里标明，不会崩。
 
