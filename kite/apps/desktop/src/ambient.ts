@@ -503,6 +503,21 @@ export class AmbientField {
     const b = this.box, t = this.t;
     if (this.mode === "off" || this.mode === "stardust" || this.mode === "winter") return;
     i.globalCompositeOperation = "source-over";
+    // 季节底色：春天淡粉、夏天暖金、秋天琥珀，给输入框上方一点空气感
+    const cx = b.x + b.w / 2, cy = b.y;
+    const glow = i.createRadialGradient(cx, cy, 12, cx, cy, Math.max(140, b.w * 0.62));
+    if (this.mode === "spring") {
+      glow.addColorStop(0, "rgba(255,190,205,.07)");
+      glow.addColorStop(1, "rgba(255,190,205,0)");
+    } else if (this.mode === "summer") {
+      glow.addColorStop(0, "rgba(255,200,120,.09)");
+      glow.addColorStop(1, "rgba(255,200,120,0)");
+    } else {
+      glow.addColorStop(0, "rgba(235,160,90,.07)");
+      glow.addColorStop(1, "rgba(235,160,90,0)");
+    }
+    i.fillStyle = glow;
+    i.fillRect(b.x - 180, b.y - 180, b.w + 360, 220);
     if (this.mode === "spring") {
       for (const side of [-1, 1]) {
         const x = b.x + (side < 0 ? 16 : b.w - 16), y = b.y - 1;

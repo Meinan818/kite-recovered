@@ -195,7 +195,7 @@ export function App() {
     const q = token ? `&token=${encodeURIComponent(token)}` : "";
     fetch(`${base}/api/dir?path=${encodeURIComponent(s.cwd)}${q}`)
       .then((r) => r.json())
-      .then((j: { entries?: { name: string; dir: boolean }[] }) => setRealTree((j.entries ?? []).map((e) => e.dir ? e.name + "/" : e.name)))
+      .then((j: { entries?: { name: string; dir: boolean }[] }) => setRealTree((j.entries ?? []).filter((e) => !e.name.startsWith(".")).map((e) => e.dir ? e.name + "/" : e.name)))
       .catch(() => {});
   }, [s.cwd]);
 

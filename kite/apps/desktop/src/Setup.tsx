@@ -18,6 +18,8 @@ interface SaveKeyInput {
   key: string;
 }
 interface KiteBridge {
+  info(): Promise<{ cwd: string }>;
+  pickFolder(): Promise<string | null>;
   setup: {
     status(): Promise<SetupStatus>;
     saveApiKey(input: SaveKeyInput): Promise<{ ok: true; provider: string; model: string; reloaded: boolean } | { ok: false; error: string }>;
@@ -46,11 +48,23 @@ export function Setup({ onClose }: { onClose: () => void }) {
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState("");
   const [ok, setOk] = useState("");
+  const [cwd, setCwd] = useState("");
 
   useEffect(() => {
     if (!window.kite) return;
     window.kite.setup.status().then(setStatus).catch((e) => setErr(String(e)));
+    window.kite.info().then((i) => setCwd(i.cwd)).catch(() => {});
   }, []);
+
+  const pickFolder = async () => {
+    if (!window.kite) return;
+    try {
+      const dir = await window.kite.pickFolder();
+      if (dir) setCwd(dir);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    }
+  };
 
   const configured = status?.providers.filter((p) => p.hasKey) ?? [];
   const ready = !!status && !status.needsSetup && configured.length > 0;
@@ -138,6 +152,13 @@ export function Setup({ onClose }: { onClose: () => void }) {
                 <label>模型（逗号分隔）<input value={models} onChange={(e) => setModels(e.target.value)} placeholder="model-a, model-b" /></label>
               </>
             )}
+
+            <label>项目文件夹
+              <div className="setup-folder">
+                <span title={cwd}>{cwd || "默认（用户目录）"}</span>
+                <button onClick={() => void pickFolder()}>选择</button>
+              </div>
+            </label>
 
             <label>API key
               <input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder="sk-..." autoFocus onKeyDown={(e) => { if (e.key === "Enter") void save(); }} />
