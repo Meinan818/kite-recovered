@@ -138,7 +138,7 @@ function LiveAnswer({ turnId, text, done }: { turnId: string; text: string; done
 /** 正在跑的命令：行下缩进显示最后两行输出（和思考原文同一位置，过程区不空） */
 function TermTail({ s }: { s: Step }) {
   const out = s.term.slice(-6).map((l) => decodeDisplayText(l.text)).join("").replace(/\n+$/, "").split("\n").slice(-2).join("\n");
-  return <div className="ptail term">{out ? <div className="pt-txt">{out}</div> : <div className="pt-txt dim">等待输出…</div>}</div>;
+  return <div className="ptail pt-term">{out ? <div className="pt-txt">{out}</div> : <div className="pt-txt dim">等待输出…</div>}</div>;
 }
 
 /** 一组步骤的耗时（毫秒）：首步开始到末步结束；没有结束时刻就累加各步 durationMs */

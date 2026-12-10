@@ -4115,7 +4115,8 @@ button.item.on:hover { background: var(--s2); color: var(--t1); }
   color: var(--t3);
 }
 .ptail .pt-txt { overflow-wrap: anywhere; }
-.ptail.term { font: 12px/1.65 var(--mono); height: calc(12px * 1.65 * 2); white-space: pre-wrap; }
+/* 原名 .ptail.term 撞上终端面板的 .term（padding + 半透明黑底）→ 只露一行 + 暗带，改名 pt-term */
+.ptail.pt-term { font: 12px/1.65 var(--mono); height: calc(12px * 1.65 * 2); white-space: pre-wrap; }
 .ptail .pt-txt.dim { color: var(--t4); }
 /* .ptail .ink：墨水渐显（opacity .12 → 1，0.45s）由 Chain.tsx 的 el.animate 播放，不挂 CSS 动画（免得每个片段都派发 animationend） */
 .ptail.empty { justify-content: center; gap: 7px; }
