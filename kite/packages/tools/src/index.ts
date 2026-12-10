@@ -3,7 +3,7 @@ export { clipMiddle } from "./truncate.ts";
 export { decodeOutputBytes, OutputDecoder, shortCommand } from "./decode.ts";
 export { ToolRegistry } from "./registry.ts";
 export {
-  createDefaultRegistry, readFile, writeFile, editFile, listDir, search, findFiles, runCommand, shellFor,
+  createDefaultRegistry, readFile, writeFile, editFile, applyPatch, parsePatch, patchPaths, listDir, search, findFiles, runCommand, shellFor,
   execStart, execPoll, execInput, execStop, execSessions, ExecSessionManager,
   closeExecSessions, closeAllExecSessions, type ExecSessionInfo,
 } from "./builtin/index.ts";

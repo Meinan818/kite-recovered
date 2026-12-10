@@ -23,10 +23,12 @@ import { drawMeter, drawMini, drawLogo, drawCursor, drawVial, drawHorizon } from
 import { TurnView } from "./Thread.tsx";
 import { Setup } from "./Setup.tsx";
 import { Panel, type TabIx } from "./Panel.tsx";
+import { AUTOVERIFY_KEY, parseAutoVerify, shouldAutoVerify, verifySignature, looksLikeTestRun, type VerifyState } from "./sidebar.ts";
 import { Palette, type PalItem, type PalState } from "./Palette.tsx";
 import { PetStage } from "./PetStage.tsx";
 import { PetSettingsPop, drawCrabIcon } from "./PetSettings.tsx";
 import { isComposingKey } from "./keys.ts";
+import { newChatUrl, openSessionUrl, switchProjectUrl, stripSetupParam, sessionCreateCommand, forkSessionBody } from "./nav.ts";
 import { decideSend, nextSandboxMode, normalizeSkills, withSkillsAppendix, SANDBOX_LABEL, SANDBOX_TITLE, GOAL_STATUS_LABEL } from "./extras.ts";
 import { BOTTOM_THRESHOLD, FrameBatcher, distanceToBottom, isBatchable, lerpSettled, lerpStep, mergeDeltaBatch, nextFollow, type TimedEvent } from "./scroll.ts";
 import { petAgentOf, petPulses, parsePrefs, effectiveMotion, PREFS_KEY, DEFAULT_PREFS, type PetPrefs } from "./pets.ts";
@@ -82,9 +84,20 @@ export function App() {
   const freshSession = useRef(false);
   const [checkpoints, setCheckpoints] = useState<CheckpointInfo[]>([]);
   const [setupOpen, setSetupOpen] = useState(() => !DEMO && !!window.kite && params.get("setup") === "1");
+  /** 打开旧会话失败的明确错误（常驻横幅，不假装打开；点「新对话」离开） */
+  const [openError, setOpenError] = useState("");
   const [modelList, setModelList] = useState<{ provider: string; model: string }[] | null>(null);
-  const [realSessions, setRealSessions] = useState<{ id: string; title: string; cwd: string; savedAt?: number }[]>([]);
+  const [realSessions, setRealSessions] = useState<{ id: string; title: string; cwd: string; savedAt?: number; turns?: number }[]>([]);
   const [realTree, setRealTree] = useState<string[]>([]);
+  // 右栏闭环状态：文件查看器 / 用户终端 / autoVerify（默认开）
+  const [fileView, setFileView] = useState<{ path: string; content?: string; size?: number; binary?: boolean; truncated?: boolean; error?: string; loading?: boolean } | undefined>(undefined);
+  const [userTerm, setUserTerm] = useState<{ command: string; output: string; running: boolean; exitCode?: number | null } | undefined>(undefined);
+  const [verify, setVerify] = useState<VerifyState>({ status: "idle" });
+  const [autoVerify, setAutoVerify] = useState<boolean>(() => DEMO ? true : parseAutoVerify(localStorage.getItem(AUTOVERIFY_KEY)));
+  const changesRef = useRef<{ path: string; added: number; removed: number; diff: string }[]>([]);
+  const lastVerifySig = useRef("");
+  const userTermRef = useRef<{ id: string; running: boolean; verify?: boolean; startedAt: number } | null>(null);
+  const autoVerifyRef = useRef(autoVerify); autoVerifyRef.current = autoVerify;
   const api = useRef<ReturnType<typeof connect> | null>(null);
   const sid = useRef("");
   const sRef = useRef<State>(s); sRef.current = s;
@@ -174,6 +187,88 @@ export function App() {
     );
   }
 
+
+  /* ---------- 右栏闭环：文件查看 / 用户终端 / autoVerify ---------- */
+  const apiBase = () => params.get("server") ?? "http://127.0.0.1:4317";
+  const apiQ = (sep = "?") => { const tk = params.get("token"); return tk ? `${sep}token=${encodeURIComponent(tk)}` : ""; };
+  const refreshTree = () => {
+    if (DEMO || !sRef.current.cwd) return;
+    fetch(`${apiBase()}/api/tree?path=${encodeURIComponent(sRef.current.cwd)}${apiQ("&")}`)
+      .then((r) => r.json())
+      .then((j: { entries?: string[] }) => { if (j.entries) setRealTree(j.entries); })
+      .catch(() => {});
+  };
+  const openFile = (path: string) => {
+    act(); openSide("right"); setTab(0, now(), true); u.focusFile = path;
+    if (DEMO) { toast("演示模式不能读真文件；真实模式点文件会在这里打开内容"); return; }
+    setFileView({ path, loading: true });
+    fetch(`${apiBase()}/api/file?root=${encodeURIComponent(sRef.current.cwd)}&path=${encodeURIComponent(path)}${apiQ("&")}`)
+      .then(async (r) => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error ?? `内核返回 ${r.status}`); return j; })
+      .then((j) => setFileView({ path, content: j.content, size: j.size, binary: j.binary, truncated: j.truncated }))
+      .catch((e) => setFileView({ path, error: e instanceof Error ? e.message : String(e) }));
+  };
+  const pollUserTerm = (id: string) => {
+    const tick = () => {
+      if (userTermRef.current?.id !== id) return;
+      fetch(`${apiBase()}/api/term/poll?id=${encodeURIComponent(id)}&since=0${apiQ("&")}`)
+        .then((r) => r.json())
+        .then((j: { output: string; running: boolean; exitCode: number | null; command: string }) => {
+          if (userTermRef.current?.id !== id) return;
+          setUserTerm({ command: j.command, output: j.output, running: j.running, exitCode: j.exitCode });
+          if (j.running) { setTimeout(tick, 400); return; }
+          const wasVerify = userTermRef.current.verify;
+          const secs = (Date.now() - userTermRef.current.startedAt) / 1000;
+          userTermRef.current = { ...userTermRef.current, running: false };
+          if (wasVerify) {
+            const ok = j.exitCode === 0;
+            setVerify({ status: ok ? "passed" : "failed", command: j.command, secs });
+            toast(ok ? `自动验证通过：${j.command}` : `自动验证失败：${j.command}（输出在终端标签）`, !ok);
+          }
+        })
+        .catch(() => { if (userTermRef.current?.id === id) setTimeout(tick, 1000); });
+    };
+    tick();
+  };
+  const runUserCommand = (command: string, opts: { verify?: boolean } = {}) => {
+    if (DEMO) { toast("演示模式不能真跑命令；真实模式可在这里起服务、跑测试"); return; }
+    if (userTermRef.current?.running) { toast("终端里已有命令在跑，先停掉它再跑新的", true); if (opts.verify) setVerify({ status: "skipped", note: "终端忙（有命令在跑），这次没自动验证" }); return; }
+    setUserTerm({ command, output: "", running: true });
+    fetch(`${apiBase()}/api/term/start${apiQ()}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cwd: sRef.current.cwd, command }) })
+      .then(async (r) => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error ?? `内核返回 ${r.status}`); return j as { id: string }; })
+      .then((j) => { userTermRef.current = { id: j.id, running: true, verify: opts.verify, startedAt: Date.now() }; pollUserTerm(j.id); })
+      .catch((e) => { setUserTerm({ command, output: "", running: false, exitCode: null }); toast(`命令没跑起来：${e instanceof Error ? e.message : e}`, true); if (opts.verify) setVerify({ status: "failed", command, note: String(e) }); });
+  };
+  const stopUserCommand = () => {
+    const id = userTermRef.current?.id; if (!id) return;
+    void fetch(`${apiBase()}/api/term/stop${apiQ()}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id }) }).catch(() => {});
+  };
+  const toggleAutoVerify = () => {
+    const next = !autoVerifyRef.current;
+    setAutoVerify(next);
+    if (!DEMO) localStorage.setItem(AUTOVERIFY_KEY, next ? "1" : "0");
+    toast(next ? "自动验证已开：改完文件本机自动跑测试，不烧 token" : "自动验证已关");
+  };
+  /** 回合结束自动验证：探测相关测试命令 → 本机跑 → 终端标签展示；没命令明说跳过 */
+  const maybeAutoVerify = (reason: "done" | "interrupted" | "error") => {
+    if (DEMO) return;
+    const changes = changesRef.current;
+    const lastTurn = sRef.current.turns[sRef.current.turns.length - 1];
+    const alreadyRanTest = !!lastTurn?.steps.some((st) => looksLikeTestRun(st.title));
+    const sig = verifySignature(changes);
+    const d = shouldAutoVerify({ enabled: autoVerifyRef.current, reason, changedPaths: changes.map((c) => c.path), signature: sig, lastSignature: lastVerifySig.current, alreadyRanTest });
+    if (!d.run) { if (changes.length && reason === "done") setVerify({ status: "skipped", note: d.why }); return; }
+    lastVerifySig.current = sig;
+    const changed = changes.map((c) => c.path).join(",");
+    fetch(`${apiBase()}/api/verify-plan?root=${encodeURIComponent(sRef.current.cwd)}&changed=${encodeURIComponent(changed)}${apiQ("&")}`)
+      .then((r) => r.json())
+      .then((j: { command: string | null; reason: string }) => {
+        if (!j.command) { setVerify({ status: "skipped", note: j.reason }); return; }
+        setVerify({ status: "running", command: j.command });
+        runUserCommand(j.command, { verify: true });
+      })
+      .catch((e) => setVerify({ status: "skipped", note: `探测测试命令失败：${e instanceof Error ? e.message : e}` }));
+  };
+
   /* ---------- 事件进来：折叠进状态 + 驱动右栏自动跟随 ---------- */
   const onEvent = (e: KiteEvent, at = now()) => {
     // delta 先攒到下一帧合批（录屏模式逐帧确定性推进，不合批）；其余事件先刷掉攒着的 delta 再立即生效，顺序不乱
@@ -190,6 +285,8 @@ export function App() {
     if (e.type === "checkpoints.updated") setCheckpoints(e.checkpoints);
     // 回合结束刷新检查点清单（本回合开始建的那个要能立刻倒带）
     if (e.type === "turn.finished" && !DEMO && sid.current) send({ type: "checkpoint.list", sessionId: sid.current });
+    if (e.type === "changes.updated") { changesRef.current = e.files; refreshTree(); }
+    if (e.type === "turn.finished") { refreshTree(); maybeAutoVerify(e.reason); }
   };
   const demoEmit = (e: Timed["e"], at = now()) => onEvent({ sessionId: "demo", seq: ++u.seq, at: Date.now(), ...e } as KiteEvent, at);
   const pump = () => {
@@ -236,13 +333,25 @@ export function App() {
       api.current = connect(base, token, id, (e) => onEvent(e), () => {
         if (Date.now() - lastErrToast > 10000) { lastErrToast = Date.now(); toast(`和内核的连接断了（${base}），正在自动重连…`, true); }
       });
-      void api.current.send({ type: "checkpoint.list", sessionId: id }); // 恢复的会话把旧检查点列出来
+      void api.current.send({ type: "checkpoint.list", sessionId: id }).catch(() => {}); // 恢复的会话把旧检查点列出来
     };
-    if (sid.current) open(sid.current);
+    if (sid.current) {
+      const want = sid.current;
+      const q = token ? `?token=${encodeURIComponent(token)}` : "";
+      void fetch(`${base}/api/session/open${q}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: want }) })
+        .then(async (r) => {
+          const j = await r.json().catch(() => ({})) as { error?: string };
+          if (closed) return;
+          // 旧版内核没有这个接口（404 not found）：退回直接连事件流的老行为
+          if (r.ok || j.error === "not found") open(want);
+          else setOpenError(j.error ?? `打不开这个会话（内核返回 ${r.status}）`);
+        })
+        .catch((e) => { if (!closed) setOpenError(`连不上内核（${base}）：${e instanceof Error ? e.message : e}`); });
+    }
     else {
       // 没指定会话：向内核新建一个（模型/目录可用 ?cwd= ?provider= ?model= 指定）
       const q = token ? `?token=${encodeURIComponent(token)}` : "";
-      void fetch(`${base}/api/command${q}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ type: "session.create", cwd: params.get("cwd") ?? ".", model: { provider: params.get("provider") ?? "deepseek", model: params.get("model") ?? "deepseek-flash" }, effort: "high" }) })
+      void fetch(`${base}/api/command${q}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(sessionCreateCommand(params)) })
         .then(async (r) => {
           const j = await r.json().catch(() => ({})) as { sessionId?: string; error?: string };
           if (!r.ok || !j.sessionId) throw new Error(j.error ?? `内核返回 ${r.status}`);
@@ -273,13 +382,16 @@ export function App() {
     const base = params.get("server") ?? "http://127.0.0.1:4317";
     const token = params.get("token");
     const q = token ? `&token=${encodeURIComponent(token)}` : "";
-    fetch(`${base}/api/dir?path=${encodeURIComponent(s.cwd)}${q}`)
+    fetch(`${base}/api/tree?path=${encodeURIComponent(s.cwd)}${q}`)
       .then((r) => r.json())
-      .then((j: { entries?: { name: string; dir: boolean }[] }) => setRealTree((j.entries ?? []).filter((e) => !e.name.startsWith(".")).map((e) => e.dir ? e.name + "/" : e.name)))
+      .then((j: { entries?: string[] }) => { if (j.entries) setRealTree(j.entries); })
       .catch(() => {});
   }, [s.cwd]);
 
-  const send = (c: Command) => { if (api.current) void api.current.send(c); };
+  const send = (c: Command) => {
+    if (!api.current) { if (!DEMO) toast("还没连上内核，这条指令没发出去", true); return; }
+    void api.current.send(c).catch((e) => toast(`指令没发出去：${e instanceof Error ? e.message : e}`, true));
+  };
   // 技能清单：桌面版经主进程扫 .kite/skills（网页版没有文件系统，技能入口会明说）
   const loadSkills = async (cwd?: string) => {
     if (!window.kite?.skills) return undefined;
@@ -291,25 +403,42 @@ export function App() {
     return undefined;
   };
   useEffect(() => { if (!DEMO && s.cwd) void loadSkills(s.cwd); }, [s.cwd]);
+  const nonce = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  /** 选项目是主流程（侧边栏常驻入口）：切换后开新会话归属新项目，当前会话不被偷换、不弹设置 */
   const pickProject = async () => {
     if (DEMO) { toast("演示模式不能选项目文件夹"); return; }
     if (!window.kite) { toast("网页版不能选文件夹：请用桌面版，或在地址栏加 ?cwd=项目路径", true); return; }
     try {
       const dir = await window.kite.pickFolder();
-      if (dir) location.reload();
+      if (!dir) return;
+      const cur = sRef.current.cwd.replace(/[\\/]+$/, "");
+      if (dir.replace(/[\\/]+$/, "") === cur) { toast(`已在项目「${basename(dir)}」`); return; }
+      location.href = switchProjectUrl(location.href, dir, nonce());
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e), true);
     }
   };
-  const newChat = () => {
-    const u = new URL(location.href);
-    u.searchParams.delete("session");
-    location.href = u.toString();
+  const newChat = () => { location.href = newChatUrl(location.href, nonce(), sRef.current.cwd || undefined); };
+  const openSession = (id: string) => { location.href = openSessionUrl(location.href, id); };
+  /** 会话分叉：服务端分叉并存盘后打开新会话；原会话保留，文件不回滚（turnIndex 缺席整段复制） */
+  const forkSession = (id: string, turnIndex?: number) => {
+    act();
+    if (DEMO) { toast("演示模式不能分叉会话"); return; }
+    if (!id) { toast("还没连上内核，不能分叉", true); return; }
+    if (id === sid.current && sRef.current.busy) { toast("当前回合还在进行，等它结束或中断后再分叉", true); return; }
+    const base = params.get("server") ?? "http://127.0.0.1:4317";
+    const token = params.get("token");
+    const q = token ? `?token=${encodeURIComponent(token)}` : "";
+    void fetch(`${base}/api/session/fork${q}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(forkSessionBody(id, turnIndex)) })
+      .then(async (r) => { const j = await r.json().catch(() => ({})) as { sessionId?: string; error?: string }; if (!r.ok || !j.sessionId) throw new Error(j.error ?? `内核返回 ${r.status}`); return j.sessionId; })
+      .then((newId) => openSession(newId))
+      .catch((e) => toast(`分叉失败：${e instanceof Error ? e.message : e}`, true));
   };
-  const openSession = (id: string) => {
-    const u = new URL(location.href);
-    u.searchParams.set("session", id);
-    location.href = u.toString();
+  /** 设置关闭：顺手清掉地址里的 setup 参数，之后新建/打开会话不再复发弹设置 */
+  const closeSetup = () => {
+    setSetupOpen(false);
+    const clean = stripSetupParam(location.href);
+    if (clean !== location.href) history.replaceState(null, "", clean);
   };
   const sendText = (raw: string, opts: { queue?: boolean } = {}) => {
     const msg = raw.trim(); if (!msg) return;
@@ -380,12 +509,13 @@ export function App() {
   };
   const revert = (path?: string) => { act(); if (DEMO) toast(path ? `已撤销 ${basename(path)}（演示）` : "已撤销全部改动（演示）"); else send({ type: "changes.revert", sessionId: sid.current, path }); };
   const commit = () => { act(); if (DEMO) toast("已提交到 main（演示）"); else send({ type: "changes.commit", sessionId: sid.current }); };
-  const stableCbs = useRef<{ revert: () => void; view: () => void; commit: () => void } | null>(null);
-  if (!stableCbs.current) stableCbs.current = { revert: () => revertRef.current(), view: () => viewRef.current(), commit: () => commitRef.current() };
+  const stableCbs = useRef<{ revert: () => void; view: () => void; commit: () => void; fork: (turnIndex: number) => void } | null>(null);
+  if (!stableCbs.current) stableCbs.current = { revert: () => revertRef.current(), view: () => viewRef.current(), commit: () => commitRef.current(), fork: (turnIndex) => forkRef.current(turnIndex) };
   const revertRef = useRef(revert); revertRef.current = revert;
   const viewRef = useRef(() => { setTab(2, now(), true); openSide("right"); });
   const commitRef = useRef(commit); commitRef.current = commit;
-  const stableRevert = stableCbs.current.revert, stableView = stableCbs.current.view, stableCommit = stableCbs.current.commit;
+  const forkRef = useRef((turnIndex: number) => forkSession(sid.current, turnIndex)); forkRef.current = (turnIndex: number) => forkSession(sid.current, turnIndex);
+  const stableRevert = stableCbs.current.revert, stableView = stableCbs.current.view, stableCommit = stableCbs.current.commit, stableFork = stableCbs.current.fork;
   const turnUiRef = useRef<{ expanded: Set<string>; toggle: (id: string) => void; folds: Map<string, { open: boolean; at: number }>; fold: (id: string, open: boolean) => void } | null>(null);
   if (!turnUiRef.current) turnUiRef.current = {
     expanded: u.expanded, toggle: (id) => { if (u.expanded.has(id)) u.expanded.delete(id); else u.expanded.add(id); },
@@ -613,7 +743,7 @@ export function App() {
   const palV = u.pal.open ? eo(prog(t, u.pal.at, 0.28)) : u.pal.closeAt > 0 ? 1 - eo(prog(t, u.pal.closeAt, 0.18)) : 0;
   const project = DEMO ? DEMO_WORKSPACE.project : basename(s.cwd || "") || "Kite";
   const branch = DEMO ? DEMO_WORKSPACE.branch : undefined;
-  const title = !sent ? "新对话" : DEMO ? DEMO_WORKSPACE.title : (s.turns[0]?.user ?? "").slice(0, 14) + ((s.turns[0]?.user ?? "").length > 14 ? "…" : "");
+  const title = !sent ? "新对话" : DEMO ? DEMO_WORKSPACE.title : s.title ?? (s.turns[0]?.user ?? "").slice(0, 14) + ((s.turns[0]?.user ?? "").length > 14 ? "…" : "");
   const titleIn = sent ? eo(prog(t, firstAt + 0.1, 0.4)) : 1;
   const model = s.model ? modelName(s.model.model, prettyModel) : "未选模型";
   const modelIn = s.modelAt > 0 ? clamp(sp(t - s.modelAt, "ui")) : 1; // 选中后模型名上滑替换（ui 弹簧）
@@ -689,6 +819,8 @@ export function App() {
   // 命令面板的条目
   const palItems: PalItem[] = [
     { id: "c-new", group: "命令", title: "新对话", icon: "plus", kbd: ["Ctrl", "N"], run: () => newChat() },
+    { id: "c-fork", group: "命令", title: "分叉当前会话", sub: "原会话保留，文件不回滚", icon: "clock", run: () => forkSession(sid.current) },
+    { id: "c-project", group: "命令", title: "切换项目", sub: project, icon: "folder", run: () => void pickProject() },
     { id: "c-left", group: "命令", title: "切换左栏", icon: "sideL", kbd: ["Ctrl", "B"], run: () => toggleSide("left", true) },
     { id: "c-right", group: "命令", title: "切换右栏", icon: "sideR", kbd: ["Ctrl", "J"], run: () => toggleSide("right", true) },
     { id: "c-model", group: "命令", title: "切换模型", sub: model, icon: "model", run: () => openMenu() },
@@ -707,7 +839,7 @@ export function App() {
     ...sessions.map((x: { id?: string; name: string; meta: string }) => ({ id: "s-" + (x.id ?? x.name), group: "会话" as const, title: x.name, sub: x.meta, icon: "clock" as const, run: () => { if (x.id) openSession(x.id); else toast(`「${x.name}」是演示数据，不能打开`); } })),
     ...Array.from(new Set([...s.changes.map((c) => c.path), ...tree.filter((p) => !p.endsWith("/"))])).map((p) => ({
       id: "f-" + p, group: "文件" as const, title: basename(p), sub: p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : undefined, icon: "file" as const,
-      run: () => { openSide("right"); const changed = s.changes.some((c) => c.path === p); u.focusFile = p; setTab(changed ? 2 : 0, now(), true); },
+      run: () => { openSide("right"); const changed = s.changes.some((c) => c.path === p); u.focusFile = p; if (changed) setTab(2, now(), true); else openFile(p); },
     })),
   ];
 
@@ -747,18 +879,23 @@ export function App() {
               <button className="ib" style={{ transform: pressS("left") }} onClick={() => toggleSide("left", false)} title="收起左栏 Ctrl+B"><Icon name="sideL" color="currentColor" /></button></div>
             <button className="newbtn" onClick={newChat}><Icon name="plus" size={14} color="currentColor" />新对话<span className="kbd">Ctrl N</span></button>
             <button className={"newbtn srch" + (palV > 0.01 ? " on" : "")} onClick={openPal}><Icon name="search" size={14} color="currentColor" />搜索<span className="kbd">Ctrl K</span></button>
-            <button className="grp projgrp" onClick={() => void pickProject()} title="选择项目文件夹">
-              <span>{project.toUpperCase()}</span><Icon name="folder" size={12} color="currentColor" />
+            <div className="grp"><span>项目</span></div>
+            <button className="item proj on" onClick={() => void pickProject()} title={`${s.cwd || project}\n点击切换项目文件夹（新会话归属新项目，当前会话保留）`}>
+              <Icon name="folder" size={14} color="currentColor" /><span className="nm">{project}</span><span className="meta">切换项目</span>
             </button>
+            <div className="grp"><span>会话</span></div>
             <div className="item on">
               <span className={"dot" + (busy ? " live" : "")} style={{ opacity: busy ? Math.sin(t * 6) * 0.35 + 0.65 : 1 }} />
               <span className="nm">{title}</span><span className="meta">{s.approval ? "待批准" : busy ? "运行中" : ""}</span>
               {s.changes.length > 0 && <span className="sub"><span className="add">+{addSum}</span> <span className="del">−{delSum}</span></span>}
+              {sent && !busy && <button className="sub" onClick={() => forkSession(sid.current)} title="分叉当前会话：整段复制为新会话，原会话保留不动，文件不回滚">分叉此会话</button>}
             </div>
             {sessions.map((x: { id?: string; name: string; meta: string; state: string }) => x.id ? (
-              <button key={x.id} className="item" onClick={() => openSession(x.id!)} title="打开这个会话">
-                <span className={"dot" + (x.state === "review" ? " rev" : "")} /><span className="nm">{x.name}</span><span className="meta">{x.meta}</span>
-              </button>
+              <div key={x.id} className="item" title={`${x.name}${x.meta ? ` · ${x.meta}` : ""}`}>
+                <span className={"dot" + (x.state === "review" ? " rev" : "")} />
+                <button className="nm" style={{ textAlign: "left" }} onClick={() => openSession(x.id!)} title="打开这个会话">{x.name}</button>
+                <button className="meta" onClick={() => forkSession(x.id!)} title="分叉这个会话：复制为新会话打开，原会话保留不动，文件不回滚">分叉</button>
+              </div>
             ) : (
               <div key={x.name} className="item" title="演示数据">
                 <span className={"dot" + (x.state === "review" ? " rev" : "")} /><span className="nm">{x.name}</span><span className="meta">{x.meta}</span>
@@ -815,7 +952,7 @@ export function App() {
                       <TurnView key={turn.id} turn={turn} t={latest ? t : (turn.finishedAt ?? turn.userAt ?? 0) + 2} latest={latest}
                         changes={latest ? s.changes : EMPTY_CHANGES} changesAt={s.changesAt} browser={latest ? s.browser : undefined} waiting={latest && !!s.approval}
                         ui={turnUi}
-                        onRevert={stableRevert} onView={stableView} onCommit={stableCommit} />
+                        onRevert={stableRevert} onView={stableView} onCommit={stableCommit} onFork={stableFork} turnIndex={i} />
                     );
                   })}
                 </>);
@@ -980,7 +1117,10 @@ export function App() {
               term={s.termLines} running={runStep && !s.approval ? { title: runStep.title, at: runStep.startedAt } : undefined}
               termDone={lastRun ? { ok: lastRun.ok, secs: (lastRun.durationMs ?? 0) / 1000 } : undefined}
               project={project} branch={branch} width={R} focus={u.focusFile} onRevert={revert} onCommit={commit} showBrowser={DEMO}
-              checkpoints={checkpoints} onRewind={rewind} />
+              checkpoints={checkpoints} onRewind={rewind}
+              fileView={fileView} onOpenFile={openFile} onCloseFile={() => setFileView(undefined)}
+              userTerm={userTerm} onRunCommand={(c) => runUserCommand(c)} onStopCommand={stopUserCommand}
+              verify={verify} autoVerify={autoVerify} onToggleAutoVerify={toggleAutoVerify} />
           </div>
         </div>
 
@@ -1012,7 +1152,8 @@ export function App() {
         <div id="ripple" style={{ opacity: rip ? (1 - rip) * 0.8 : 0, transform: `translate(${u.cur.x}px,${u.cur.y}px) scale(${0.4 + (rip ?? 0)})` }} />
         <Canvas className="gcur" w={cursorKind === "resize" ? 22 : 18} h={24} draw={(x) => drawCursor(x, cursorKind)} style={{ opacity: cursorV, transform: `translate(${u.cur.x - (cursorKind === "resize" ? 11 : 0)}px,${u.cur.y - (cursorKind === "resize" ? 8 : 0)}px)` }} />
       </>}
-      {setupOpen && <Setup onClose={() => setSetupOpen(false)} />}
+      {openError && <div className="toast err" style={{ transform: "translateX(-50%)" }}><Icon name="warning" size={13} color={THEME.del} /><Rich text={openError} /><button className="chip" onClick={newChat}>新对话</button></div>}
+      {setupOpen && <Setup onClose={closeSetup} />}
     </>
   );
 }

@@ -38,6 +38,8 @@ export interface ToolResult {
   summary?: string;
   /** 文件改动（写/改文件时给出，内核据此更新“改动”标签） */
   change?: { path: string; added: number; removed: number; diff: string };
+  /** 多文件改动的逐文件明细（apply_patch 给出；change 是它们的汇总） */
+  changes?: { path: string; added: number; removed: number; diff: string }[];
   /** 命令退出码（run_command/exec 类工具给出，前端展开块右下角显示） */
   exitCode?: number;
 }
@@ -52,5 +54,7 @@ export interface Tool<A = any> {
   title(args: A): string;
   /** 给审批弹窗看的说明（可选，默认用 title） */
   describeForApproval?(args: A): string;
+  /** 本次调用会碰到的文件路径（相对 cwd）；内核执行前据此逐个存改动快照。不给则用 args.path */
+  paths?(args: A): string[];
   run(args: A, ctx: ToolContext): Promise<ToolResult>;
 }

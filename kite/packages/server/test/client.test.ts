@@ -102,3 +102,17 @@ test("SSE format=items 输出 thread/turn/item 通知", async () => {
     for (const m of ["thread/started", "turn/started", "item/started", "item/delta", "item/completed", "turn/completed"]) assert.ok(text.includes(`"method":"${m}"`), m);
   } finally { srv.closeAllConnections(); srv.close(); }
 });
+
+test("watch 不存在的会话：服务端 404 后停流，不无限重连刷请求", async () => {
+  const { srv, baseUrl } = await boot();
+  let hits = 0;
+  srv.on("request", (req) => { if (req.url?.startsWith("/api/events")) hits++; });
+  const states: string[] = [];
+  const c = new RemoteKernel({ baseUrl, token: "tk", retryMs: 30, onConnection: (st) => states.push(st) });
+  try {
+    c.watch("no-such-session");
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(hits, 1, "404 后不许每 30ms 重连一次");
+    assert.deepEqual(states, ["lost"]);
+  } finally { c.close(); srv.closeAllConnections(); srv.close(); }
+});

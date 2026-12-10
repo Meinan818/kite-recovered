@@ -7,6 +7,10 @@ import { AppendixDelta, type CacheLedgerEntry } from "./cache.ts";
 
 export interface Session {
   id: string;
+  /** 会话标题（分叉会话的标注标题；缺席时快照按第一句用户话算） */
+  title?: string;
+  /** 分叉来源：从哪个会话的第几回合分出（整段复制时 turnIndex 缺席） */
+  forkedFrom?: { sessionId: string; turnIndex?: number };
   cwd: string;
   model: ModelRef;
   effort: Effort;

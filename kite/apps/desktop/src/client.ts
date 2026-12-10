@@ -8,7 +8,14 @@ export function connect(base: string, token: string | undefined, sessionId: stri
   es.onmessage = (m) => { try { onEvent(JSON.parse(m.data) as KiteEvent); } catch { /* 忽略坏包 */ } };
   es.onerror = () => onError?.(); // EventSource 会自动重连，这里只负责让用户看见连不上
   return {
-    send: (c: Command) => fetch(`${base}/api/command${q}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(c) }).then((r) => r.json()),
+    // 指令被内核拒绝（会话不存在等）必须抛出来让界面明说，不许静默吞掉装发送成功
+    send: async (c: Command) => {
+      const r = await fetch(`${base}/api/command${q}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(c) });
+      const j = await r.json().catch(() => ({})) as { error?: string };
+      if (!r.ok) throw new Error(j.error ?? `内核返回 ${r.status}`);
+      return j;
+    },
+
     close: () => es.close(),
   };
 }

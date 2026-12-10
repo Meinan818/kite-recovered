@@ -15,6 +15,7 @@ import { beginUsageTurn, normalizeUsage, recordSessionUsage } from "./usage.ts";
 import { PLAN_TOOL, normalizePlan, thoughtTitle, planBlockReason, markPlanProposed } from "./plan.ts";
 import { sandboxDecision } from "./sandbox.ts";
 import { STUCK_SAME_CALL, STUCK_SAME_ERROR } from "./goal.ts";
+import { recoverTextToolCalls, repairLooseJson, flushableLength } from "./tool-recovery.ts";
 
 /** 去掉 sessionId/seq/at 的事件草稿（内核发出时补上） */
 export type Draft = KiteEvent extends infer E ? (E extends unknown ? Omit<E, "sessionId" | "seq" | "at"> : never) : never;
@@ -61,7 +62,7 @@ export const MAX_TOOL_RESULT_CHARS = 40_000;
 /** 工具名 → 前端图标种类。没登记的归 other。 */
 const KIND_BY_TOOL: Record<string, StepKind> = {
   read_file: "read", list_dir: "read", search: "search", find_files: "search",
-  write_file: "edit", edit_file: "edit", run_command: "run", update_plan: "other",
+  write_file: "edit", edit_file: "edit", apply_patch: "edit", run_command: "run", update_plan: "other",
   exec_start: "run", exec_poll: "run", exec_input: "run", exec_stop: "run",
 };
 
@@ -109,7 +110,7 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
     // 无 40 轮墙（对标 Codex）：普通回合一直跑到做完/用户中断；
     // 防死循环靠停滞检测——同工具同错连发、同参数原地打转、截断连发，
     // 真卡住才停并说清卡在哪。轮次只留 1000 轮极高安全帽兜底。
-    let lastCallKey = "", sameCall = 0, lastErrorKey = "", sameError = 0, truncatedStreak = 0;
+    let lastCallKey = "", sameCall = 0, lastErrorKey = "", sameError = 0, truncatedStreak = 0, recoveryStreak = 0;
     const maxRounds = deps.maxRounds ?? DEFAULT_MAX_ROUNDS;
     for (let round = 0; round < maxRounds; round++) {
       // 工具执行期间被中断（例如正在 wait_agent）：不再进下一轮模型调用
@@ -133,6 +134,20 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
         continue;
       }
       truncatedStreak = 0;
+      // 文本形态调用恢复失败（DSML 写坏/未知工具等）：不当普通文本结束回合，
+      // 发纠错消息让模型重发；连发到上限才停并说清（同截断连发的口径）
+      if (result.correction) {
+        if (++recoveryStreak >= STUCK_SAME_ERROR && result.toolCalls.length === 0) {
+          const stuckWhy = `模型连续 ${recoveryStreak} 次把工具调用写成无法解析的文本（${result.correction}），已停下（可换模型或中转站后重试）`;
+          emit({ type: "turn.finished", turnId, reason: "error", error: stuckWhy });
+          return { kind: "stuck", error: stuckWhy, ...stats };
+        }
+        if (result.toolCalls.length === 0) {
+          s.messages.push({ role: "user", content: correctionText(result.correction) });
+          continue;
+        }
+        // 部分成功：先执行恢复出来的，纠错消息在工具结果之后补（见下方）
+      } else recoveryStreak = 0;
       if (result.toolCalls.length === 0) {
         emit({ type: "turn.finished", turnId, reason: "done" });
         return { kind: "done", ...stats };
@@ -165,6 +180,8 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
           }
         }
       }
+      // 部分恢复成功时没救回来的那部分：工具结果之后补纠错，下一轮模型一并重发
+      if (result.correction) s.messages.push({ role: "user", content: correctionText(result.correction) });
     }
     const error = `已连续跑 ${maxRounds} 轮仍未完成，到达防死循环安全上限，已停下（进度都在历史里，发“继续”可接着做）`;
     emit({ type: "turn.finished", turnId, reason: "error", error });
@@ -201,6 +218,14 @@ function injectSteer(s: Session): void {
   });
 }
 
+/** 文本调用恢复失败时给模型的纠错消息：说清没执行、为什么、怎么重发 */
+function correctionText(reason: string): string {
+  return `（系统纠错：你上一条把工具调用写成了文本，但无法解析，没有执行。原因：${reason}。` +
+    `请重新发出这次调用：优先用结构化 tool_calls；如果只能写文本，用完整闭合的标记格式，` +
+    `例如 <｜DSML｜tool_calls><｜DSML｜invoke name="工具名"><｜DSML｜parameter name="参数名" string="true">参数值</｜DSML｜parameter></｜DSML｜invoke></｜DSML｜tool_calls>，` +
+    `参数值含引号/换行时注意完整。不要只描述打算调用什么。）`;
+}
+
 /** 一轮模型调用：把流式结果翻译成 think 步骤 + answer.delta + usage */
 async function modelRound(deps: TurnDeps, turnId: string, signal: AbortSignal) {
   const { session: s, provider, registry, emit, newId } = deps;
@@ -212,8 +237,9 @@ async function modelRound(deps: TurnDeps, turnId: string, signal: AbortSignal) {
   // 中途切档不在这里追加：增量挂起到下一个 user 边界合并（mergeAppendixAtBoundary），
   // 回合内历史只追加工具结果，请求前缀逐字节稳定。
   const messages: ChatMessage[] = [{ role: "system", content: s.promptCache }, ...s.messages];
+  const specs = registry.specs();
   const t0 = Date.now();
-  let text = "", reasoning = "";
+  let text = "", reasoning = "", emittedText = 0;
   const toolCalls: ToolCall[] = [];
   let usage: Usage | undefined;
   let stopReason: string | undefined;
@@ -227,7 +253,7 @@ async function modelRound(deps: TurnDeps, turnId: string, signal: AbortSignal) {
   };
 
   for await (const ev of provider.stream({
-    model: s.model.model, messages, tools: registry.specs(), effort: s.effort, signal,
+    model: s.model.model, messages, tools: specs, effort: s.effort, signal,
   })) {
     if (ev.type === "reasoning") {
       if (!thinkId) {
@@ -246,7 +272,10 @@ async function modelRound(deps: TurnDeps, turnId: string, signal: AbortSignal) {
     } else if (ev.type === "text") {
       closeThink();
       text += ev.text;
-      emit({ type: "answer.delta", turnId, text: ev.text });
+      // 闸门：疑似文本形态工具调用（DSML 等标记）从标记处扣住不发界面，
+      // 轮末恢复解析后只发剥壳散文；正常散文零延迟（见 tool-recovery.ts）
+      const flush = flushableLength(text, specs);
+      if (flush > emittedText) { emit({ type: "answer.delta", turnId, text: text.slice(emittedText, flush) }); emittedText = flush; }
     } else if (ev.type === "tool_call") {
       closeThink();
       toolCalls.push(ev.call);
@@ -292,9 +321,37 @@ async function modelRound(deps: TurnDeps, turnId: string, signal: AbortSignal) {
       turnTotals,
     });
   }
-  // 有工具调用但流以截断/异常方式结束（max_tokens、没等到 done、未知原因）：参数不可信
+  // 结构化调用参数坏透（__raw）或被包成字符串时，宽松修复再救一次；
+  // 救不回保持原样，registry 会给模型明确的「参数不是合法 JSON」纠错
+  for (const call of toolCalls) {
+    const raw = typeof call.args === "string" ? call.args
+      : (call.args as { __raw?: unknown } | null)?.__raw;
+    if (typeof raw === "string") {
+      const fixed = repairLooseJson(raw);
+      if (fixed && typeof fixed === "object" && !Array.isArray(fixed)) call.args = fixed;
+    }
+  }
+  // 文本形态工具调用恢复（DSML/裸 XML/JSON 工具块等，中转站把调用写进正文时）：
+  // 只恢复真工具；与结构化调用同名同参的是中转重复发出，去重不双执行
+  let correction: string | undefined;
+  const recovered = recoverTextToolCalls(text, specs);
+  if (recovered) {
+    text = recovered.text;
+    correction = recovered.failure;
+    const seen = new Set(toolCalls.map((c) => `${c.name}:${JSON.stringify(c.args ?? {})}`));
+    for (const c of recovered.calls) {
+      const key = `${c.name}:${JSON.stringify(c.args)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      toolCalls.push({ id: newId("call"), name: c.name, args: c.args });
+    }
+  }
+  // 闸门扣住的尾巴现在发：恢复成功发剥壳散文，没恢复原样发（前缀已发部分不重复）
+  if (text.length > emittedText) emit({ type: "answer.delta", turnId, text: text.slice(emittedText) });
+  // 有工具调用但流以截断/异常方式结束（max_tokens、没等到 done、未知原因）：参数不可信，
+  // 恢复出来的文本调用同样不执行（走截断纠错重发），不绕过既有防护
   const truncated = toolCalls.length > 0 && stopReason !== "tool_use" && stopReason !== "end";
-  return { text, reasoning, toolCalls, truncated };
+  return { text, reasoning, toolCalls, truncated, correction: truncated ? undefined : correction };
 }
 
 /** 一次工具调用的结果摘要（停滞检测/清单门用）：acted=成功 write/exec，changed=有文件改动 */
@@ -360,8 +417,13 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal):
   if (blockedAfterApproval) return blockedResult(blockedAfterApproval, "拦截，未执行");
 
   // 写/改文件前先存快照，之后才能算 diff、能撤销
-  if (tool?.risk === "write" && typeof args.path === "string") {
-    try { resolveInside(s.cwd, args.path); await s.changes.snapshot(args.path); } catch { /* 路径非法：交给工具自己报错 */ }
+  if (tool?.risk === "write") {
+    // 单文件工具用 args.path；多文件工具（apply_patch）用 tool.paths() 列全部目标，逐个存快照
+    let targets: string[] = [];
+    try { targets = tool.paths?.(args) ?? (typeof args.path === "string" ? [args.path] : []); } catch { targets = []; }
+    for (const t of targets) {
+      try { resolveInside(s.cwd, t); await s.changes.snapshot(t); } catch { /* 路径非法：交给工具自己报错 */ }
+    }
   }
 
   const res = await registry.execute(call.name, call.args, {

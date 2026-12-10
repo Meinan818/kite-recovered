@@ -14,6 +14,7 @@ import { gatherProject, type ProjectInfo } from "./project.ts";
 import { FrameWriter, type FrameOut } from "./screen/writer.ts";
 import { decideSend, formatGoal, formatSkills, withSkillsAppendix, SANDBOX_LABEL, type SkillInfo } from "./extras.ts";
 import { discoverSkillsSafe, formatMcpStatus, runWorktree, type McpStatus } from "./mcp.ts";
+import { formatResumeList, pickResume, resumeEntries } from "./sessions.ts";
 
 const EFFORTS: Effort[] = ["off", "low", "high", "max"];
 
@@ -63,9 +64,16 @@ export interface AppProps {
 
 type Action =
   | { type: "event"; e: KiteEvent } | { type: "user"; text: string } | { type: "notice"; text: string; level?: "info" | "error" }
-  | { type: "clear" } | { type: "restore"; messages: { role: string; content?: string; toolCalls?: unknown[] }[] } | { type: "approved"; id: string };
-const rootReducer = (s: UiState, a: Action) =>
-  a.type === "event" ? reduce(s, a.e) : a.type === "approved" ? resolveApproval(s, a.id) : a.type === "user" ? addUserMessage(s, a.text) : a.type === "clear" ? clearEntries(s) : a.type === "restore" ? restoreEntries(s, a.messages) : addNotice(s, a.text, a.level);
+  | { type: "clear" } | { type: "restore"; messages: { role: string; content?: string; toolCalls?: unknown[] }[] } | { type: "approved"; id: string }
+  /** 切到另一个会话（/resume、/fork）：状态整表重置再按存盘历史重画，旧会话的步骤/改动不串过来 */
+  | { type: "switch"; snap: SessionSnapshot };
+const rootReducer = (s: UiState, a: Action): UiState => {
+  if (a.type === "switch") {
+    const base = restoreEntries(initialState(a.snap.cwd), a.snap.messages);
+    return { ...base, sessionId: a.snap.id, title: a.snap.title, model: a.snap.model, effort: a.snap.effort, permission: a.snap.permission, mode: a.snap.mode ?? "normal", sandbox: a.snap.sandboxMode ?? "workspace-write" };
+  }
+  return a.type === "event" ? reduce(s, a.e) : a.type === "approved" ? resolveApproval(s, a.id) : a.type === "user" ? addUserMessage(s, a.text) : a.type === "clear" ? clearEntries(s) : a.type === "restore" ? restoreEntries(s, a.messages) : addNotice(s, a.text, a.level);
+};
 
 /** 跟随终端尺寸（Windows Terminal 拖窗口也会触发 resize） */
 function useSize(fixed?: { cols?: number; rows?: number }) {
@@ -105,6 +113,8 @@ export function App(props: AppProps) {
   const [now, setNow] = useState(Date.now());
   const start = useRef(Date.now());
   const sessionRef = useRef<string | undefined>(undefined);
+  /** 当前会话的工作目录（/resume、/fork 切会话时跟着变；@引用/技能/worktree 都按它走） */
+  const cwdRef = useRef(props.cwd);
   /** 检查点清单（新到旧）：checkpoints.updated 事件更新，/checkpoints 与 /rewind 序号靠它 */
   const checkpointsRef = useRef<CheckpointInfo[]>([]);
   /** 技能清单只注入第一条消息一次（appendix 增量，不破冻结前缀） */
@@ -121,7 +131,7 @@ export function App(props: AppProps) {
   useEffect(() => { const id = setInterval(() => setNow(Date.now()), state.busy ? 80 : 120); return () => clearInterval(id); }, [state.busy]);
 
   // 项目信息（git + 文件树）和最近会话：启动时读一次，每回合结束后刷新 git 状态
-  const refreshProject = () => { if (!props.project) void gatherProject(props.cwd).then(setProject).catch(() => {}); };
+  const refreshProject = () => { if (!props.project) void gatherProject(cwdRef.current).then(setProject).catch(() => {}); };
   useEffect(() => {
     refreshProject();
     if (!props.recent && props.store) {
@@ -132,6 +142,8 @@ export function App(props: AppProps) {
   // 建会话 + 订阅事件
   useEffect(() => {
     const off = kernel.subscribe((e) => {
+      // 只收当前会话的事件：切会话后旧会话（或共享服务里别人的会话）事件不许串进画面/存盘
+      if (sessionRef.current && e.sessionId !== sessionRef.current) return;
       dispatch({ type: "event", e });
       if (e.type === "checkpoints.updated") checkpointsRef.current = e.checkpoints;
       // 回合结束刷新检查点清单（本回合开始建的那个要能立刻 /rewind）
@@ -172,7 +184,7 @@ export function App(props: AppProps) {
     setScroll(0);
     dispatch({ type: "user", text });
     // @文件：屏幕上显示原话，发给模型的是“原话 + 文件内容”
-    const ex = expandMentions(text, props.cwd);
+    const ex = expandMentions(text, cwdRef.current);
     // 新会话第一条：前面拼技能清单增量（不进系统提示词，冻结前缀字节不变）
     let outgoing = ex.text;
     if (!skillsInjectedRef.current && props.injectSkills !== false && skillsRef.current?.length) {
@@ -191,6 +203,44 @@ export function App(props: AppProps) {
   const models = props.models ?? [props.model];
   const say = (text: string, level: "info" | "error" = "info") => dispatch({ type: "notice", text, level });
 
+  /** 切到另一个会话（/resume 恢复、/fork 分叉后）：先切事件过滤再恢复，画面整表重置按历史重画 */
+  const switchTo = async (snap: SessionSnapshot, note: string) => {
+    sessionRef.current = snap.id;
+    cwdRef.current = snap.cwd;
+    checkpointsRef.current = [];
+    skillsInjectedRef.current = true; // 旧/分叉会话历史里已有上下文，不再注入技能清单
+    setShowDiff(false); setScroll(0);
+    await kernel.restore(snap);
+    dispatch({ type: "switch", snap });
+    setSentAt(Date.now() - 10_000);
+    say(note);
+    void kernel.handle({ type: "checkpoint.list", sessionId: snap.id });
+    refreshProject();
+    if (props.store) void props.store.list(snap.cwd).then((all) => setRecent(all.slice(0, 4).map((x) => ({ title: x.title, at: x.savedAt, turns: x.messages.filter((m) => m.role === "user").length })))).catch(() => {});
+  };
+  /** /fork：分叉当前会话并切过去；原会话保留，文件不回滚 */
+  const doFork = async (sid: string, turn?: number) => {
+    if (state.busy) { say("当前回合还在进行，等它结束或 esc 中断后再分叉", "error"); return; }
+    const r = await kernel.handle({ type: "session.fork", sessionId: sid, ...(turn !== undefined ? { turnIndex: turn - 1 } : {}) });
+    if (!r?.sessionId) return; // 内核已发 error notice 说明原因
+    const snap = await kernel.snapshot(r.sessionId);
+    if (props.store && props.autosave !== false) await props.store.save(snap).catch((err) => say(`分叉会话存盘失败：${err instanceof Error ? err.message : err}`, "error"));
+    await switchTo(snap, `已分叉为新会话「${snap.title}」并切过去：原会话保留不动，工作区文件未回滚。接着聊就是新分支；/resume 可切回原会话。`);
+  };
+  /** /resume：无参数列历史会话；有参数按序号/id 前缀切换 */
+  const doResume = async (target?: string) => {
+    if (!props.store) { say("演示模式没有历史会话存盘", "error"); return; }
+    const entries = resumeEntries(await props.store.list());
+    if (!target) { say(formatResumeList(entries, sessionRef.current)); return; }
+    if (state.busy) { say("当前回合还在进行，等它结束或 esc 中断后再切换会话", "error"); return; }
+    const hit = pickResume(entries, target);
+    if (!hit) { say(`没有这个会话：${target}。先 /resume 看序号`, "error"); return; }
+    if (hit.id === sessionRef.current) { say("已经在这个会话里了"); return; }
+    const snap = await props.store.load(hit.id);
+    if (!snap) { say(`会话存盘读不了：${hit.title}`, "error"); return; }
+    await switchTo(snap, `已切到会话「${snap.title}」，接着聊吧（/resume 可再切换）`);
+  };
+
   /** 执行一条斜杠命令；返回 true 表示这一行已处理，不用当成对话发出去 */
   const runSlash = (sid: string, text: string): boolean => {
     const r = parseSlash(text, models);
@@ -207,6 +257,8 @@ export function App(props: AppProps) {
         else if (r.action === "exit") cmd({ type: "plan.exit", sessionId: sid });
         else cmd({ type: "plan.reject", sessionId: sid, ...(r.feedback ? { feedback: r.feedback } : {}) });
         break;
+      case "fork": void doFork(sid, r.turn); break;
+      case "resume": void doResume(r.target); break;
       case "clear": dispatch({ type: "clear" }); break;
       case "usage": say(formatUsage(state)); break;
       case "toggle-diff": setShowDiff((v) => !v); break;
@@ -248,7 +300,7 @@ export function App(props: AppProps) {
       case "sandbox-status": say(`当前沙箱：${SANDBOX_LABEL[state.sandbox]}（${state.sandbox}）。切换：/sandbox read-only|workspace-write|full-access`); break;
       case "skills":
         void (async () => {
-          skillsRef.current ??= await discoverSkillsSafe(props.cwd);
+          skillsRef.current ??= await discoverSkillsSafe(cwdRef.current);
           say(formatSkills(skillsRef.current));
         })();
         break;
@@ -262,7 +314,7 @@ export function App(props: AppProps) {
           say(`确认丢弃 worktree${arg ? `「${arg}」` : ""}？里面的未合并改动和分支都会被删掉，不能恢复。\n确定就输入：/worktree discard${r.arg ? ` ${r.arg}` : ""} confirm`);
           break;
         }
-        void runWorktree(r.action, props.cwd, arg).then((res) => {
+        void runWorktree(r.action, cwdRef.current, arg).then((res) => {
           if (res.ok && r.action === "new" && res.path) worktreeRef.current = res.path;
           if (res.ok && r.action !== "new") worktreeRef.current = undefined;
           say(res.text + (res.ok && r.action === "new" ? "\n在里面干活后 /worktree merge 合并回来，或 /worktree discard 丢弃。" : ""), res.ok ? "info" : "error");
@@ -326,7 +378,7 @@ export function App(props: AppProps) {
     // 输入以 / 开头时，Tab 补全命令名；末尾是 @片段时补全路径；否则 Tab 呼出思考强度
     if (key.tab) {
       const hit = suggest(input)[0];
-      const file = suggestFiles(input, props.cwd)[0];
+      const file = suggestFiles(input, cwdRef.current)[0];
       if (hit) setInput(hit.name + " "); else if (file) setInput(completeMention(input, file)); else setPicker(true);
       return;
     }
@@ -358,7 +410,7 @@ export function App(props: AppProps) {
     modelLabel: props.modelLabel ?? state.model?.model ?? props.model.model,
     version: props.version ?? "0.0.1",
     input, sidebar, planOpen, detail, showDiff, picker,
-    slashHints: suggest(input), fileHints: suggestFiles(input, props.cwd),
+    slashHints: suggest(input), fileHints: suggestFiles(input, cwdRef.current),
     approvalSel, scroll,
     ...(project ? { project } : {}),
     ...(props.contextLimit ? { contextLimit: props.contextLimit } : {}),

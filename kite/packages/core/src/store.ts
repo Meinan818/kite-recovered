@@ -40,6 +40,8 @@ export interface SessionSnapshot {
   queue?: string[];
   /** 最近清单（Goal 清单门恢复后接着判） */
   planItems?: PlanItem[];
+  /** 分叉来源（可选兼容旧存档）：resume 列表/标题据此标注 */
+  forkedFrom?: { sessionId: string; turnIndex?: number };
 }
 
 /** 从历史里取标题：第一条用户消息的前 40 个字 */

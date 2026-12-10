@@ -112,3 +112,107 @@ test("整改1：/api/dir 不能枚举任意目录", async () => {
   assert.equal(r.status, 403);
   srv.closeAllConnections(); srv.close();
 });
+
+/* ---- 紧急真机 bug：打开已存盘旧会话（恢复+历史回放）、不存在 id 报错、项目 cwd 传递 ---- */
+
+async function bootWithStore() {
+  const fs = await import("node:fs/promises");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { SessionStore } = await import("@kite/core");
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "kite-srv-store-"));
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "kite-srv-cwd-"));
+  const store = new SessionStore(dir);
+  const hist: Provider = {
+    id: "fake",
+    async *stream() { yield { type: "text", text: "历史回答" }; yield { type: "done", stopReason: "end" }; },
+  };
+  // 第一个内核：建会话、聊一轮、存盘（模拟上次运行）
+  const k1 = new Kernel({ providers: { fake: hist } });
+  const { sessionId } = (await k1.handle({ type: "session.create", cwd, model: { provider: "fake", model: "m" }, effort: "low" }))!;
+  await k1.handle({ type: "message.send", sessionId, text: "历史提问" });
+  await k1.idle(sessionId);
+  await store.save(k1.snapshot(sessionId));
+  // 第二个内核（重启后）：会话不在内存，只在存盘里
+  const kernel = new Kernel({ providers: { fake: hist } });
+  const srv = createServer({ kernel, store });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+  srv.unref(); // 断言失败时不许挂死整个测试进程
+  const base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+  return { kernel, srv, base, store, cwd, sessionId };
+}
+
+const openPost = (base: string, sessionId: string) =>
+  fetch(base + "/api/session/open", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId }) });
+
+async function readEventsUntil(base: string, sessionId: string, needle: string): Promise<string> {
+  const ac = new AbortController();
+  const res = await fetch(`${base}/api/events?sessionId=${encodeURIComponent(sessionId)}`, { signal: ac.signal });
+  assert.equal(res.status, 200);
+  const reader = res.body!.getReader();
+  let text = "";
+  const timer = setTimeout(() => ac.abort(), 5000); // 针不来也要超时退出，不许挂死测试
+  try {
+    while (!text.includes(needle)) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      text += new TextDecoder().decode(value);
+    }
+  } catch { /* 超时 abort：拿已读到的部分去断言，红得明明白白 */ }
+  clearTimeout(timer);
+  ac.abort();
+  return text;
+}
+
+test("打开存盘旧会话：服务端 load+restore，历史回放可见，之后能发消息", async () => {
+  const { kernel, srv, base, cwd, sessionId } = await bootWithStore();
+  assert.deepEqual(kernel.liveSessions(), [], "重启后内核里还没有这个会话");
+  const r = await openPost(base, sessionId);
+  assert.equal(r.status, 200);
+  const j = await r.json() as { sessionId: string; restored?: boolean };
+  assert.equal(j.sessionId, sessionId);
+  assert.equal(j.restored, true);
+  // 事件流回放：session.updated 带原 cwd，session.history 带用户原话+回答
+  const text = await readEventsUntil(base, sessionId, "历史回答");
+  assert.match(text, /session\.history/);
+  assert.match(text, /历史提问/);
+  assert.ok(text.includes(JSON.stringify(cwd).slice(1, -1)), "恢复的会话 cwd 是存盘时的项目目录");
+  // 能接着发消息（以前 need() 抛错、SSE 空转）
+  const send = await post(base, { type: "message.send", sessionId, text: "接着聊" });
+  assert.equal(send.status, 200);
+  await kernel.idle(sessionId);
+  const msgs = kernel.snapshot(sessionId).messages;
+  assert.ok(msgs.some((m) => m.role === "user" && m.content === "接着聊"));
+  assert.ok(msgs.some((m) => m.role === "user" && m.content === "历史提问"), "旧历史没丢");
+  srv.closeAllConnections(); srv.close();
+});
+
+test("只连事件流打开存盘会话也恢复（桌面旧路径兜底）", async () => {
+  const { kernel, srv, base, sessionId } = await bootWithStore();
+  const text = await readEventsUntil(base, sessionId, "历史回答");
+  assert.match(text, /历史提问/);
+  assert.equal(kernel.liveSessions().length, 1);
+  srv.closeAllConnections(); srv.close();
+});
+
+test("不存在的会话 id：明确 404 报错，不假装打开", async () => {
+  const { srv, base } = await bootWithStore();
+  const r = await openPost(base, "no-such-session");
+  assert.equal(r.status, 404);
+  assert.match(((await r.json()) as { error: string }).error, /没有这个会话/);
+  const ev = await fetch(base + "/api/events?sessionId=no-such-session");
+  assert.equal(ev.status, 404);
+  assert.match(((await ev.json()) as { error: string }).error, /没有这个会话/);
+  // 路径穿越式 id 同样拒绝，不许读存盘目录外的文件
+  const evil = await openPost(base, "../../etc/passwd");
+  assert.equal(evil.status, 404);
+  srv.closeAllConnections(); srv.close();
+});
+
+test("项目切换 cwd 传递：session.create 的 cwd 就是会话归属（live/snapshot 一致）", async () => {
+  const { kernel, srv, base, cwd } = await bootWithStore();
+  const { sessionId } = await (await post(base, { type: "session.create", cwd, model: { provider: "fake", model: "m" }, effort: "low" })).json() as { sessionId: string };
+  assert.equal(kernel.liveSessions().find((s) => s.id === sessionId)?.cwd, cwd);
+  assert.equal(kernel.snapshot(sessionId).cwd, cwd);
+  srv.closeAllConnections(); srv.close();
+});

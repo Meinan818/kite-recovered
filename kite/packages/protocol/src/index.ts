@@ -111,7 +111,14 @@ export type Command =
    */
   | { type: "session.queue"; sessionId: string; text: string }
   /** 切沙箱档位（与审批档独立）；变化走 sandbox.updated 事件，告知模型走 appendix 增量 */
-  | { type: "sandbox.set"; sessionId: string; mode: SandboxMode };
+  | { type: "sandbox.set"; sessionId: string; mode: SandboxMode }
+  /**
+   * 会话分叉：从某回合分出新会话（原会话不动），新会话历史截到该回合（含）、
+   * cwd/model/思考强度/权限/沙箱继承、标题标注分叉；只分叉对话，工作区文件不回滚。
+   * turnIndex 是回合序号（0 起，用户原话开的回合；合成注入不算），缺席 = 整段复制。
+   * 成功时 handle 返回新 sessionId；回合越界/原会话忙时发 error notice 并返回 undefined。
+   */
+  | { type: "session.fork"; sessionId: string; turnIndex?: number };
 
 /** 子 agent 模式：explore 只读探索（读/搜/网页），general 通用（可改文件、跑命令，沿用主会话权限） */
 export type AgentMode = "explore" | "general";
@@ -128,7 +135,15 @@ export type KiteEvent = Base & (
    * 会话创建 / 设置变更（模型、思考强度、权限模式、会话模式），前端据此刷新输入框和底栏。
    * mode 可选是为兼容旧内核（不发这个字段，前端按 normal 处理）；新内核必发。
    */
-  | { type: "session.updated"; cwd: string; model: ModelRef; effort: Effort; permission: PermissionMode; mode?: SessionMode; /** 沙箱档位（可选兼容旧内核；新内核必发） */ sandboxMode?: SandboxMode }
+  | { type: "session.updated"; cwd: string; model: ModelRef; effort: Effort; permission: PermissionMode; mode?: SessionMode; /** 沙箱档位（可选兼容旧内核；新内核必发） */ sandboxMode?: SandboxMode; /** 会话标题（分叉会话带分叉标注；可选兼容旧内核） */ title?: string; /** 分叉来源（可选）：从哪个会话的第几回合分出 */ forkedFrom?: { sessionId: string; turnIndex?: number } }
+  /**
+   * 恢复存盘会话时合成的历史回放（只在 restore 时发一次，进事件日志，断线补发照旧）：
+   * 每回合只带用户原话 + 最终回答，中间工具过程不重放。前端据此把旧对话摆回屏幕；
+   * 不认识它的旧前端忽略即可（CLI 自己按存盘历史重画，也忽略它，不重复）。
+   */
+  | { type: "session.history"; turns: { user?: string; answer: string }[] }
+  /** 本会话是分叉出来的（只在 fork 时发一次，进事件日志）：来源会话 + 回合序号 + 新标题 */
+  | { type: "session.forked"; fromSessionId: string; turnIndex?: number; title: string }
   /** 目标状态变化（设/暂停/恢复/完成/停滞/清除）；清除时 goal 缺席。每开一个续跑回合也会发（rounds 递增） */
   | { type: "goal.updated"; goal?: SessionGoal }
   /** 排队消息全量（入队/出队都发）；空数组 = 队列已空 */

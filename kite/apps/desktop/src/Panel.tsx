@@ -6,7 +6,8 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { CheckpointInfo, FileChange } from "@kite/protocol";
 import type { Stamped } from "./store.ts";
 import { eo, prog, spr, Spring } from "./anim.ts";
-import { parseDiff, pairWords } from "./diff.ts";
+import { parseDiff, pairWords, splitDiffRows, changedNewLines } from "./diff.ts";
+import type { VerifyState } from "./sidebar.ts";
 import { Icon, Canvas, DiffBlocks, Rim, basename } from "./ui.tsx";
 import { drawGrid } from "./pixels.ts";
 import { CRAB } from "@kite/assets";
@@ -30,10 +31,52 @@ export interface PanelProps {
   /** 检查点清单（新到旧，每回合开始自动建）；改动标签顶部列出，可倒带 */
   checkpoints?: CheckpointInfo[];
   onRewind?: (cp: CheckpointInfo) => void;
+  /** 文件查看器：点文件树/diff 文件名打开（内容来自服务端真读，演示模式无此入口数据） */
+  fileView?: { path: string; content?: string; size?: number; binary?: boolean; truncated?: boolean; error?: string; loading?: boolean };
+  onOpenFile?: (path: string) => void;
+  onCloseFile?: () => void;
+  /** 用户自己在终端标签起的命令/服务（与 Kite 的命令输出分开显示） */
+  userTerm?: { command: string; output: string; running: boolean; exitCode?: number | null };
+  onRunCommand?: (command: string) => void;
+  onStopCommand?: () => void;
+  /** autoVerify：默认开，本机跑测试不烧 token；结果/跳过原因如实显示 */
+  verify?: VerifyState;
+  autoVerify?: boolean;
+  onToggleAutoVerify?: () => void;
 }
 
 /** 文件树：从路径列表建出带缩进引导线的树；改过的文件标 M / 新文件标 A */
-function FilesView({ tree, changes, changesAt, t, project, branch, focus }: Pick<PanelProps, "tree" | "changes" | "changesAt" | "t" | "project" | "branch" | "focus">) {
+function FileViewer({ fileView, changes, onCloseFile }: Pick<PanelProps, "fileView" | "changes" | "onCloseFile">) {
+  const fv = fileView!;
+  const change = changes.find((c) => c.path === fv.path);
+  const marked = change ? changedNewLines(change.diff) : new Set<number>();
+  const lines = (fv.content ?? "").split("\n");
+  const shown = lines.slice(0, 2000);
+  return (
+    <div className="tree">
+      <div className="vhd">
+        <button className="b sm" onClick={onCloseFile}>← 文件树</button>
+        <span className="t1" title={fv.path}>{basename(fv.path)}</span>
+        {change && <span className="m a" title="本会话改过这个文件">M</span>}
+        <span className="grow" />
+        <span className="mute">{fv.size !== undefined ? `${fv.size} B · ${lines.length} 行` : ""}</span>
+      </div>
+      <div className="mute fpath">{fv.path}</div>
+      {fv.loading ? <div className="mute fpath">读取中…</div>
+        : fv.error ? <div className="fpath err">读不了：{fv.error}</div>
+        : fv.binary ? <div className="mute fpath">二进制文件，不在这里预览（{fv.size} B）</div>
+        : <div className="code fview">{shown.map((l, i) => (
+            <div key={i} className={"ln" + (marked.has(i + 1) ? " a" : "")}><i>{i + 1}</i><b>{marked.has(i + 1) ? "+" : ""}</b><span>{l || " "}</span></div>
+          ))}</div>}
+      {lines.length > shown.length && <div className="mute fpath">只显示前 {shown.length} 行（共 {lines.length} 行）</div>}
+      {fv.truncated && <div className="mute fpath">文件较大，只读了前 512KB</div>}
+    </div>
+  );
+}
+
+function FilesView({ tree, changes, changesAt, t, project, branch, focus, fileView, onOpenFile, onCloseFile }: Pick<PanelProps, "tree" | "changes" | "changesAt" | "t" | "project" | "branch" | "focus" | "fileView" | "onOpenFile" | "onCloseFile">) {
+  const [closedDirs, setClosedDirs] = useState<Set<string>>(new Set());
+  if (fileView) return <FileViewer fileView={fileView} changes={changes} onCloseFile={onCloseFile} />;
   const changed = new Map(changes.map((c) => [c.path, c]));
   const paths = Array.from(new Set([...tree, ...changes.flatMap((c) => { const seg = c.path.split("/"); return seg.map((_, i) => seg.slice(0, i + 1).join("/") + (i < seg.length - 1 ? "/" : "")); })]));
   // 排序：同层目录在前
@@ -45,14 +88,15 @@ function FilesView({ tree, changes, changesAt, t, project, branch, focus }: Pick
   return (
     <div className="tree">
       <div className="vhd"><Icon name="folderOpen" size={13} /><span>{project}</span>{branch && <span className="br"><Icon name="branch" size={11} />{branch}</span>}<span className="grow" /><span className="mute">{changes.length ? `${changes.length} 处改动` : ""}</span></div>
-      {paths.map((p) => {
+      {paths.filter((p) => ![...closedDirs].some((d) => p !== d && p.startsWith(d))).map((p) => {
         const dir = p.endsWith("/"), depth = p.split("/").filter(Boolean).length - 1, c = changed.get(p);
         const isNew = c && c.removed === 0 && /^@@ -0,0 /.test(c.diff);
         const hasChild = dir && changes.some((x) => x.path.startsWith(p));
         return (
-          <div key={p} className={"tr" + (p === last ? " on" : "")} style={{ paddingLeft: 8 + depth * 18 }}>
+          <div key={p} className={"tr clickable" + (p === last ? " on" : "")} style={{ paddingLeft: 8 + depth * 18 }} title={dir ? p : `打开 ${p}`}
+            onClick={() => { if (dir) setClosedDirs((s2) => { const n = new Set(s2); if (n.has(p)) n.delete(p); else n.add(p); return n; }); else onOpenFile?.(p); }}>
             {Array.from({ length: depth }, (_, i) => <i key={i} className="guide" style={{ left: 15 + i * 18 }} />)}
-            {dir ? <Icon name="caretD" size={10} color={THEME.icon} style={{ marginLeft: -2 }} /> : <span style={{ width: 8 }} />}
+            {dir ? <Icon name="caretD" size={10} color={THEME.icon} style={{ marginLeft: -2, transform: closedDirs.has(p) ? "rotate(-90deg)" : "none" }} /> : <span style={{ width: 8 }} />}
             <Icon name={dir ? "folder" : "file"} size={13} color={dir ? THEME.icon : THEME.icon} />
             <span className={c ? "chg" : ""}>{basename(p)}</span>
             {hasChild && <span className="pip" style={{ opacity: flag }} />}
@@ -110,15 +154,28 @@ function Checkpoints({ checkpoints, onRewind }: Pick<PanelProps, "checkpoints" |
   );
 }
 
-function ChangesView({ changes, changesAt, t, onRevert, onCommit, checkpoints, onRewind }: Pick<PanelProps, "changes" | "changesAt" | "t" | "onRevert" | "onCommit" | "checkpoints" | "onRewind">) {
+function VerifyLine({ verify }: Pick<PanelProps, "verify">) {
+  if (!verify || verify.status === "idle") return null;
+  const label = verify.status === "running" ? `自动验证运行中：${verify.command ?? ""}`
+    : verify.status === "passed" ? `✓ 自动验证通过：${verify.command ?? ""}${verify.secs !== undefined ? ` · ${verify.secs.toFixed(1)}s` : ""}`
+    : verify.status === "failed" ? `✗ 自动验证失败：${verify.command ?? ""}（输出在终端标签）`
+    : `自动验证跳过：${verify.note ?? ""}`;
+  return <div className={"vline " + verify.status}>{label}</div>;
+}
+
+function ChangesView({ changes, changesAt, t, onRevert, onCommit, checkpoints, onRewind, onOpenFile, verify }: Pick<PanelProps, "changes" | "changesAt" | "t" | "onRevert" | "onCommit" | "checkpoints" | "onRewind" | "onOpenFile" | "verify">) {
   const [closed, setClosed] = useState<Set<string>>(new Set());
+  const [split, setSplit] = useState(false);
   if (!changes.length) return <div className="changes"><Checkpoints checkpoints={checkpoints} onRewind={onRewind} /><Empty icon="diff" title="还没有改动" sub="Kite 改文件后，每一处差异都会在这里逐行出现" /></div>;
   const add = changes.reduce((a, f) => a + f.added, 0), del = changes.reduce((a, f) => a + f.removed, 0);
   return (
     <div className="changes">
       <Checkpoints checkpoints={checkpoints} onRewind={onRewind} />
       <div className="vhd"><span className="t1">{changes.length} 个文件</span><span className="n add">+{add}</span><span className="n del">−{del}</span><span className="grow" />
+        <button className={"b sm" + (!split ? " pri" : "")} onClick={() => setSplit(false)}>统一</button>
+        <button className={"b sm" + (split ? " pri" : "")} onClick={() => setSplit(true)}>并排</button>
         <button className="b sm" onClick={() => onRevert()}><Icon name="undo" size={11} />全部撤销</button><button className="b sm pri" onClick={onCommit}>提交</button></div>
+      <VerifyLine verify={verify} />
       {changes.map((c, fi) => {
         const open = !closed.has(c.path);
         let row = 0;
@@ -126,10 +183,19 @@ function ChangesView({ changes, changesAt, t, onRevert, onCommit, checkpoints, o
           <div key={c.path} className="dfile">
             <div className="dhead" onClick={() => setClosed((s) => { const n = new Set(s); if (n.has(c.path)) n.delete(c.path); else n.add(c.path); return n; })}>
               <Icon name="caretD" size={10} color={THEME.icon} style={{ transform: open ? "none" : "rotate(-90deg)", transition: "transform .2s cubic-bezier(.2,.9,.3,1.2)" }} />
-              <Icon name="file" size={13} /><span className="p">{c.path}</span>
-              <span className="s"><span className="add">+{c.added}</span> <span className="del">−{c.removed}</span><DiffBlocks added={c.added} removed={c.removed} /></span>
+              <Icon name="file" size={13} /><span className="p clickable" title={`在文件标签打开 ${c.path}`} onClick={(e) => { e.stopPropagation(); onOpenFile?.(c.path); }}>{c.path}</span>
+              <span className="s"><span className="add">+{c.added}</span> <span className="del">−{c.removed}</span><DiffBlocks added={c.added} removed={c.removed} />
+              <button className="b sm" title={`只撤销 ${c.path}`} onClick={(e) => { e.stopPropagation(); onRevert(c.path); }}>撤销</button></span>
             </div>
-            {open && <div className="code">
+            {open && split && <div className="code">
+              {splitDiffRows(parseDiff(c.diff)).map((r, i) => r.hunk !== undefined
+                ? <div key={i} className="ln h"><i>⋯</i><b />{/@@[^@]*@@\s*(.*)/.exec(r.hunk)?.[1] || r.hunk.replace(/^@@ | @@.*$/g, "")}</div>
+                : <div key={i} className="ln split">
+                    <span className={"half" + (r.left?.kind === "del" ? " d" : "")}><i>{r.left?.oldNo ?? ""}</i><span>{r.left?.text ?? ""}</span></span>
+                    <span className={"half" + (r.right?.kind === "add" ? " a" : "")}><i>{r.right?.newNo ?? ""}</i><span>{r.right?.text ?? ""}</span></span>
+                  </div>)}
+            </div>}
+            {open && !split && <div className="code">
               {(() => { const lines = parseDiff(c.diff), words = pairWords(lines); return lines.map((l, i) => {
                 if (l.kind === "hunk") { const fn = /@@[^@]*@@\s*(.*)/.exec(l.text)?.[1]; return <div key={i} className="ln h"><i>⋯</i><b />{fn || l.text.replace(/^@@ | @@.*$/g, "")}</div>; }
                 const ch = l.kind !== "ctx"; const st = changesAt + fi * 0.15 + (ch ? row++ : row) * 0.05;
@@ -155,10 +221,13 @@ function TermLine({ text }: { text: string }) {
   const parts = s.split(/(✓|✗|\d+ passed|\d+ failed|\(\d+\)|· [\d.]+m?s)/);
   return <div>{parts.map((p, i) => <span key={i} className={/^(✓|\d+ passed)$/.test(p) ? "ok" : /^(✗|\d+ failed)$/.test(p) ? "err" : /^(\(\d+\)|· )/.test(p) ? "mute" : undefined}>{p}</span>)}</div>;
 }
-function TermView({ term, running, termDone, t }: Pick<PanelProps, "term" | "running" | "termDone" | "t">) {
+function TermView({ term, running, termDone, t, userTerm, onRunCommand, onStopCommand, verify, autoVerify, onToggleAutoVerify }: Pick<PanelProps, "term" | "running" | "termDone" | "t" | "userTerm" | "onRunCommand" | "onStopCommand" | "verify" | "autoVerify" | "onToggleAutoVerify">) {
   const ref = useRef<HTMLDivElement>(null);
+  const uref = useRef<HTMLDivElement>(null);
+  const [cmd, setCmd] = useState("");
   useLayoutEffect(() => { const el = ref.current; if (el) el.scrollTop = el.scrollHeight; }, [term.length]);
-  if (!term.length && !running) return <Empty icon="term" title="还没有命令输出" sub="Kite 跑命令、测试时，输出会实时流到这里" />;
+  useLayoutEffect(() => { const el = uref.current; if (el) el.scrollTop = el.scrollHeight; }, [userTerm?.output]);
+  const run = () => { const c = cmd.trim(); if (c && onRunCommand) { onRunCommand(c); setCmd(""); } };
   return (
     <div className="termwrap">
       <div className="vhd">
@@ -166,10 +235,40 @@ function TermView({ term, running, termDone, t }: Pick<PanelProps, "term" | "run
         {running ? <span className="st run"><i style={{ opacity: 0.5 + 0.5 * Math.sin(t * 7) }} />运行中 {(t - running.at).toFixed(1)}s</span>
           : termDone ? <span className={"st " + (termDone.ok ? "ok" : "bad")}><Icon name={termDone.ok ? "checkCircle" : "warning"} size={12} color={termDone.ok ? THEME.add : THEME.del} />{termDone.ok ? "通过" : "失败"} · {termDone.secs.toFixed(1)}s</span> : null}
       </div>
-      <div className="term" ref={ref}>
-        {term.filter((l) => l.at <= t).map((l, i) => <div key={i} style={{ opacity: eo(prog(t, l.at, 0.18)) }}><TermLine text={l.text} /></div>)}
-        {running && <span className="tcur" style={{ opacity: t % 1 < 0.55 ? 1 : 0 }} />}
-      </div>
+      <VerifyLine verify={verify} />
+      {term.length || running ? (
+        <div className="term" ref={ref}>
+          {term.filter((l) => l.at <= t).map((l, i) => <div key={i} style={{ opacity: eo(prog(t, l.at, 0.18)) }}><TermLine text={l.text} /></div>)}
+          {running && <span className="tcur" style={{ opacity: t % 1 < 0.55 ? 1 : 0 }} />}
+        </div>
+      ) : <div className="term emptyterm">Kite 跑命令、测试时，输出会实时流到这里；下面也能自己起服务、跑命令。</div>}
+      {userTerm && (
+        <>
+          <div className="vhd" style={{ marginTop: 8 }}>
+            <span className="t1">$ {userTerm.command}</span><span className="grow" />
+            {userTerm.running
+              ? <><span className="st run"><i style={{ opacity: 0.5 + 0.5 * Math.sin(t * 7) }} />运行中</span>
+                  <button className="b sm" onClick={onStopCommand}><Icon name="stop" size={11} />停止</button></>
+              : <span className={"st " + (userTerm.exitCode === 0 ? "ok" : "bad")}>{userTerm.exitCode === 0 ? "✓ 退出码 0" : `✗ 退出码 ${userTerm.exitCode ?? "?"}`}</span>}
+          </div>
+          <div className="term userterm" ref={uref}>
+            {userTerm.output ? userTerm.output.replace(/\n$/, "").split("\n").map((l, i) => <TermLine key={i} text={l} />) : <span className="mute">（暂无输出）</span>}
+          </div>
+        </>
+      )}
+      {onRunCommand && (
+        <div className="termrun">
+          <span className="mute">$</span>
+          <input value={cmd} placeholder="自己跑：npm run dev / npm test，回车运行"
+            onChange={(e) => setCmd(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) run(); }} />
+          <button className="b sm pri" onClick={run} disabled={!cmd.trim()}>运行</button>
+          <button className={"b sm" + (autoVerify ? " pri" : "")} onClick={onToggleAutoVerify}
+            title="自动验证：回合改完文件后在本机自动跑相关测试并在这里展示结果（默认开）。本机执行不调用模型、不烧 token；只有把失败结果发给 Kite 修时才消耗 token。没找到测试命令会明说跳过。">
+            自动验证{autoVerify ? "开" : "关"}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

@@ -44,7 +44,9 @@ export interface Turn {
 }
 export interface Approval { id: string; description: string; command?: string; at: number }
 export interface State {
-  lastSeq: number; cwd: string; model?: ModelRef; modelAt: number; effort: Effort; permission: PermissionMode;
+  lastSeq: number; cwd: string;
+  /** 会话标题（内核 session.updated/forked 带；分叉会话带分叉标注，旧内核不带则缺席） */
+  title?: string; model?: ModelRef; modelAt: number; effort: Effort; permission: PermissionMode;
   /** 会话模式（旧内核不发 mode 时按 normal）；planProposed=已有待批准计划，亮批准按钮 */
   mode: SessionMode; planProposed: boolean;
   /** 沙箱档位（与审批档独立；默认 workspace-write） */
@@ -153,16 +155,29 @@ export function reduce(s: State, a: Action): State {
   if (e.type === "goal.updated") return { ...s, goal: normalizeGoal(raw.goal) };
   if (e.type === "queue.updated") return { ...s, queued: normalizeQueued(raw.queued) };
   if (e.type === "sandbox.updated") return { ...s, sandbox: normalizeSandboxMode(raw.mode) };
+  if (e.type === "session.forked") return { ...s, ...(typeof raw.title === "string" && raw.title ? { title: raw.title } : {}) };
   switch (e.type) {
     case "session.updated": {
       const changed = !s.model || s.model.model !== e.model.model || s.model.provider !== e.model.provider;
       const mode = normalizeSessionMode(e.mode);
-      return { ...s, cwd: e.cwd, model: e.model, modelAt: changed && s.model ? t : s.modelAt, effort: normalizeEffort(e.effort), permission: e.permission, mode, planProposed: mode === "plan" ? s.planProposed : false,
+      return { ...s, cwd: e.cwd, ...(typeof raw.title === "string" && raw.title ? { title: raw.title } : {}), model: e.model, modelAt: changed && s.model ? t : s.modelAt, effort: normalizeEffort(e.effort), permission: e.permission, mode, planProposed: mode === "plan" ? s.planProposed : false,
         ...(raw.sandboxMode !== undefined || raw.sandbox !== undefined ? { sandbox: normalizeSandboxMode(raw.sandboxMode ?? raw.sandbox) } : {}),
         ...(raw.goal !== undefined ? { goal: normalizeGoal(raw.goal) } : {}),
         ...(raw.queued !== undefined ? { queued: normalizeQueued(raw.queued) } : {}) };
     }
+    case "session.history": {
+      // 恢复旧会话的历史回放：只在还没有回合时灌（重连补发靠 seq 去重，这里再防重复恢复翻倍）。
+      // 时刻放在过去：打开旧会话直接是对话态，不重演欢迎页输入框滑入动画。
+      if (s.turns.length) return s;
+      const at = t - 10;
+      return { ...s, turns: e.turns.map((x, i) => ({
+        ...newTurn(`restored-${i}`, at, x.user), answer: x.answer,
+        answerParts: x.answer ? [{ text: x.answer, at }] : [],
+        answerAt: x.answer ? at : undefined, finished: true, finishedAt: at, reason: "done" as const,
+      })) };
+    }
     case "plan.proposed": return { ...s, planProposed: true };
+
     case "plan.rejected": return { ...s, planProposed: false };
     case "notice": {
       const s2 = { ...s, notice: { level: e.level, text: e.text, at: t } };

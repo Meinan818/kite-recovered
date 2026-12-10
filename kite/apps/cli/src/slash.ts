@@ -22,6 +22,8 @@ export const COMMANDS: SlashInfo[] = [
   { name: "/skills", desc: "列出已发现的技能" },
   { name: "/mcp", desc: "列出 MCP 服务连接状态（配置在 ~/.kite/config.json 的 mcpServers）" },
   { name: "/worktree", desc: "git worktree 隔离：/worktree new [名字] · /worktree merge [名字] · /worktree discard [名字]" },
+  { name: "/fork", desc: "从某回合分叉新会话（原会话不动）：/fork 整段复制 · /fork 2 截到第 2 回合" },
+  { name: "/resume", desc: "恢复历史会话：/resume 列出可选 · /resume 序号 切过去接着聊" },
   { name: "/clear", desc: "清空屏幕上的历史（会话不变）" },
   { name: "/usage", desc: "查看本回合/本会话用量累计与估算花费" },
   { name: "/diff", desc: "显示/收起本次改动的 diff" },
@@ -62,6 +64,10 @@ export type SlashResult =
   | { type: "mcp" }
   /** worktree：discard 破坏性，confirmed=false 时只出确认说明 */
   | { type: "worktree"; action: "new" | "merge" | "discard"; arg?: string; confirmed: boolean }
+  /** 分叉：turn 是回合序号（1 起，用户口径）；缺席整段复制 */
+  | { type: "fork"; turn?: number }
+  /** 恢复历史会话：target 缺席只列列表；有则按序号/id 前缀切换 */
+  | { type: "resume"; target?: string }
   | { type: "clear" }
   | { type: "usage" }
   | { type: "toggle-diff" }
@@ -87,6 +93,12 @@ export function parseSlash(line: string, models: ModelRef[]): SlashResult {
   switch (name) {
     case "/help": case "/?": return { type: "help" };
     case "/exit": case "/quit": return { type: "exit" };
+    case "/fork": {
+      if (!arg) return { type: "fork" };
+      const n = Number(arg);
+      return Number.isInteger(n) && n >= 1 ? { type: "fork", turn: n } : { type: "error", text: "用法：/fork 整段复制分叉 · /fork 回合序号（1 起）截到该回合分叉" };
+    }
+    case "/resume": return arg ? { type: "resume", target: arg } : { type: "resume" };
     case "/clear": return { type: "clear" };
     case "/usage": return { type: "usage" };
     case "/diff": return { type: "toggle-diff" };

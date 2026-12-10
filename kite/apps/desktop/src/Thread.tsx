@@ -903,6 +903,8 @@ function TurnViewInner({
   onRevert,
   onView,
   onCommit,
+  onFork,
+  turnIndex,
 }: {
   turn: Turn;
   t: number;
@@ -915,6 +917,9 @@ function TurnViewInner({
   onRevert: () => void;
   onView: () => void;
   onCommit: () => void;
+  /** 从此回合分叉新会话（原会话不动）；turnIndex 是回合序号（0 起） */
+  onFork?: (turnIndex: number) => void;
+  turnIndex?: number;
 }) {
   const ua = turn.userAt ?? 0;
   const uIn = latest ? prog(t, ua + 0.05, 0.4) : 1;
@@ -989,6 +994,11 @@ function TurnViewInner({
       )}
       {turn.reason === "interrupted" && <div className="stopped"><Icon name="stop" size={12} />已停止</div>}
       {turn.reason === "error" && <div className="stopped err"><Icon name="warning" size={12} color={THEME.del} />出错了{turn.error ? `：${turn.error}` : ""}</div>}
+      {done && onFork && turnIndex !== undefined && (
+        <button className="fold" onClick={() => onFork(turnIndex)} title="从此回合分叉一个新会话：历史截到这一回合，原会话保留不动，文件不回滚">
+          从此分叉
+        </button>
+      )}
       {done && latest && changes.length > 0 && turn.finishedAt !== undefined && (
         <ResultBar files={changes} t={t} at={turn.finishedAt + 0.1} onRevert={onRevert} onView={onView} onCommit={onCommit} />
       )}

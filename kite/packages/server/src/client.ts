@@ -111,6 +111,13 @@ export class RemoteKernel implements KernelLike {
         const r = await fetch(`${this.opts.baseUrl}/api/events?sessionId=${encodeURIComponent(sessionId)}`, {
           headers: this.headers({ "last-event-id": String(st.lastSeq) }), signal: st.ac.signal,
         });
+        if (r.status === 404) {
+          // 会话不存在（内核和存盘都没有）：重连多少次都不会出现，停掉这条流并明说断开；
+          // 之后真恢复/建了这个会话，再 watch 会重新接上
+          this.streams.delete(sessionId);
+          this.opts.onConnection?.("lost", sessionId);
+          return;
+        }
         if (!r.ok || !r.body) throw new Error(`events ${r.status}`);
         if (lost) { lost = false; this.opts.onConnection?.("back", sessionId); }
         const reader = r.body.getReader();

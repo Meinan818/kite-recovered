@@ -4,7 +4,7 @@
  * 日后接 HTTP/SSE，只是在这层外面包一个服务器。
  */
 import { randomUUID } from "node:crypto";
-import type { ImagePart, Provider } from "@kite/providers";
+import type { ChatMessage, ImagePart, Provider } from "@kite/providers";
 import { readImages } from "./images.ts";
 import { createDefaultRegistry, type ToolRegistry } from "@kite/tools";
 import { migrateModelId, normalizeEffort, normalizeSandboxMode, normalizeSessionMode, type Command, type KiteEvent, type ModelRef, type SandboxMode } from "@kite/protocol";
@@ -16,6 +16,7 @@ import {
 import { sandboxNote } from "./sandbox.ts";
 import { newSession, type Session } from "./session.ts";
 import { titleOf, type SessionSnapshot } from "./store.ts";
+import { forkMessages, forkTitleOf, isTurnStartMessage, turnStartIndexes } from "./fork.ts";
 import { planTool, PLAN_TOOL, enterPlan, leavePlan, rejectPlan, inheritPlan } from "./plan.ts";
 import { contextLimitForModel } from "./model-limit.ts";
 import { appendCacheLedger, sealFrozen, verifyFrozen } from "./cache.ts";
@@ -57,6 +58,25 @@ export interface KernelOptions {
 }
 
 const migrateRef = (m: ModelRef): ModelRef => m.provider.startsWith("deepseek") ? { ...m, model: migrateModelId(m.model) } : m;
+
+/**
+ * 存盘历史 → 回放回合（session.history 事件用）：用户原话开一回合，
+ * 无工具调用的 assistant 文本是最终回答、并进当前回合；工具过程（tool 消息、
+ * 带 toolCalls 的中间 assistant）不重放——和 CLI restoreEntries 同一口径，不编造过程。
+ */
+export function historyTurnsOf(messages: ChatMessage[]): { user?: string; answer: string }[] {
+  const turns: { user?: string; answer: string }[] = [];
+  for (const m of messages) {
+    // 合成注入（system-reminder/改向/摘要/倒带标记）不是用户原话，不开回合、不上屏（与 fork 回合口径一致）
+    if (isTurnStartMessage(m) && m.role === "user") turns.push({ user: m.content, answer: "" });
+    else if (m.role === "assistant" && m.content && !m.toolCalls?.length) {
+      const last = turns[turns.length - 1];
+      if (last) last.answer = last.answer ? last.answer + "\n\n" + m.content : m.content;
+      else turns.push({ answer: m.content });
+    }
+  }
+  return turns;
+}
 
 export type Listener = (e: KiteEvent) => void;
 
@@ -282,6 +302,10 @@ export class Kernel implements KernelLike {
         }
         return;
       }
+      case "session.fork": {
+        const r = this.fork(s, cmd.turnIndex);
+        return r ? { sessionId: r } : undefined;
+      }
       case "sandbox.set": {
         const mode = normalizeSandboxMode(cmd.mode);
         if (mode === s.sandboxMode) { this.emit(s, { type: "sandbox.updated", mode }); return; }
@@ -337,6 +361,39 @@ export class Kernel implements KernelLike {
     }
   }
 
+  /**
+   * 会话分叉：原会话一字不动，新会话历史截到指定回合（含）、继承 cwd/model/思考/权限/沙箱/Plan 模式
+   * 与冻结提示词（前缀字节不变，缓存不全 miss），标题标注分叉。只分叉对话——工作区文件不回滚，
+   * 改动追踪/读缓存/目标/排队/清单都不带过去（目标带过去会自己开跑烧钱，清单与截断历史对不上）。
+   * 原会话忙/倒带中/子 agent 会话/回合越界：发 error notice 返回 undefined，不建半截会话。
+   */
+  private fork(src: Session, turnIndex?: number): string | undefined {
+    const fail = (text: string) => { this.emit(src, { type: "notice", level: "error", text }); return undefined; };
+    if (src.parent) return fail("子 agent 会话不能分叉");
+    if (src.running) return fail("当前回合还在进行，等它结束或中断后再分叉（半截历史分叉会丢工具结果）");
+    if (this.rewinding.has(src)) return fail("正在倒带，等它完成再分叉");
+    const messages = forkMessages(src.messages, turnIndex);
+    if (!messages) return fail(`没有第 ${(turnIndex ?? 0) + 1} 个回合（本会话共 ${turnStartIndexes(src.messages).length} 个回合），未分叉`);
+    const id = randomUUID();
+    const s = newSession(id, src.cwd, { ...src.model }, src.effort);
+    s.permission = src.permission;
+    s.sandboxMode = src.sandboxMode;
+    s.mode = src.mode; // Plan 中分叉仍只读受限；待批准计划不带（与截断历史可能对不上）
+    s.messages = messages;
+    s.title = forkTitleOf(src.title ?? titleOf(src.messages), turnIndex);
+    s.forkedFrom = { sessionId: src.id, ...(turnIndex !== undefined ? { turnIndex } : {}) };
+    s.alwaysAllow = new Set(src.alwaysAllow);
+    if (src.promptCache) { s.promptCache = src.promptCache; s.promptPermission = src.promptPermission; }
+    s.lastRequestAt = src.lastRequestAt;
+    this.sessions.set(id, s);
+    this.emitSettings(s);
+    this.emit(s, { type: "session.forked", fromSessionId: src.id, ...(turnIndex !== undefined ? { turnIndex } : {}), title: s.title });
+    const turns = historyTurnsOf(s.messages);
+    if (turns.length) this.emit(s, { type: "session.history", turns });
+    this.emit(s, { type: "notice", level: "info", text: `已分叉为新会话「${s.title}」：原会话保留不动，工作区文件未回滚（分叉只复制对话）。接着聊就是新分支。` });
+    return id;
+  }
+
   /** 等某个会话当前回合跑完（测试和 CLI 的“一次性模式”用） */
   async idle(sessionId: string): Promise<void> { await this.sessions.get(sessionId)?.running; }
 
@@ -347,7 +404,8 @@ export class Kernel implements KernelLike {
     const savedAt = Date.now();
     return {
       id: s.id, cwd: s.cwd, model: s.model, effort: s.effort, permission: s.permission,
-      messages, savedAt, title: titleOf(s.messages),
+      messages, savedAt, title: s.title ?? titleOf(s.messages),
+      ...(s.forkedFrom ? { forkedFrom: { ...s.forkedFrom } } : {}),
       // 冻结快照密封：resume 继承冻结前缀（sha256 逐条校验，见 cache.ts/store.ts）
       ...(s.promptCache ? {
         frozen: sealFrozen({
@@ -370,6 +428,8 @@ export class Kernel implements KernelLike {
     if (this.sessions.has(snap.id)) return { sessionId: snap.id, existed: true };
     {
       const s = newSession(snap.id, snap.cwd, migrateRef(snap.model), normalizeEffort(snap.effort));
+      if (snap.title) s.title = snap.title; // 分叉标注标题恢复后不丢
+      if (snap.forkedFrom) s.forkedFrom = { ...snap.forkedFrom };
       s.permission = snap.permission;
       s.messages = structuredClone(snap.messages);
       // resume 继承冻结快照：密封校验通过才用旧冻结前缀（缓存 TTL 内不全 miss），
@@ -402,7 +462,11 @@ export class Kernel implements KernelLike {
       });
       this.sessions.set(s.id, s);
       this.emitSettings(s);
+      // 历史回放进事件日志：桌面/手机打开旧会话时订阅补发就能看到旧对话（以前只恢复内存、界面空转）
+      const turns = historyTurnsOf(s.messages);
+      if (turns.length) this.emit(s, { type: "session.history", turns });
       if (s.planProposed?.length) this.emit(s, { type: "plan.proposed", items: s.planProposed });
+
       if (s.goal) this.emitGoal(s);
       if (s.queue.length) this.emit(s, { type: "queue.updated", queued: [...s.queue] });
     }
@@ -708,7 +772,7 @@ export class Kernel implements KernelLike {
   }
 
   private emitSettings(s: Session) {
-    this.emit(s, { type: "session.updated", cwd: s.cwd, model: s.model, effort: s.effort, permission: s.permission, mode: s.mode, sandboxMode: s.sandboxMode });
+    this.emit(s, { type: "session.updated", cwd: s.cwd, model: s.model, effort: s.effort, permission: s.permission, mode: s.mode, sandboxMode: s.sandboxMode, ...(s.title ? { title: s.title } : {}), ...(s.forkedFrom ? { forkedFrom: s.forkedFrom } : {}) });
   }
 
   /** 主会话切沙箱档时，正在跑的子 agent 会话同步（general 子 agent 不能绕过 read-only） */

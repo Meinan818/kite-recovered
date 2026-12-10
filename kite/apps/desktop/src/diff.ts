@@ -64,3 +64,27 @@ export function pairWords(lines: DiffLine[]): Map<number, Seg[]> {
   }
   return out;
 }
+
+/** 并排视图的一行：左旧右新；纯增/纯删时一侧为空，上下文两侧同行 */
+export interface SplitRow { left?: DiffLine; right?: DiffLine; hunk?: string }
+export function splitDiffRows(lines: DiffLine[]): SplitRow[] {
+  const out: SplitRow[] = [];
+  for (let i = 0; i < lines.length; ) {
+    const l = lines[i]!;
+    if (l.kind === "hunk") { out.push({ hunk: l.text }); i++; continue; }
+    if (l.kind === "ctx") { out.push({ left: l, right: l }); i++; continue; }
+    const dels: DiffLine[] = [], adds: DiffLine[] = [];
+    while (i < lines.length && lines[i]!.kind === "del") dels.push(lines[i++]!);
+    while (i < lines.length && lines[i]!.kind === "add") adds.push(lines[i++]!);
+    for (let k = 0; k < Math.max(dels.length, adds.length); k++)
+      out.push({ left: dels[k], right: adds[k] });
+  }
+  return out;
+}
+
+/** 文件查看器里标「改过」的行号集合（diff 新增行的新行号） */
+export function changedNewLines(diff: string): Set<number> {
+  const out = new Set<number>();
+  for (const l of parseDiff(diff)) if (l.kind === "add" && l.newNo !== undefined) out.add(l.newNo);
+  return out;
+}

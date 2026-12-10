@@ -9,8 +9,9 @@ import { timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { Kernel, SessionStore } from "@kite/core";
+import { turnStartIndexes, type Kernel, type SessionStore } from "@kite/core";
 import { ItemMapper, type Command, type KiteEvent } from "@kite/protocol";
+import { listTree, readWorkspaceFile, detectVerifyCommand, TermManager } from "./workspace.ts";
 
 export interface ServerOptions {
   kernel: Kernel;
@@ -68,8 +69,26 @@ function dirAllowed(kernel: Kernel, target: string): boolean {
   });
 }
 
+/** 会话 id 只认安全字符（内核生成的是 UUID）：挡住 ../ 这类路径穿越去读存盘目录外的文件 */
+const SESSION_ID_OK = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+
 export function createServer(opts: ServerOptions): http.Server {
   const { kernel } = opts;
+  const terms = new TermManager(); // 右栏用户终端会话（起服务/跑测试），与模型工具的 exec 会话互不干扰
+  /**
+   * 打开一个会话：内核里活着就直接接上；不在内存但存盘里有，就 load+restore
+   * （恢复会把 session.history 回放进事件日志，订阅补发即可看到旧对话）；
+   * 两处都没有返回 null，调用方明确报错，不许假装打开、SSE 空转。
+   */
+  const ensureSession = async (id: string): Promise<{ restored: boolean } | null> => {
+    if (!SESSION_ID_OK.test(id)) return null;
+    if (kernel.liveSessions().some((s) => s.id === id)) return { restored: false };
+    const snap = opts.store ? await opts.store.load(id) : undefined;
+    if (!snap || snap.id !== id) return null;
+    const r = kernel.restore(snap);
+    return { restored: !r.existed };
+  };
+
   const origin = opts.allowOrigin ?? "http://localhost:5173";
   const server = http.createServer(async (req, res) => {
     const json = (code: number, body: unknown) => {
@@ -108,10 +127,36 @@ export function createServer(opts: ServerOptions): http.Server {
       if (req.method === "POST" && !/^application\/json\b/i.test(req.headers["content-type"] ?? ""))
         return json(415, { error: "content-type must be application/json" });
 
+      // 打开会话（桌面点旧对话先走这里）：活着接上、存盘的恢复、没有明确 404
+      if (req.method === "POST" && url.pathname === "/api/session/open") {
+        const body = JSON.parse(await readBody(req)) as { sessionId?: unknown };
+        const id = typeof body?.sessionId === "string" ? body.sessionId : "";
+        if (!id) return json(400, { error: "sessionId required" });
+        const opened = await ensureSession(id);
+        if (!opened) return json(404, { error: `没有这个会话：${id}（内核里没有，存盘里也找不到）` });
+        return json(200, { sessionId: id, restored: opened.restored });
+      }
+      // 会话分叉（桌面会话列表/回合处入口）：存盘的先恢复再分叉，新会话立即存盘进 resume 列表，原会话存盘不动
+      if (req.method === "POST" && url.pathname === "/api/session/fork") {
+        const body = JSON.parse(await readBody(req)) as { sessionId?: unknown; turnIndex?: unknown };
+        const id = typeof body?.sessionId === "string" ? body.sessionId : "";
+        if (!id) return json(400, { error: "sessionId required" });
+        const turnIndex = body.turnIndex === undefined ? undefined : body.turnIndex;
+        if (turnIndex !== undefined && (!Number.isInteger(turnIndex) || (turnIndex as number) < 0)) return json(400, { error: "turnIndex 必须是非负整数（回合序号，0 起）" });
+        if (!(await ensureSession(id))) return json(404, { error: `没有这个会话：${id}（内核里没有，存盘里也找不到）` });
+        const r = await kernel.handle({ type: "session.fork", sessionId: id, ...(turnIndex !== undefined ? { turnIndex: turnIndex as number } : {}) });
+        if (!r?.sessionId) return json(400, { error: "分叉失败：回合越界或原会话正在忙（详情见原会话提示）" });
+        const snap = kernel.snapshot(r.sessionId);
+        if (opts.store) await opts.store.save(snap);
+        return json(200, { sessionId: r.sessionId, title: snap.title, ...(snap.forkedFrom ? { forkedFrom: snap.forkedFrom } : {}) });
+      }
       if (req.method === "POST" && url.pathname === "/api/command") {
+
         const cmd = JSON.parse(await readBody(req)) as Command;
         if (!cmd || typeof cmd.type !== "string") return json(400, { error: "bad command" });
         const r = await kernel.handle(cmd);
+        // 命令分叉（CLI 连共享服务）：新会话立即存盘，否则 resume 列表里看不见它（存盘平时只在回合结束时）
+        if (cmd.type === "session.fork" && r?.sessionId && opts.store) await opts.store.save(kernel.snapshot(r.sessionId));
         return json(200, r ?? {});
       }
       // 给 RemoteKernel 用：快照 / 恢复 / 等空闲 / 活会话
@@ -126,7 +171,42 @@ export function createServer(opts: ServerOptions): http.Server {
       if (req.method === "GET" && url.pathname === "/api/models") return json(200, { models: opts.models ?? [] });
       if (req.method === "GET" && url.pathname === "/api/sessions") {
         const list = opts.store ? await opts.store.list(url.searchParams.get("cwd") ?? undefined) : [];
-        return json(200, { sessions: list.map((x) => ({ id: x.id, title: x.title, cwd: x.cwd, model: x.model, savedAt: x.savedAt })) });
+        return json(200, { sessions: list.map((x) => ({ id: x.id, title: x.title, cwd: x.cwd, model: x.model, savedAt: x.savedAt, turns: turnStartIndexes(x.messages).length, ...(x.forkedFrom ? { forkedFrom: x.forkedFrom } : {}) })) });
+      }
+      // 右栏闭环：文件树（递归）/ 读文件 / autoVerify 探测 / 用户终端。全部锁在允许根内，令牌照旧
+      if (req.method === "GET" && url.pathname === "/api/tree") {
+        const p = path.resolve(url.searchParams.get("path") ?? process.cwd());
+        if (!dirAllowed(kernel, p)) return json(403, { error: "目录不在允许范围内" });
+        return json(200, { path: p, entries: listTree(p) });
+      }
+      if (req.method === "GET" && url.pathname === "/api/file") {
+        const root = path.resolve(url.searchParams.get("root") ?? process.cwd());
+        if (!dirAllowed(kernel, root)) return json(403, { error: "目录不在允许范围内" });
+        try { return json(200, readWorkspaceFile(root, url.searchParams.get("path") ?? "")); }
+        catch (e) { return json(/不在工作目录/.test(String(e)) ? 403 : 404, { error: e instanceof Error ? e.message : String(e) }); }
+      }
+      if (req.method === "GET" && url.pathname === "/api/verify-plan") {
+        const root = path.resolve(url.searchParams.get("root") ?? process.cwd());
+        if (!dirAllowed(kernel, root)) return json(403, { error: "目录不在允许范围内" });
+        const changed = (url.searchParams.get("changed") ?? "").split(",").filter(Boolean);
+        return json(200, detectVerifyCommand(root, changed));
+      }
+      if (req.method === "POST" && url.pathname === "/api/term/start") {
+        const body = JSON.parse(await readBody(req)) as { cwd?: unknown; command?: unknown };
+        const cwd = path.resolve(typeof body.cwd === "string" ? body.cwd : process.cwd());
+        const command = typeof body.command === "string" ? body.command.trim() : "";
+        if (!command) return json(400, { error: "command required" });
+        if (!dirAllowed(kernel, cwd)) return json(403, { error: "目录不在允许范围内" });
+        return json(200, terms.start(cwd, command));
+      }
+      if (req.method === "GET" && url.pathname === "/api/term/poll") {
+        try { return json(200, terms.poll(url.searchParams.get("id") ?? "", Number(url.searchParams.get("since") ?? 0) || 0)); }
+        catch (e) { return json(404, { error: e instanceof Error ? e.message : String(e) }); }
+      }
+      if (req.method === "POST" && url.pathname === "/api/term/stop") {
+        const body = JSON.parse(await readBody(req)) as { id?: unknown };
+        terms.stop(typeof body.id === "string" ? body.id : "");
+        return json(200, { ok: true });
       }
       if (req.method === "GET" && url.pathname === "/api/dir") {
         const p = path.resolve(url.searchParams.get("path") ?? process.cwd());
@@ -136,6 +216,10 @@ export function createServer(opts: ServerOptions): http.Server {
       if (req.method === "GET" && url.pathname === "/api/events") {
         const sessionId = url.searchParams.get("sessionId");
         if (!sessionId) return json(400, { error: "sessionId required" });
+        // 存盘旧会话只连事件流也要先恢复；不存在明确 404，不开一条永远空转的 SSE
+        if (!(await ensureSession(sessionId)))
+          return json(404, { error: `没有这个会话：${sessionId}（内核里没有，存盘里也找不到）` });
+
         const since = Number(req.headers["last-event-id"] ?? url.searchParams.get("since") ?? 0) || 0;
         res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive", "x-accel-buffering": "no" });
         res.write("retry: 1000\n\n");
@@ -161,5 +245,6 @@ export function createServer(opts: ServerOptions): http.Server {
   return server;
 }
 
+export { listTree, readWorkspaceFile, detectVerifyCommand, TermManager } from "./workspace.ts";
 export * from "./daemon.ts";
 export { RemoteKernel, type RemoteOptions } from "./client.ts";

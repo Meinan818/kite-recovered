@@ -20,7 +20,7 @@ const READ_CACHE_MAX = 512;
 const readCacheKey = (abs: string, start: number, limit: number) => `${abs}\0${start}\0${limit}`;
 
 /** 文件被写/改后，它的所有去重记录作废（mtime 粒度内同大小改动也靠这个兜底） */
-function invalidateReadCache(ctx: ToolContext, abs: string): void {
+export function invalidateReadCache(ctx: ToolContext, abs: string): void {
   if (!ctx.readCache) return;
   for (const k of [...ctx.readCache.keys()]) if (k.startsWith(abs + "\0")) ctx.readCache.delete(k);
 }

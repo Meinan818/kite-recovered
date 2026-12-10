@@ -4038,3 +4038,23 @@ button.item.on:hover { background: var(--s2); color: var(--t1); }
 .dc {
   line-height: inherit;
 }
+
+/* 右栏闭环：文件查看器 / 并排 diff / 用户终端 / autoVerify（只用现有 token，无新配色字体） */
+.tr.clickable, .dhead .p.clickable { cursor: pointer; }
+.fpath { font: 11px var(--mono); padding: 0 4px 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fpath.err { color: var(--del); }
+.code.fview { border-radius: 10px; max-height: calc(100% - 64px); overflow-y: auto; }
+.ln.split { min-width: 0; }
+.ln.split .half { flex: 1 1 50%; display: flex; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.ln.split .half > span { white-space: pre; }
+.ln.split .half.d { background: rgba(var(--fg), 0.03); color: var(--del); }
+.ln.split .half.a { background: rgba(var(--fg), 0.03); color: var(--add); }
+.vline { font-size: 12px; padding: 6px 10px; margin-bottom: 8px; border-radius: 8px; background: var(--s1); color: var(--t2); }
+.vline.passed { color: var(--add); }
+.vline.failed { color: var(--del); }
+.vline.skipped { color: var(--t3); }
+.term.emptyterm { flex: none; color: var(--t3); font-family: inherit; }
+.term.userterm { flex: none; max-height: 42%; min-height: 72px; }
+.termrun { display: flex; align-items: center; gap: 8px; margin-top: 8px; padding: 6px 10px; border-radius: 10px; background: var(--s1); font: 12px var(--mono); }
+.termrun input { flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: var(--t1); font: inherit; }
+.termrun input::placeholder { color: var(--t3); }

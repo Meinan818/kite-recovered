@@ -7,6 +7,7 @@
  */
 import { normalizeEffort, normalizeSessionMode, normalizeSandboxMode, type KiteEvent, StepKind, FileChange, ModelRef, Effort, PermissionMode, PlanItem, SessionMode, UsageTotals, SandboxMode } from "@kite/protocol";
 import { normalizeGoal, normalizeQueued, type GoalInfo } from "./extras.ts";
+import { isTurnStartMessage } from "@kite/core";
 
 export interface DiffLine {
   t: "+" | "-" | " " | "@";
@@ -252,12 +253,13 @@ export function addNotice(s: UiState, text: string, level: "info" | "error" = "i
 export function restoreEntries(s: UiState, messages: { role: string; content?: string; toolCalls?: unknown[] }[]): UiState {
   const entries: Entry[] = [];
   messages.forEach((m, i) => {
-    if (m.role === "user" && m.content) entries.push({ kind: "user", text: m.content });
+    // 合成注入（system-reminder/改向/摘要）不是用户原话，不上屏（与 fork/history 回放同口径）
+    if (m.role === "user" && m.content && isTurnStartMessage(m as never)) entries.push({ kind: "user", text: m.content });
     else if (m.role === "assistant" && m.content && !m.toolCalls?.length) entries.push({ kind: "answer", turnId: `restored-${i}`, text: m.content });
   });
-  const n = messages.filter((m) => m.role === "user").length;
+  const n = messages.filter((m) => isTurnStartMessage(m as never)).length;
   entries.push({ kind: "notice", level: "info", text: `已恢复上次会话（${n} 轮对话），接着聊吧` });
-  const firstUser = messages.find((m) => m.role === "user" && m.content);
+  const firstUser = messages.find((m) => m.role === "user" && m.content && isTurnStartMessage(m as never));
   return { ...s, entries, ...(firstUser?.content ? { title: sessionTitle(firstUser.content) } : {}) };
 }
 
@@ -332,6 +334,7 @@ export function reduce(s: UiState, e: KiteEvent): UiState {
         // session.updated 若顺带沙箱/目标/排队（新内核），一并同步；没带就保持原值
         ...(raw.sandboxMode !== undefined || raw.sandbox !== undefined ? { sandbox: normalizeSandboxMode(raw.sandboxMode ?? raw.sandbox) } : {}),
         ...(raw.goal !== undefined ? { goal: normalizeGoal(raw.goal) } : {}),
+        ...(typeof raw.title === "string" && raw.title ? { title: raw.title } : {}),
         ...(raw.queued !== undefined ? { queued: normalizeQueued(raw.queued) } : {}) };
     }
     case "plan.proposed":
