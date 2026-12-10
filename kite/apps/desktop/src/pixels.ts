@@ -182,138 +182,24 @@ export function drawVial(x: CanvasRenderingContext2D, W0: number, H0: number, t:
   x.fillStyle = gl; x.fillRect(0, lvl - 8, W0, 16);
 }
 
-/** 反重力式地平线极光：从窗口底部向上漫开的冷色大气 + 左青/中暖/右紫三团极光 +
- *  柔和极光帘 + 一条很细的地平线亮边 + 透视点阵 + 光尘。
- *  warm 0–1：工作/完成时中心混入螃蟹橙；amp 0–1：工作时光更亮、波纹更快。 */
+/** 地平线光（融合版）：输入框上沿是“地平线”，后面一团横向椭圆冷光 + 暖色内核 + 点阵同心波纹。
+ *  warm 0–1：干活时中心混入螃蟹橙；amp 0–1：干活时波纹变快变亮。数值原样取自设计稿 drawHorizon。 */
 export function drawHorizon(x: CanvasRenderingContext2D, t: number, cx: number, cy: number, warm: number, amp: number): void {
-  const W = cx * 2;
-  const dark = document.documentElement.classList.contains("dark");
-  const busy = Math.min(1.4, amp);
-  x.save();
-
-  if (!dark) {
-    /* 浅色：只在输入框正后方一小圈淡蓝和暖色，避免整块白雾 */
-    const rx = Math.min(280, W * 0.34), ry = 120;
-    const g = x.createRadialGradient(cx, cy + 30, 0, cx, cy + 30, rx);
-    g.addColorStop(0, `rgba(100,170,255,${0.10 + 0.012 * busy})`);
-    g.addColorStop(0.5, "rgba(140,180,255,.030)");
-    g.addColorStop(1, "rgba(160,170,255,0)");
-    x.save(); x.translate(cx, cy + 30); x.scale(1, ry / rx); x.translate(-cx, -(cy + 30));
-    x.fillStyle = g; x.beginPath(); x.arc(cx, cy + 30, rx, 0, Math.PI * 2); x.fill();
-    x.restore();
-    const wg = x.createRadialGradient(cx, cy + 18, 0, cx, cy + 18, 130);
-    wg.addColorStop(0, `rgba(226,140,100,${0.032 + 0.03 * warm})`);
-    wg.addColorStop(1, "rgba(226,140,100,0)");
-    x.save(); x.translate(cx, cy + 18); x.scale(1, 0.45); x.translate(-cx, -(cy + 18));
-    x.fillStyle = wg; x.beginPath(); x.arc(cx, cy + 18, 130, 0, Math.PI * 2); x.fill();
-    x.restore();
-  }
-  if (dark) {
-  /* 1. 底部大气：横向左右淡出 + 纵向上下淡出的冷雾，避免出现矩形硬边 */
-  const dpr = x.getTransform().d || 1;
-  const H = x.canvas.height / dpr;
-  const bottom = Math.min(H, cy + (dark ? 300 : 205)), top = Math.max(0, cy - 430);
-  const hg = x.createLinearGradient(0, 0, W, 0);
-  hg.addColorStop(0, "rgba(70,170,255,0)");
-  hg.addColorStop(0.16, dark ? `rgba(60,200,255,${0.17 + 0.03 * busy})` : `rgba(80,150,230,${0.030 + 0.008 * busy})`);
-  hg.addColorStop(0.48, dark ? "rgba(66,170,255,.31)" : "rgba(90,160,240,.045)");
-  hg.addColorStop(0.58, dark ? `rgba(255,155,120,${0.075 + 0.035 * warm})` : `rgba(220,140,100,${0.025 + 0.012 * warm})`);
-  hg.addColorStop(0.82, dark ? "rgba(150,110,255,.23)" : "rgba(130,110,230,.032)");
-  hg.addColorStop(1, "rgba(150,130,255,0)");
-  x.fillStyle = hg;
-  x.fillRect(0, top, W, bottom - top);
-  x.globalCompositeOperation = "destination-in";
-  const vg = x.createLinearGradient(0, top, 0, bottom);
-  vg.addColorStop(0, "rgba(0,0,0,0)");
-  vg.addColorStop(dark ? 0.42 : 0.34, "rgba(0,0,0,.55)");
-  vg.addColorStop(dark ? 0.75 : 0.66, "rgba(0,0,0,1)");
-  vg.addColorStop(1, "rgba(0,0,0,0)");
-  x.fillStyle = vg;
-  x.fillRect(0, top, W, bottom - top);
-  x.globalCompositeOperation = "source-over";
-
-  /* 2. 三团大范围极光：左青、中暖、右紫 */
-  x.globalCompositeOperation = "screen";
-  const blob = (px: number, py: number, r: number, rgb: string, alpha: number) => {
-    const g = x.createRadialGradient(px, py, 0, px, py, r);
-    g.addColorStop(0, `rgba(${rgb},${alpha})`);
-    g.addColorStop(0.55, `rgba(${rgb},${alpha * 0.32})`);
-    g.addColorStop(1, `rgba(${rgb},0)`);
-    x.save(); x.translate(px, py); x.scale(1, 0.42); x.translate(-px, -py);
-    x.fillStyle = g; x.fillRect(px - r, py - r, r * 2, r * 2); x.restore();
-  };
-  blob(W * 0.26 + Math.sin(t * 0.11) * W * 0.05, cy + 34, W * 0.42, "60,175,255", (dark ? 0.15 : 0.020) + 0.02 * busy);
-  blob(W * 0.50 + Math.sin(t * 0.17 + 1.3) * W * 0.04, cy + 6, W * 0.32, THEME["hz-warm"], (dark ? 0.075 : 0.018) + 0.04 * warm);
-  blob(W * 0.76 + Math.cos(t * 0.09) * W * 0.05, cy + 30, W * 0.38, "150,110,255", (dark ? 0.17 : 0.018) + 0.02 * busy);
-
-  /* 3. 极光帘：上下都软的宽色带 */
-  const ribbon = (base: number, height: number, rgb: string, alpha: number, ph: number, ampY: number) => {
-    const g = x.createLinearGradient(0, base - height, 0, base + 24);
-    g.addColorStop(0, `rgba(${rgb},0)`);
-    g.addColorStop(0.42, `rgba(${rgb},${alpha * 0.35})`);
-    g.addColorStop(0.72, `rgba(${rgb},${alpha})`);
-    g.addColorStop(1, "rgba(255,255,255,0)");
-    x.beginPath();
-    for (let xx = -60; xx <= W + 60; xx += 20) {
-      const yy = base + Math.sin(xx * 0.0042 + t * 0.17 + ph) * ampY + Math.sin(xx * 0.012 - t * 0.11 + ph * 1.6) * ampY * 0.35;
-      xx === -60 ? x.moveTo(xx, yy) : x.lineTo(xx, yy);
-    }
-    for (let xx = W + 60; xx >= -60; xx -= 20) {
-      const yy = base + 24 + Math.sin(xx * 0.0031 + t * 0.13 + ph) * ampY * 0.5;
-      x.lineTo(xx, yy);
-    }
-    x.closePath();
-    x.fillStyle = g;
-    x.fill();
-  };
-  ribbon(cy - 34, 86, "60,190,255", (dark ? 0.085 : 0.008) + 0.012 * busy, 0, 18 + 8 * busy);
-  ribbon(cy - 4, 60, "255,150,115", (dark ? 0.040 : 0.006) + 0.015 * warm, 2.1, 14 + 6 * busy);
-  ribbon(cy - 58, 70, "150,110,255", (dark ? 0.085 : 0.007) + 0.012 * busy, 4.2, 22 + 10 * busy);
-
-  }
-  /* 4. 地平线亮边：中间白，两端青紫，暖色在中间偏右 */
-  const rim = x.createLinearGradient(0, 0, W, 0);
-  rim.addColorStop(0, "rgba(70,200,255,0)");
-  rim.addColorStop(0.16, `rgba(70,200,255,${dark ? 0.30 : 0.045})`);
-  rim.addColorStop(0.45, `rgba(255,255,255,${dark ? 0.46 : 0.10})`);
-  rim.addColorStop(0.62, `rgba(255,190,150,${dark ? 0.32 : 0.055})`);
-  rim.addColorStop(0.84, `rgba(150,130,255,${dark ? 0.30 : 0.045})`);
-  rim.addColorStop(1, "rgba(150,130,255,0)");
-  x.fillStyle = rim;
-  x.fillRect(0, cy - 1.1, W, 1.6);
-  const rimGlow = x.createLinearGradient(0, cy - 8, 0, cy + 28);
-  rimGlow.addColorStop(0, "rgba(255,255,255,0)");
-  rimGlow.addColorStop(0.32, `rgba(120,210,255,${dark ? 0.13 : 0.02})`);
-  rimGlow.addColorStop(1, "rgba(120,210,255,0)");
-  x.fillStyle = rimGlow;
-  x.fillRect(0, cy - 8, W, 36);
-
-  /* 5. 透视点阵：向下更密，缓慢起伏 */
-  x.globalCompositeOperation = "source-over";
-  const sp = 7, dotCol = dark ? "145,180,255" : "90,120,170";
-  for (let gy = cy - (dark ? 230 : 120); gy < cy + 60; gy += sp) {
-    const dy = (gy - cy) / (dark ? 230 : 120);
-    for (let gx = cx - W * 0.5; gx < cx + W * 0.5; gx += sp) {
-      const dx = (gx - cx) / (W * 0.5), d = dx * dx + dy * dy;
-      if (d > 1) continue;
-      const r = Math.sqrt((gx - cx) ** 2 + ((gy - cy) * 2.4) ** 2);
-      const wv = 0.5 + 0.5 * Math.sin(r * 0.055 - t * (1.2 + busy * 1.4));
-      const al = Math.pow(1 - d, 1.8) * ((dark ? 0.045 : 0.008) + (dark ? 0.13 : 0.016) * wv * (0.55 + busy * 0.5));
-      x.fillStyle = `rgba(${dotCol},${al})`;
-      x.fillRect(gx, gy, 1.1, 1.1);
-    }
-  }
-
-  /* 6. 光尘：从底部向上飘的细小光点 */
-  x.globalCompositeOperation = "lighter";
-  for (let i = 0; i < 14; i++) {
-    const px = cx + Math.sin(i * 13.7 + t * 0.13) * W * (0.08 + (i % 4) * 0.05);
-    const lift = (t * (6 + (i % 3) * 2) + i * 41) % 260;
-    const py = cy + 40 - lift;
-    const al = Math.sin((lift / 260) * Math.PI) * (0.10 + (i % 4) * 0.025) * (0.6 + 0.4 * busy) * (dark ? 1 : 0.55);
-    if (al < 0.01) continue;
-    x.fillStyle = `rgba(${i % 3 === 0 ? "255,200,150" : "180,230,255"},${al})`;
-    x.fillRect(px, py, 1.2, 1.2);
+  const br = 1 + 0.08 * Math.sin(t * 1.1), cool = Number(PAL.cool);
+  x.save(); x.translate(cx, cy); x.scale(2.1, 0.78);
+  const g1 = x.createRadialGradient(0, 0, 0, 0, 0, 240); g1.addColorStop(0, `rgba(${THEME["hz-cool"]},${cool * br})`); g1.addColorStop(1, `rgba(${THEME["hz-cool"]},0)`);
+  x.fillStyle = g1; x.fillRect(-260, -260, 520, 520);
+  if (warm > 0.001) {
+    const g2 = x.createRadialGradient(0, 0, 0, 0, 0, 150); g2.addColorStop(0, `rgba(${THEME["hz-warm"]},${0.34 * Math.min(1.4, warm)})`); g2.addColorStop(1, `rgba(${THEME["hz-warm"]},0)`);
+    x.fillStyle = g2; x.fillRect(-220, -220, 440, 440);
   }
   x.restore();
+  const sp = 7;
+  for (let gy = cy - 190; gy < cy + 40; gy += sp) for (let gx = cx - 360; gx < cx + 360; gx += sp) {
+    const dx = (gx - cx) / 360, dy = (gy - cy) / 190, d = dx * dx + dy * dy; if (d > 1) continue;
+    const r = Math.sqrt((gx - cx) ** 2 + ((gy - cy) * 2.6) ** 2);
+    const w = 0.5 + 0.5 * Math.sin(r * 0.06 - t * (1.4 + amp * 1.6));
+    const a = Math.pow(1 - d, 1.4) * (0.05 + 0.2 * w * (0.55 + amp * 0.6));
+    x.fillStyle = `rgba(${THEME.dot},${a * 1.3})`; x.fillRect(gx, gy, 1.3, 1.3);
+  }
 }

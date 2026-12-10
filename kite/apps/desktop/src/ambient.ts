@@ -56,7 +56,6 @@ export class AmbientField {
   avoid: Array<{ x0: number; y0: number; x1: number; y1: number }> = [];
   snow: any = null;
   rng;
-  beams = new Map<string, HTMLCanvasElement>();
   path = [];
   pathLen = 0;
   constructor(i = 20261210) {
@@ -360,7 +359,6 @@ export class AmbientField {
     const u = this.W,
       f = this.H;
     i.clearRect(0, 0, u, f);
-    this.drawAurora(i);
     this.drawSeasonProps(i);
     if (this.mode === "off" && !this.snow) return;
     const d = this.light,
@@ -733,120 +731,6 @@ export class AmbientField {
     i.restore();
   }
 
-  /** 反重力光：柔光束 + 输入框地平面辉光 + 上沿高光 + 光尘 */
-  drawAurora(i) {
-    if (this.mode === "off") return;
-    const b = this.box, t = this.motion === "off" ? 0 : this.t;
-    const cx = b.x + b.w / 2;
-    const m = this.mouse.in ? clamp((this.mouse.x - cx) / Math.max(1, b.w), -0.6, 0.6) : 0;
-    const k = clamp(this.busyK), breathe = 0.72 + 0.28 * Math.sin(t * 0.42);
-    const pal = this.mode === "winter" ? ["164,196,255", "255,184,140", "228,240,255"]
-      : this.mode === "spring" ? ["255,176,206", "255,214,178", "255,238,248"]
-      : this.mode === "summer" ? ["255,206,120", "176,232,150", "255,246,214"]
-      : this.mode === "autumn" ? ["255,168,96", "226,126,78", "255,226,190"]
-      : ["140,164,255", "224,130,95", "236,242,255"];
-    const [cool, warm, core] = pal;
-    const A = (v) => (this.light ? v * 0.5 : v) * (this.fade ? 0.5 : 1);
-    i.save();
-    i.globalCompositeOperation = "lighter";
-    // 1. 柔光束：预渲染的软边贴图，避免出现硬三角形
-    const top = Math.max(-240, b.y - 330);
-    const h = b.y - top + 30;
-    const sway = Math.sin(t * 0.14) * 26 + m * 60;
-    const bw = b.w * 1.12;
-    i.globalAlpha = A(0.30 + 0.16 * k);
-    i.drawImage(this.beam(warm), cx - bw / 2 + sway, top, bw, h);
-    i.globalAlpha = A(0.18 + 0.10 * k);
-    i.drawImage(this.beam(cool), cx - bw * 0.42 - sway * 0.5, top + 10, bw * 0.84, h * 0.96);
-    i.globalAlpha = A(0.16 + 0.10 * k);
-    i.drawImage(this.beam(core), cx - bw * 0.09 + sway * 0.8, top + h * 0.28, bw * 0.18, h * 0.72);
-    i.globalAlpha = 1;
-    // 2. 地平线：输入框上沿的一圈暖光
-    const gx = cx + m * 50, gy = b.y + 8;
-    const glow = i.createRadialGradient(gx, gy, 2, gx, gy, Math.max(120, b.w * 0.6));
-    glow.addColorStop(0, `rgba(${warm},${A(0.22 + 0.10 * k)})`);
-    glow.addColorStop(0.4, `rgba(${warm},${A(0.07 + 0.03 * k)})`);
-    glow.addColorStop(1, `rgba(${warm},0)`);
-    i.save();
-    i.translate(gx, gy);
-    i.scale(1, 0.32);
-    i.translate(-gx, -gy);
-    i.fillStyle = glow;
-    i.fillRect(gx - b.w, gy - b.w, b.w * 2, b.w * 2);
-    i.restore();
-    // 3. 上沿高光：中间偏白，两端冷暖收束
-    const rim = i.createLinearGradient(b.x, 0, b.x + b.w, 0);
-    rim.addColorStop(0, `rgba(${warm},0)`);
-    rim.addColorStop(0.18, `rgba(${warm},${A(0.30)})`);
-    rim.addColorStop(0.5, `rgba(255,255,255,${A(0.55 * breathe)})`);
-    rim.addColorStop(0.82, `rgba(${cool},${A(0.30)})`);
-    rim.addColorStop(1, `rgba(${cool},0)`);
-    i.fillStyle = rim;
-    i.fillRect(b.x + 2, b.y - 1.2, b.w - 4, 1.1);
-    // 4. 流动高光：沿上沿慢慢扫过的一点亮
-    const sweep = Math.sin(t * 0.22) * 0.5 + 0.5;
-    const hx = b.x + 24 + sweep * (b.w - 48);
-    const hg = i.createRadialGradient(hx, b.y, 0, hx, b.y, Math.max(60, b.w * 0.16));
-    hg.addColorStop(0, `rgba(255,255,255,${A(0.24 + 0.08 * k)})`);
-    hg.addColorStop(1, "rgba(255,255,255,0)");
-    i.fillStyle = hg;
-    i.fillRect(hx - b.w * 0.18, b.y - 26, b.w * 0.36, 28);
-    // 5. 光尘：贴着光束向上飘
-    for (let n = 0; n < 16; n++) {
-      const px = cx + Math.sin(n * 13.1 + t * 0.08) * b.w * (0.10 + (n % 5) * 0.06) + m * 40;
-      const lift = (t * (4 + (n % 3) * 2) + n * 41) % 210;
-      const py = b.y - 10 - lift;
-      const a = Math.sin((lift / 210) * Math.PI) * (0.14 + (n % 4) * 0.035) * (0.6 + 0.4 * k);
-      if (a <= 0.01) continue;
-      i.fillStyle = `rgba(${n % 3 === 0 ? warm : core},${A(a)})`;
-      i.fillRect(px, py, 1.3, 1.3);
-      if (n % 4 === 0) {
-        i.fillStyle = `rgba(${core},${A(a * 0.18)})`;
-        i.fillRect(px - 1.5, py - 1.5, 4.3, 4.3);
-      }
-    }
-    i.restore();
-    // 6. 欢迎语下面不盖光，保证标题清晰
-    if (this.avoid.length) {
-      i.save();
-      i.globalCompositeOperation = "destination-out";
-      for (const r of this.avoid) {
-        const g = i.createLinearGradient(0, r.y0 - 14, 0, r.y1 + 14);
-        g.addColorStop(0, "rgba(0,0,0,0)");
-        g.addColorStop(0.28, "rgba(0,0,0,.9)");
-        g.addColorStop(0.72, "rgba(0,0,0,.9)");
-        g.addColorStop(1, "rgba(0,0,0,0)");
-        i.fillStyle = g;
-        i.fillRect(r.x0 - 26, r.y0 - 14, r.x1 - r.x0 + 52, r.y1 - r.y0 + 28);
-      }
-      i.restore();
-    }
-  }
-
-  /** 预渲染柔光束贴图（软边 + 亮核 + 上淡下亮） */
-  beam(rgb) {
-    let c = this.beams.get(rgb);
-    if (c) return c;
-    c = document.createElement("canvas");
-    c.width = 192; c.height = 512;
-    const g = c.getContext("2d");
-    const [r, gg, b] = rgb.split(",").map(Number);
-    const img = g.createImageData(192, 512);
-    for (let y = 0; y < 512; y++) {
-      const v = y / 511;
-      const vert = Math.pow(v, 1.35) * (1 - Math.pow(v, 10));
-      for (let x = 0; x < 192; x++) {
-        const u = (x / 191) * 2 - 1;
-        const edge = Math.exp(-u * u * 7) * (0.42 + 0.58 * Math.exp(-u * u * 34));
-        const a = Math.max(0, Math.min(1, edge * vert));
-        const q = (y * 192 + x) * 4;
-        img.data[q] = r; img.data[q + 1] = gg; img.data[q + 2] = b; img.data[q + 3] = Math.round(a * 255);
-      }
-    }
-    g.putImageData(img, 0, 0);
-    this.beams.set(rgb, c);
-    return c;
-  }
   rrect(i, c, u, f, d, g) {
     ((g = Math.min(g, d / 2, f / 2)),
       i.beginPath(),

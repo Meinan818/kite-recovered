@@ -136,27 +136,14 @@ d984714 Align smoke hook order and update recovery report
 - 对比报告：`E:\LITE\kite-source-vs-asar-diff.md`
 - 反推工作区：`E:\Kite-recovered\work\recovery`
 
-## 2026-12-10 · 反重力地平线极光 / 雪层 / 侧栏入口
+## 2026-12-10 · 回退极光实验，保留雪层与侧栏修复
 
-参考对象：Google Antigravity 的开源光学 UI 套件 **Obsidian Prism**（RMvdesi/obsidian-prism）。它的光不是从顶上打下来的聚光灯，而是**窗口底部的地平线极光**：青蓝/紫的冷光从底部向上漫开，半透明磨砂输入框压在上面，背景还有一层很淡的点阵/字符矩阵。
+按反馈回退了“反重力地平线极光”和输入框极光反射/高光：
+- `apps/desktop/src/pixels.ts` 的 `drawHorizon` 恢复为原版。
+- `apps/desktop/src/style.css` 的极光追加规则已删除，只保留标题栏面包屑按钮样式。
+- `apps/desktop/src/PetStage.tsx` 的氛围画布高度/位置恢复为原版。
+- `apps/desktop/src/ambient.ts` 删除了顶光 `drawAurora` / `beam`。
 
-### 改了什么
-
-- `apps/desktop/src/pixels.ts`：重写 `drawHorizon`。
-  - 暗色：底部横向左右淡出 + 纵向上下淡出的冷雾；左青、中暖、右紫三团极光；三条柔和极光帘；1px 地平线亮边；透视点阵；上飘光尘。
-  - 亮色：只在输入框正后方一小圈淡蓝 + 暖色，避免整块白雾。
-- `apps/desktop/src/style.css`：
-  - 输入框顶部 1px 镜面高光（青 → 白 → 橙 → 紫）。
-  - 输入框内部极光反射（screen 混合，不挡字）。
-  - 输入框底边冷光 + 外圈深空投影。
-- `packages/assets/src/pets/world.ts` + `render.ts`：新增 `PetWorld.ambientSnow`。
-  - 冬天由氛围层统一画雪线和飘雪；像素舞台只留宠物/雪人，解决两层雪重叠、雪线错位。
-- `apps/desktop/src/App.tsx`：标题栏面包屑改成按钮；关掉左栏后点项目名/会话名会重新打开左栏。
-- `apps/desktop/src/PetStage.tsx`：氛围画布加高到输入框上方 360px，给极光留空间；冬天把 `w.ambientSnow = true`。
-
-### 验证
-
-- `npm run typecheck` 通过。
-- `npm run build -w @kite/desktop` 通过。
-- `npm test`：65 个测试，63 通过；2 个 Windows 环境相关失败（`mcp__fake__echo` 注册、`sleep` 超时）。
-- 截图：`work/audit/hz2-dark.png`、`hz2-winter.png`、`hz2-light.png`。
+保留的修复：
+- 冬天雪线和飘雪统一由氛围层绘制（`PetWorld.ambientSnow`），像素舞台只留宠物/雪人，解决两层雪重叠和雪线错位。
+- 标题栏项目名/会话名可点击；左栏关闭后点它能重新打开。

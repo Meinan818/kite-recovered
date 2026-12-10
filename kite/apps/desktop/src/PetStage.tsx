@@ -58,7 +58,8 @@ export const PetStage = memo(function PetStage({ width, fade, agent, errors, don
       width: SW, seed: DEMO ? 20261210 : (Date.now() & 0xffffff), settings: { ...settings, weather: mode0 !== "off" && mode0 !== "stardust" }, season: SEASON_Q ?? petSeasonFor(mode0),
       hour: HOUR_Q ?? (DEMO ? 15.5 : hourOf(new Date())), memory: DEMO ? { kiteStar: params.has("kitestar") } : parseMemory(localStorage.getItem(MEMORY_KEY)),
     });
-    w.ambientSnow = mode0 === "winter"; // 冬天由氛围层统一画雪，避免与像素舞台的雪线重叠错位
+    w.ambientSnow = mode0 === "winter"; // 冬天由氛围层统一画雪
+    wr.current = w;
     wr.current = w;
     if (DEMO) (window as unknown as { kitePets: unknown }).kitePets = {
       world: w, hour: (h: number) => w.setHour(h), season: (s: Season) => w.setSeason(s), idle: (sec: number) => { w.idleT = sec; },
@@ -101,7 +102,7 @@ export const PetStage = memo(function PetStage({ width, fade, agent, errors, don
     const c = ambientCv.current; if (!c) return;
     const comp = c.parentElement?.querySelector(".comp") as HTMLElement | null; if (!comp) return;
     const cw = Math.round(widthRef.current + 280);
-    const ch = Math.round(360 + comp.getBoundingClientRect().height + 40);
+    const ch = Math.round(260 + comp.getBoundingClientRect().height + 40);
     const dpr = Math.min(2, devicePixelRatio || 1);
     if (c.width !== Math.round(cw * dpr) || c.height !== Math.round(ch * dpr)) {
       c.width = Math.round(cw * dpr); c.height = Math.round(ch * dpr);
@@ -125,7 +126,7 @@ export const PetStage = memo(function PetStage({ width, fade, agent, errors, don
     const dpr = Math.min(2, devicePixelRatio || 1);
     x.setTransform(dpr, 0, 0, dpr, 0, 0);
     AC.f.snow = AC.mode === "winter" && !SEASON_Q
-      ? { flakes: w.flakes, depth: w.depth, rim0: w.L.RIM0, rim1: w.L.RIM1, ox: 140 + (widthRef.current - SW * 2) / 2, oy: 360, t: w.t }
+      ? { flakes: w.flakes, depth: w.depth, rim0: w.L.RIM0, rim1: w.L.RIM1, ox: 140 + (widthRef.current - SW * 2) / 2, oy: 260, t: w.t }
       : null;
     AC.f.draw(x, AC.sp);
     AC.dirty = false;
@@ -156,7 +157,6 @@ export const PetStage = memo(function PetStage({ width, fade, agent, errors, don
   useEffect(() => {
     const mode = AMBIENT_Q ?? ambientFor(settings.ambient);
     w.setSettings({ ...settings, weather: mode !== "off" && mode !== "stardust" });
-    w.ambientSnow = mode === "winter";
     if (!SEASON_Q) w.setSeason(petSeasonFor(mode));
     AC.f.setMotion(settings.motion);
     if (mode !== AC.mode) { AC.mode = mode; AC.f.setMode(mode); }
@@ -242,7 +242,7 @@ export const PetStage = memo(function PetStage({ width, fade, agent, errors, don
         ref={ambientCv}
         className="ambient"
         aria-hidden
-        style={{ position: "absolute", left: -140, top: -360, width: width + 280, pointerEvents: "none", zIndex: 0 }}
+        style={{ position: "absolute", left: -140, top: -260, width: width + 280, pointerEvents: "none", zIndex: 0 }}
       />
       <canvas ref={cv} className="petstage" width={SW} height={SH} style={{ width: SW * 2, height: STAGE_H, left: (width - SW * 2) / 2, ...(fade ? { maskImage: MASK, WebkitMaskImage: MASK } : null) }} />
     </>
