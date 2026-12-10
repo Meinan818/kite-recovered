@@ -113,6 +113,12 @@ export type Command =
   /** 切沙箱档位（与审批档独立）；变化走 sandbox.updated 事件，告知模型走 appendix 增量 */
   | { type: "sandbox.set"; sessionId: string; mode: SandboxMode }
   /**
+   * 手动压缩（/compact）：不等自动压缩阈值，立即把当前会话较早的历史让模型
+   * 总结成交接摘要（与自动压缩同一套 compactMessages/策略，只保留最近几轮原文）。
+   * 忙时/倒带中拒绝；成功与否都如实上报（step 事件 + 失败 notice），不假装成功。
+   */
+  | { type: "session.compact"; sessionId: string }
+  /**
    * 会话分叉：从某回合分出新会话（原会话不动），新会话历史截到该回合（含）、
    * cwd/model/思考强度/权限/沙箱继承、标题标注分叉；只分叉对话，工作区文件不回滚。
    * turnIndex 是回合序号（0 起，用户原话开的回合；合成注入不算），缺席 = 整段复制。

@@ -20,9 +20,11 @@ import { forkMessages, forkTitleOf, isTurnStartMessage, turnStartIndexes } from 
 import { planTool, PLAN_TOOL, enterPlan, leavePlan, rejectPlan, inheritPlan } from "./plan.ts";
 import { contextLimitForModel } from "./model-limit.ts";
 import { appendCacheLedger, sealFrozen, verifyFrozen } from "./cache.ts";
+import { compactMessages, compactPolicy, cutIndex } from "./compact.ts";
 import { ToolRegistry as Registry } from "@kite/tools";
 import { agentTools, childPrompt, summarize, type AgentRecord, SPAWN_AGENT, WAIT_AGENT } from "./subagents.ts";
 import { CheckpointManager, type CheckpointLimits } from "./checkpoint.ts";
+import { recordSessionUsage } from "./usage.ts";
 import type { AgentMode } from "@kite/protocol";
 
 export interface KernelOptions {
@@ -73,7 +75,7 @@ export function historyTurnsOf(messages: ChatMessage[]): { user?: string; answer
       const last = turns[turns.length - 1];
       if (last) last.answer = last.answer ? last.answer + "\n\n" + m.content : m.content;
       else turns.push({ answer: m.content });
-    }
+  }
   }
   return turns;
 }
@@ -105,6 +107,8 @@ export class Kernel implements KernelLike {
   private checkpointManagers = new WeakMap<Session, CheckpointManager>();
   /** 正在倒带的会话：期间不许发消息/再倒带，免得文件状态和历史对不上 */
   private rewinding = new WeakSet<Session>();
+  /** 正在手动压缩的会话：期间不许再次触发（防并发压缩把历史写坏） */
+  private compacting = new WeakSet<Session>();
   private agentToolList;
 
   constructor(opts: KernelOptions) {
@@ -358,6 +362,10 @@ export class Kernel implements KernelLike {
         await this.rewind(s, cmd.checkpointId);
         return;
       }
+      case "session.compact": {
+        await this.manualCompact(s);
+        return;
+      }
     }
   }
 
@@ -568,6 +576,75 @@ export class Kernel implements KernelLike {
       this.emit(s, { type: "notice", level: "error", text: `倒带失败：${e instanceof Error ? e.message : e}` });
     } finally {
       this.rewinding.delete(s);
+    }
+  }
+
+  /**
+   * 手动压缩（/compact）：不等自动压缩阈值，立即压缩当前会话历史。
+   * 与自动压缩（agent.maybeCompact）共用同一套 compactMessages/compactPolicy——
+   * 策略（保留几轮、摘要预算）、冻结前缀纪律（system 提示词不重拼）、
+   * readCache/命中率清理都一致，只是绕过 CacheAdvisor 的延迟决策，用户点名就压。
+   * 进行中有 step 进行中提示，失败如实发 error notice，不假装成功。
+   * 忙时/倒带中/压缩中拒绝；无历史可压（回合太少）也明说。
+   */
+  private async manualCompact(s: Session): Promise<void> {
+    if (s.running) { this.emit(s, { type: "notice", level: "error", text: "当前回合还在进行，等它结束或中断后再压缩" }); return; }
+    if (this.rewinding.has(s)) { this.emit(s, { type: "notice", level: "error", text: "正在倒带，等它完成再压缩" }); return; }
+    if (this.compacting.has(s)) { this.emit(s, { type: "notice", level: "error", text: "已经在压缩中，等它完成" }); return; }
+    const provider = this.opts.providers[s.model.provider];
+    if (!provider) { this.emit(s, { type: "notice", level: "error", text: `没有配置模型服务 ${s.model.provider}，压缩没做` }); return; }
+    const limit = this.opts.contextLimit ?? contextLimitForModel(s.model.model);
+    const policy = compactPolicy(limit);
+    if (cutIndex(s.messages, policy.keepUserTurns) <= 0) {
+      this.emit(s, { type: "notice", level: "info", text: `没有可压缩的历史（保留最近 ${policy.keepUserTurns} 轮原文，当前回合不足），未压缩` });
+      return;
+    }
+    // 压缩期间允许用户中断（turn.interrupt 会 abort 这个控制器）
+    const abort = new AbortController();
+    s.abort = abort;
+    this.compacting.add(s);
+    const stepId = `step_${randomUUID().slice(0, 8)}`, t0 = Date.now();
+    this.emit(s, { type: "step.started", stepId, kind: "other" });
+    this.emit(s, { type: "step.title", stepId, title: "正在压缩上下文" });
+    try {
+      // 压缩模型解耦：单独配了且服务在，就走它（与自动压缩同一口径）；服务不在回落主模型
+      const cm = this.opts.compactModel;
+      const cp = cm ? this.opts.providers[cm.provider] : undefined;
+      const compactProvider = cp ?? provider;
+      const compactModel = cp && cm ? migrateRef(cm).model : s.model.model;
+      const tapped: Provider = {
+        id: compactProvider.id,
+        async *stream(req) {
+          for await (const ev of compactProvider.stream(req)) {
+            if (ev.type === "usage") recordSessionUsage(s, ev.usage, compactModel, "compact");
+            yield ev;
+          }
+        },
+      };
+      const next = await compactMessages(tapped, compactModel, s.messages, abort.signal, limit);
+      if (!next) {
+        this.emit(s, { type: "step.finished", stepId, summary: "压缩失败", ok: false, durationMs: Date.now() - t0 });
+        this.emit(s, { type: "notice", level: "error", text: "压缩失败：总结模型没返回有效摘要（接口报错或输出为空），历史未改动" });
+        return;
+      }
+      const before = s.messages.length;
+      s.messages = next;
+      s.contextUsed = 0;
+      s.readCache.clear();       // 旧工具结果已被摘要替代：读去重缓存作废
+      s.cacheHitRate = undefined; // 前缀已重写，旧命中率不再代表新前缀
+      this.emit(s, { type: "step.finished", stepId, summary: `已压缩上下文：${before} 条 → ${next.length} 条`, ok: true, durationMs: Date.now() - t0 });
+      this.emit(s, { type: "notice", level: "info", text: `已手动压缩：${before} 条历史并成摘要，保留最近 ${policy.keepUserTurns} 轮原文；下一轮起用新前缀` });
+    } catch (e) {
+      if (abort.signal.aborted) {
+        this.emit(s, { type: "step.finished", stepId, summary: "已中断", ok: false, durationMs: Date.now() - t0 });
+        this.emit(s, { type: "notice", level: "error", text: "压缩已中断，历史未改动" });
+      } else {
+        this.emit(s, { type: "step.finished", stepId, summary: "压缩失败", ok: false, durationMs: Date.now() - t0 });
+        this.emit(s, { type: "notice", level: "error", text: `压缩失败：${e instanceof Error ? e.message : e}，历史未改动` });
+      }
+    } finally {
+      this.compacting.delete(s);
+      if (s.abort === abort) s.abort = undefined;
     }
   }
 

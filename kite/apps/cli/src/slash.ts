@@ -29,6 +29,7 @@ export const COMMANDS: SlashInfo[] = [
   { name: "/diff", desc: "显示/收起本次改动的 diff" },
   { name: "/undo", desc: "撤销本次所有改动" },
   { name: "/checkpoints", desc: "列出检查点（每回合开始自动建，可倒带回该回合之前）" },
+  { name: "/compact", desc: "立即手动压缩当前会话上下文（不等自动压缩阈值），较早历史并成交接摘要" },
   { name: "/rewind", desc: "倒带到某检查点：/rewind 序号 先看确认说明，再 /rewind 序号 confirm 执行" },
   { name: "/commit", desc: "提交本次改动，例如 /commit 修复登录" },
   { name: "/review", desc: "代码审查：检查当前未提交的改动，找 bug 与风险；可附重点，例如 /review 关注并发" },
@@ -73,6 +74,8 @@ export type SlashResult =
   | { type: "toggle-diff" }
   | { type: "undo" }
   | { type: "checkpoints" }
+  /** 手动压缩当前会话上下文（内核 session.compact；成败与进度走内核事件，不在这里假装成功） */
+  | { type: "compact" }
   /** 倒带：target 是 /checkpoints 里的序号或检查点 id；confirmed=false 时只出确认说明不执行 */
   | { type: "rewind"; target: string; confirmed: boolean }
   | { type: "commit"; message?: string }
@@ -104,6 +107,7 @@ export function parseSlash(line: string, models: ModelRef[]): SlashResult {
     case "/diff": return { type: "toggle-diff" };
     case "/undo": return { type: "undo" };
     case "/checkpoints": case "/checkpoint": return { type: "checkpoints" };
+    case "/compact": return { type: "compact" };
     case "/rewind": {
       const parts = arg.split(/\s+/).filter(Boolean);
       if (!parts.length) return { type: "error", text: "用法：先 /checkpoints 看序号，再 /rewind 序号（会先出确认说明）" };

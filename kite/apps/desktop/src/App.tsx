@@ -911,6 +911,7 @@ export function App() {
     { id: "c-right", group: "命令", title: "切换右栏", icon: "sideR", kbd: ["Ctrl", "J"], run: () => toggleSide("right", true) },
     { id: "c-model", group: "命令", title: "切换模型", sub: model, icon: "model", run: () => openMenu() },
     { id: "c-effort", group: "命令", title: "思考强度", sub: LEVELS[li]![0], icon: "lightning", kbd: ["Tab"], run: () => openPop() },
+    { id: "c-compact", group: "命令", title: "压缩上下文", sub: "手动 /compact", icon: "file", run: () => { if (DEMO) toast("演示模式不能压缩"); else send({ type: "session.compact", sessionId: sid.current }); } },
     { id: "c-pets", group: "命令", title: "桌宠设置", sub: "/pets", icon: "gear", run: () => setTimeout(openPset, 120) },
     { id: "c-theme", group: "命令", title: u.theme.name === "dark" ? "切到浅色主题" : "切到深色主题", icon: u.theme.name === "dark" ? "sun" : "moon", run: () => setTimeout(flipTheme, 200) },
     { id: "c-diff", group: "命令", title: "查看改动", sub: s.changes.length ? `${s.changes.length} 个文件` : undefined, icon: "diff", run: () => { openSide("right"); setTab(2, now(), true); } },

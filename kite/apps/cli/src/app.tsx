@@ -263,6 +263,10 @@ export function App(props: AppProps) {
       case "usage": say(formatUsage(state)); break;
       case "toggle-diff": setShowDiff((v) => !v); break;
       case "undo": cmd({ type: "changes.revert", sessionId: sid }); break;
+      case "compact":
+        // 成败与进度都由内核事件上报：进行中是 step 行，失败是 error notice——CLI 不预判结果
+        cmd({ type: "session.compact", sessionId: sid });
+        break;
       case "checkpoints": {
         cmd({ type: "checkpoint.list", sessionId: sid });
         const list = checkpointsRef.current;
