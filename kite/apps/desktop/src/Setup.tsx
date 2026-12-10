@@ -135,6 +135,16 @@ export function Setup({ onClose }: { onClose: () => void }) {
           </div>
         ) : (
           <>
+            <div className="setup-section">项目</div>
+            <label>项目文件夹
+              <div className="setup-folder">
+                <span title={cwd}>{cwd || "默认（用户目录）"}</span>
+                <button onClick={() => void pickFolder()}>选择</button>
+              </div>
+            </label>
+            <div className="setup-note" style={{ marginTop: 8 }}>Kite 会在这个文件夹里读写文件、跑命令。</div>
+
+            <div className="setup-section">模型服务</div>
             <div className="setup-presets">
               <button className={"setup-preset" + (mode === "deepseek" ? " on" : "")} onClick={() => setMode("deepseek")}>DeepSeek</button>
               <button className={"setup-preset" + (mode === "custom" ? " on" : "")} onClick={() => setMode("custom")}>自定义服务</button>
@@ -152,13 +162,6 @@ export function Setup({ onClose }: { onClose: () => void }) {
                 <label>模型（逗号分隔）<input value={models} onChange={(e) => setModels(e.target.value)} placeholder="model-a, model-b" /></label>
               </>
             )}
-
-            <label>项目文件夹
-              <div className="setup-folder">
-                <span title={cwd}>{cwd || "默认（用户目录）"}</span>
-                <button onClick={() => void pickFolder()}>选择</button>
-              </div>
-            </label>
 
             <label>API key
               <input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder="sk-..." autoFocus onKeyDown={(e) => { if (e.key === "Enter") void save(); }} />

@@ -15,8 +15,8 @@ const DARK = {
   s2: "rgba(255,255,255,.055)", // 浮起的卡片、选中项
   s3: "rgba(255,255,255,.085)", // 悬停、按下
   s4: "rgba(255,255,255,.10)", // 最亮：选中块
-  glass: "rgba(14,15,19,.58)", // 窗口玻璃
-  "glass-hi": "rgba(26,27,33,.86)", // 浮层玻璃（命令面板、下拉、审批）
+  glass: "rgba(12,13,17,.84)", // 窗口玻璃
+  "glass-hi": "rgba(24,25,31,.94)", // 浮层玻璃（命令面板、下拉、审批）
   "glass-2": "rgba(255,255,255,.035)",
   line: "rgba(255,255,255,.065)",
   "line-2": "rgba(255,255,255,.11)",
@@ -33,10 +33,10 @@ const DARK = {
   add: "#7cc79a",
   del: "#e07a7a",
   /* ---- 融合版（design/fusion-spec.md，深空黑曜）：去线靠光 ---- */
-  win: "rgba(14,15,19,.58)", // 窗口玻璃
-  side: "rgba(0,0,0,.16)", // 左栏：比窗口再退后一点
-  float: "rgba(22,23,28,.72)", // 输入框玻璃
-  "float-hi": "rgba(26,27,33,.86)", // 浮层玻璃（强度 / 模型 / 试管详情）
+  win: "rgba(10,11,15,.86)", // 窗口玻璃
+  side: "rgba(8,9,12,.76)", // 左栏：比窗口再退后一点
+  float: "rgba(18,19,24,.94)", // 输入框玻璃
+  "float-hi": "rgba(24,25,31,.97)", // 浮层玻璃（强度 / 模型 / 试管详情）
   hair: "rgba(255,255,255,.045)", // 唯一保留的“线”：思考链轨道底、文件树缩进线
   rim: "rgba(255,255,255,.55)", // 折射高光边：亮处
   "rim-lo": "rgba(255,255,255,.10)", // 折射高光边：底
@@ -49,9 +49,9 @@ const DARK = {
   "sh-float": "0 18px 50px rgba(0,0,0,.28), 0 2px 6px rgba(0,0,0,.12)",
   "sh-pop": "0 30px 80px rgba(0,0,0,.4), 0 6px 18px rgba(0,0,0,.18)",
   "sh-win": "0 30px 80px rgba(0,0,0,.55), 0 8px 24px rgba(0,0,0,.35)",
-  "blur-win": "blur(44px) saturate(160%)",
-  "blur-float": "blur(30px) saturate(170%)",
-  "blur-pop": "blur(36px) saturate(170%)",
+  "blur-win": "blur(22px) saturate(140%)",
+  "blur-float": "blur(18px) saturate(140%)",
+  "blur-pop": "blur(20px) saturate(140%)",
   "r-float": "18px",
   /* 圆角：外大内小（嵌套圆角 = 外圆角 − 内边距） */
   r: "14px",
@@ -66,8 +66,8 @@ const DARK = {
   "sh-1": "0 1px 1px rgba(0,0,0,.25), 0 2px 6px rgba(0,0,0,.18), inset 0 1px 0 rgba(255,255,255,.05)",
   "sh-2": "0 1px 2px rgba(0,0,0,.3), 0 6px 16px rgba(0,0,0,.24), 0 18px 40px rgba(0,0,0,.18), inset 0 1px 0 rgba(255,255,255,.07)",
   "sh-3": "0 2px 4px rgba(0,0,0,.32), 0 12px 32px rgba(0,0,0,.36), 0 40px 90px rgba(0,0,0,.42), inset 0 1px 0 rgba(255,255,255,.09)",
-  blur: "blur(28px) saturate(160%)",
-  "blur-hi": "blur(40px) saturate(180%)",
+  blur: "blur(18px) saturate(140%)",
+  "blur-hi": "blur(22px) saturate(140%)",
   sans: '"Inter","Microsoft YaHei UI","PingFang SC","DengXian",system-ui,sans-serif',
   mono: '"JetBrains Mono","Cascadia Mono","DejaVu Sans Mono",Consolas,monospace',
   /* CSS 过渡用的缓动（悬停这类小反馈用 CSS；大动作都由时间算弹簧） */
@@ -87,14 +87,15 @@ export type Tokens = { -readonly [K in keyof typeof DARK]: string };
 const LIGHT: Partial<Tokens> = {
   bg: "#e8ecf2",
   s0: "rgba(20,30,60,.02)", s1: "rgba(20,30,60,.035)", s2: "rgba(20,30,60,.06)", s3: "rgba(20,30,60,.09)", s4: "rgba(20,30,60,.11)",
-  glass: "rgba(250,251,253,.55)", "glass-hi": "rgba(255,255,255,.9)", "glass-2": "rgba(20,30,60,.03)",
+  glass: "rgba(250,251,253,.86)", "glass-hi": "rgba(255,255,255,.96)", "glass-2": "rgba(20,30,60,.03)",
   line: "rgba(20,30,60,.07)", "line-2": "rgba(20,30,60,.11)", "line-3": "rgba(20,30,60,.17)",
   t1: "#16171b", t2: "#4f525b", t3: "#8a8e98", t4: "#babec7",
   accent: "#d0683c", "accent-hi": "#e0825f", "accent-a": "rgba(208,104,60,.12)",
   crab: "#d26a48", cat: "#7a5ce6",
   add: "#2f8f5b", del: "#c24a4a",
-  win: "rgba(250,251,253,.55)", side: "rgba(232,237,245,.45)",
-  float: "rgba(255,255,255,.72)", "float-hi": "rgba(255,255,255,.9)",
+  win: "rgba(250,251,253,.88)", side: "rgba(238,242,248,.80)",
+  float: "rgba(255,255,255,.95)", "float-hi": "rgba(255,255,255,.98)",
+  "blur-win": "blur(22px) saturate(150%)", "blur-float": "blur(18px) saturate(150%)", "blur-pop": "blur(20px) saturate(150%)",
   hair: "rgba(20,30,60,.06)",
   rim: "rgba(255,255,255,1)", "rim-lo": "rgba(40,60,110,.10)",
   "disp-a": "rgba(255,140,90,.35)", "disp-b": "rgba(90,130,255,.35)",

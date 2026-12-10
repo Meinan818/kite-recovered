@@ -200,6 +200,25 @@ export function App() {
   }, [s.cwd]);
 
   const send = (c: Command) => { if (api.current) void api.current.send(c); };
+  const pickProject = async () => {
+    if (DEMO || !window.kite) return;
+    try {
+      const dir = await window.kite.pickFolder();
+      if (dir) location.reload();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), true);
+    }
+  };
+  const newChat = () => {
+    const u = new URL(location.href);
+    u.searchParams.delete("session");
+    location.href = u.toString();
+  };
+  const openSession = (id: string) => {
+    const u = new URL(location.href);
+    u.searchParams.set("session", id);
+    location.href = u.toString();
+  };
   const sendText = (raw: string) => {
     const msg = raw.trim(); if (!msg) return;
     const at = now(); act();
@@ -324,13 +343,10 @@ export function App() {
       if (mod && key === "j") { e.preventDefault(); toggleSide("right", true); return; }
       if (mod && key === "n") { e.preventDefault(); ta.current?.focus(); return; }
       if (u.menu.open) {
-        const n = models.length, col = 4;
+        const n = models.length;
         if (!n) return;
-        if (/^[1-8]$/.test(e.key) && Number(e.key) <= n) { e.preventDefault(); moveMenu(Number(e.key) - 1); return; }
-        if (e.key === "ArrowRight" || (e.key === "Tab" && !e.shiftKey)) { e.preventDefault(); moveMenu(u.menu.sel + 1); return; }
-        if (e.key === "ArrowLeft" || (e.key === "Tab" && e.shiftKey)) { e.preventDefault(); moveMenu(u.menu.sel - 1); return; }
-        if (e.key === "ArrowDown") { e.preventDefault(); moveMenu(u.menu.sel + col < n ? u.menu.sel + col : u.menu.sel % col); return; }
-        if (e.key === "ArrowUp") { e.preventDefault(); moveMenu(u.menu.sel - col >= 0 ? u.menu.sel - col : Math.min(n - 1, u.menu.sel + col)); return; }
+        if (e.key === "ArrowDown" || (e.key === "Tab" && !e.shiftKey)) { e.preventDefault(); moveMenu(u.menu.sel + 1); return; }
+        if (e.key === "ArrowUp" || (e.key === "Tab" && e.shiftKey)) { e.preventDefault(); moveMenu(u.menu.sel - 1); return; }
         if (e.key === "Enter") { e.preventDefault(); pickModel(u.menu.sel); return; }
         if (e.key === "Escape") { e.preventDefault(); closeMenu(); return; }
       }
@@ -415,6 +431,10 @@ export function App() {
   const popDown = !sent;
   const dir = popDown ? -1 : 1;
   const popAt: React.CSSProperties = popDown ? { top: u.compH + 14, bottom: "auto", transformOrigin: "20% 0" } : { bottom: "calc(100% + 14px)", top: "auto", transformOrigin: "20% 100%" };
+  // 模型列表较长时优先往上开，避免在欢迎页/窄窗口下溢出屏幕
+  const menuDown = popDown && models.length <= 4;
+  const menuDir = menuDown ? -1 : 1;
+  const menuAt: React.CSSProperties = menuDown ? { top: u.compH + 14, bottom: "auto", transformOrigin: "20% 0" } : { bottom: "calc(100% + 14px)", top: "auto", transformOrigin: "20% 100%" };
   const min_ = prog(t, u.menu.at, 0.24), mout = u.menu.closeAt > u.menu.at ? prog(t, u.menu.closeAt, 0.16) : 0, ms = eo(min_) * (1 - eo(mout));
   const psetIn = prog(t, u.pset.at, 0.26), psetOut = u.pset.closeAt > u.pset.at ? prog(t, u.pset.closeAt, 0.18) : 0, psetV = eo(psetIn) * (1 - eo(psetOut)), psetS = sp(t - u.pset.at, "ui");
   const pulses = petPulses(s);
@@ -458,17 +478,16 @@ export function App() {
   const ang = rimAngle(t);
   const hzWarm = (busy ? clamp(prog(t, busyStart, 1.2)) : last?.finishedAt !== undefined ? Math.max(0, 1 - prog(t, last.finishedAt, 2.5)) : 0) + (s.approval ? 0.4 * clamp(apK) : 0);
   const chatW = Math.max(200, Math.round(WIN_W - L - R));
-  const footV = sent ? wk * lerp(0.55, 1, busyK) : 0; // 底栏：欢迎页隐藏，干活时淡淡浮出，完成后收淡
+  const footV = sent ? wk * lerp(0.82, 1, busyK) : 0; // 底栏：欢迎页隐藏，干活时淡淡浮出，完成后收淡
 
   // 拖边提示：边线亮起螃蟹橙 + 宽度标签
   const hov = u.drag?.side ?? u.hover?.side;
-  const glowIn = u.drag ? 1 : u.hover ? prog(t, u.hover.at, 0.2) : 0;
-  const glowOut = !hov && u.leave ? 1 - prog(t, u.leave.at, 0.3) : 0;
   const glowSide = hov ?? u.leave?.side ?? "right";
   const resetTag = u.reset && t < u.reset.at + 0.9;
-  const glow = Math.max(glowIn * (u.drag ? 0.85 : 0.45), glowOut * 0.45, resetTag ? 0.45 * (1 - prog(t, u.reset!.at + 0.4, 0.3)) : 0);
+  // 只有真正拖动/复原时才显示边线和宽度标签，平时悬停不打扰
+  const glow = u.drag ? 0.85 : resetTag ? 0.45 * (1 - prog(t, u.reset!.at + 0.4, 0.3)) : 0;
   const splitX = glowSide === "left" ? L : WIN_W - R;
-  const wtagV = Math.max(u.drag ? 1 : u.hover ? prog(t, u.hover.at, 0.2) : 0, resetTag ? 1 - prog(t, u.reset!.at + 0.6, 0.3) : 0, glowOut);
+  const wtagV = Math.max(u.drag ? 1 : 0, resetTag ? 1 - prog(t, u.reset!.at + 0.6, 0.3) : 0);
   const wtagText = resetTag ? `双击 · 复原 ${DEFAULT_LAYOUT[u.reset!.side]}` : `${Math.round(glowSide === "left" ? L : R)} px`;
 
   // 快捷键键帽提示
@@ -489,7 +508,7 @@ export function App() {
 
   const sessions = DEMO
     ? DEMO_WORKSPACE.sessions
-    : realSessions.map((x) => ({ name: x.title || "未命名会话", meta: x.savedAt ? new Date(x.savedAt).toLocaleDateString() : "", state: "idle" as const }));
+    : realSessions.map((x) => ({ id: x.id, name: x.title || "未命名会话", meta: x.savedAt ? new Date(x.savedAt).toLocaleDateString() : "", state: "idle" as const }));
   const tree = DEMO ? DEMO_WORKSPACE.tree : realTree;
   const ph = s.approval ? "回车允许 · Esc 拒绝 · 也可以输入补充说明" : busy ? "Kite 正在干活… 可以随时补充要求" : done ? "提出后续要求…" : "描述你想做的事，@ 引用文件，/ 调用命令";
 
@@ -545,18 +564,20 @@ export function App() {
           <div className="sidein" style={{ width: Math.max(LW0, L), transform: `translateX(${(lk - 1) * 24}px)` }}>
             <div className="brand"><Canvas w={26} h={12} draw={drawLogo} />Kite<span className="grow" />
               <button className="ib" style={{ transform: pressS("left") }} onClick={() => toggleSide("left", false)} title="收起左栏 Ctrl+B"><Icon name="sideL" color="currentColor" /></button></div>
-            <button className="newbtn" onClick={() => ta.current?.focus()}><Icon name="plus" size={14} color="currentColor" />新对话<span className="kbd">Ctrl N</span></button>
+            <button className="newbtn" onClick={newChat}><Icon name="plus" size={14} color="currentColor" />新对话<span className="kbd">Ctrl N</span></button>
             <button className={"newbtn srch" + (palV > 0.01 ? " on" : "")} onClick={openPal}><Icon name="search" size={14} color="currentColor" />搜索<span className="kbd">Ctrl K</span></button>
-            <div className="grp"><span>{project.toUpperCase()}</span></div>
+            <button className="grp projgrp" onClick={() => void pickProject()} title="选择项目文件夹">
+              <span>{project.toUpperCase()}</span><Icon name="folder" size={12} color="currentColor" />
+            </button>
             <div className="item on">
               <span className={"dot" + (busy ? " live" : "")} style={{ opacity: busy ? Math.sin(t * 6) * 0.35 + 0.65 : 1 }} />
               <span className="nm">{title}</span><span className="meta">{s.approval ? "待批准" : busy ? "运行中" : ""}</span>
               {s.changes.length > 0 && <span className="sub"><span className="add">+{addSum}</span> <span className="del">−{delSum}</span></span>}
             </div>
-            {sessions.map((x) => (
-              <div key={x.name} className="item">
+            {sessions.map((x: { id?: string; name: string; meta: string; state: string }) => (
+              <button key={x.id ?? x.name} className="item" onClick={() => x.id && openSession(x.id)} title={x.id ? "打开这个会话" : undefined}>
                 <span className={"dot" + (x.state === "review" ? " rev" : "")} /><span className="nm">{x.name}</span><span className="meta">{x.meta}</span>
-              </div>
+              </button>
             ))}
             {DEMO && <>
               <div className="grp"><span>其他项目</span></div>
@@ -622,24 +643,24 @@ export function App() {
             {ms > 0.001 && models.length > 0 && (() => {
               const S = sp(t - u.menu.at, "bouncy"), cur = curModelIx(), hv = u.menu.hv, foot = models[hv >= 0 ? hv : cur] ?? models[0]!;
               return (
-                <div className="mpop" data-pet-zone style={{ ...popAt, opacity: ms, transform: `translateY(${(1 - S) * 10 * dir}px) scale(${lerp(0.94, 1, S) - eo(mout) * 0.03})`, filter: ms < 1 ? `blur(${(1 - ms) * 5}px)` : undefined }}>
+                <div className="mpop" data-pet-zone style={{ ...menuAt, opacity: ms, transform: `translateY(${(1 - S) * 10 * menuDir}px) scale(${lerp(0.94, 1, S) - eo(mout) * 0.03})`, filter: ms < 1 ? `blur(${(1 - ms) * 5}px)` : undefined }}>
                   <Rim a={ang + 60} /><Sheen />
-                  <div className="hd"><span>选择模型</span><span>1–{models.length} · 回车确认</span></div>
-                  <div className="grid">
+                  <div className="hd"><span>选择模型</span><span>↑↓ 选择 · 回车确认</span></div>
+                  <div className="mpop-list">
                     {models.map((m, i) => {
-                      const ts = sp(t - u.menu.at - 0.03 - i * 0.025, "ui"), on = i === cur, hov = i === hv;
+                      const ts = sp(t - u.menu.at - 0.03 - i * 0.02, "ui"), on = i === cur, hov = i === hv;
+                      const ctx = m.ctx ? (/[MK]$/.test(m.ctx) ? m.ctx : `${m.ctx}K`) : "";
                       return (
-                        <button key={m.model} className={"el" + (hov ? " hv" : "") + (on ? " on" : "")} style={{ opacity: clamp(ts), transform: `translateY(${(1 - ts) * 8}px) scale(${lerp(0.9, 1, ts) + (hov ? 0.04 : 0)})` }}
+                        <button key={m.provider + "/" + m.model} className={"mrow" + (hov ? " hv" : "") + (on ? " on" : "")} style={{ opacity: clamp(ts), transform: `translateY(${(1 - ts) * 6}px)` }}
                           onPointerMove={() => { if (u.menu.hv !== i) moveMenu(i); }} onClick={() => pickModel(i)}>
-                          <Rim a={ang * 1.5 + i * 40} style={{ opacity: on ? 1 : hov ? 0.8 : 0 }}
-                            bg={on ? `conic-gradient(from ${(ang * 1.5).toFixed(1)}deg, var(--accent-a), var(--accent) 60deg, var(--accent-a) 120deg, var(--accent-a) 220deg, var(--accent-hi) 260deg, var(--accent-a) 300deg)` : undefined} />
-                          <span className="no">{m.ctx}</span><span className="tg">{m.tag}</span>
-                          <span className="sy">{m.sym}</span><span className="nm">{m.name}</span>
+                          <span className="mname">{m.name}</span>
+                          <span className="mmeta">{m.provider}{ctx ? ` · ${ctx}` : ""}{m.tag ? ` · ${m.tag}` : ""}</span>
+                          {on && <Icon name="checkCircle" size={13} color={THEME.accent} />}
                         </button>
                       );
                     })}
                   </div>
-                  <div className="ft"><b>{foot.name}</b> · {foot.desc}</div>
+                  <div className="ft"><b>{foot.name}</b> · {foot.note || foot.desc}</div>
                 </div>
               );
             })()}

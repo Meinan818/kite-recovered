@@ -72,6 +72,8 @@ export const PetStage = memo(function PetStage({ width, fade, agent, errors, don
   const draw = () => {
     const c = cv.current; if (!c) return;
     const x = c.getContext("2d"); if (!x) return;
+    // 关掉“显示桌宠”时连睡着的 z、粒子、道具一起清掉；氛围层是另一张画布，不受影响
+    if (!w.set.pets) { x.clearRect(0, 0, c.width, c.height); return; }
     renderPets(w, x, lightRef.current ? PET_TOKENS_LIGHT : PET_TOKENS_DARK);
     const S = st.current;
     if (w.memRev !== S.memRev && !DEMO) { S.memRev = w.memRev; localStorage.setItem(MEMORY_KEY, JSON.stringify(w.snapshotMemory())); }

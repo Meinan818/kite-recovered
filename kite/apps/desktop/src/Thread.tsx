@@ -17,6 +17,7 @@ import type { StepKind, FileChange } from "@kite/protocol";
 import { stepFiles, type Step, type Turn, type Stamped, type Plan } from "./store.ts";
 import { eo, prog, spr, lerp, clamp } from "./anim.ts";
 import { Icon, Rich, DiffBlocks, basename, dirname } from "./ui.tsx";
+import { Markdown } from "./Markdown.tsx";
 import type { IconName } from "./icons.ts";
 import { THEME, SPRING, PAL } from "./theme.ts";
 
@@ -887,7 +888,8 @@ export function TurnView({
   const done = turn.finished;
   const steps = turn.steps.filter((x) => !x.plan || x.id === turn.plan?.stepId);
   const items = groupSteps(steps);
-  const foldAt = items.length > 0 && items.every(groupDone) ? (turn.answerAt ?? turn.finishedAt) : undefined;
+  // 只在回合真正结束后收拢；干活中不要因为“当前步骤都完成了”就闪一下
+  const foldAt = turn.finished && items.length > 0 ? (turn.answerAt ?? turn.finishedAt) : undefined;
   const userFold = ui.folds.get(turn.id);
   let open: number;
   if (userFold) open = foldValue(ui, turn.id, t, 0);
@@ -896,7 +898,6 @@ export function TurnView({
   const folded = foldAt !== undefined || !!userFold;
   const spent = (foldAt ?? turn.finishedAt ?? t) - ua;
   const sumIn = foldAt !== undefined ? eo(prog(t, foldAt + 0.1, 0.4)) : 0;
-  const answerChars = toChars(turn.answerParts, 0.012);
   const nSteps = nonPlanCount(items);
   const ctx: StepCtx = { t, ui, changes, changesAt, browser, waiting: waiting && latest };
   const end = turn.answerAt ?? turn.finishedAt;
@@ -939,7 +940,7 @@ export function TurnView({
       )}
       {turn.answer && (
         <div className="answer">
-          <FadeChars chars={answerChars} t={t} dur={REDUCED ? 0 : 0.45} blur={3} />
+          <Markdown text={turn.answer} />
           {!done && <span className="caret" style={{ opacity: t - (turn.answerLastAt ?? 0) < 0.35 || t % 1 < 0.5 ? 1 : 0.2 }} />}
         </div>
       )}
