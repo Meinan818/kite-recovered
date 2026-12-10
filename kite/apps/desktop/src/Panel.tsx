@@ -26,7 +26,7 @@ export interface PanelProps {
   /** 当前会话工作目录（并行任务/Worktree 用） */
   cwd: string;
   demo?: boolean;
-  /** 浏览器标签只在演示模式出现（内核还没有浏览器工具，真模式不许有点了看假图的入口） */
+  /** 浏览器标签入口：真模式接系统 Edge/Chrome 的真实截图，演示模式才是预录帧 */
   showBrowser?: boolean;
   /** 命令面板里选中的文件：文件树高亮它 */
   focus?: string;
