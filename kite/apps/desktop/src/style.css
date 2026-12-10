@@ -4133,3 +4133,11 @@ button.item.on:hover { background: var(--s2); color: var(--t1); }
 .grpadd:hover { color: var(--t2); background: var(--s1); }
 .tab .tx { width: 16px; height: 16px; margin-left: 4px; display: flex; align-items: center; justify-content: center; border-radius: 4px; font-size: 12px; color: var(--t3); }
 .tab .tx:hover { color: var(--t1); background: var(--s2); }
+/* 并行任务（worktree） */
+.wtrow { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 10px; background: var(--s1); }
+.wtmain { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.wtmain span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
+.wtmain em { margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 48%; font-size: 11px; color: var(--t3); font-style: normal; }
+.wtbtns { display: flex; gap: 6px; justify-content: flex-end; }
+.wtbtns .b.sm { height: 26px; padding: 0 9px; }
+.wtbtns .b.danger { color: var(--del); }

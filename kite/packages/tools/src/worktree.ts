@@ -59,6 +59,29 @@ export async function createWorktree(cwd: string, name: string): Promise<{ path:
   return { path: wtPath, branch };
 }
 
+export interface WorktreeInfo { path: string; head?: string; branch?: string; detached?: boolean; bare?: boolean }
+
+/** 列出仓库现有的 worktree（含主工作区），给桌面/服务端并行任务面板用 */
+export async function listWorktrees(cwd: string): Promise<WorktreeInfo[]> {
+  const root = await repoRoot(cwd);
+  if (!root) throw new Error(notGit(cwd));
+  const r = await git(root, ["worktree", "list", "--porcelain"]);
+  if (r.code !== 0) throw new Error(`列 worktree 失败：${(r.err || r.out).trim()}`);
+  const out: WorktreeInfo[] = [];
+  let cur: WorktreeInfo | undefined;
+  for (const line of r.out.split(/\r?\n/)) {
+    if (!line.trim()) { if (cur) out.push(cur); cur = undefined; continue; }
+    if (line.startsWith("worktree ")) { if (cur) out.push(cur); cur = { path: line.slice(9) }; continue; }
+    if (!cur) continue;
+    if (line.startsWith("HEAD ")) cur.head = line.slice(5);
+    else if (line.startsWith("branch ")) cur.branch = line.slice(7).replace(/^refs\/heads\//, "");
+    else if (line === "detached") cur.detached = true;
+    else if (line === "bare") cur.bare = true;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
 async function worktreeBranch(wtPath: string): Promise<string | null> {
   const r = await git(wtPath, ["rev-parse", "--abbrev-ref", "HEAD"]);
   const b = r.out.trim();

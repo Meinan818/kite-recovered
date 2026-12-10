@@ -14,8 +14,8 @@ import { CRAB } from "@kite/assets";
 import { CRAB_MAP, SPRING, THEME, rimAngle } from "./theme.ts";
 import type { IconName } from "./icons.ts";
 
-export type TabIx = 0 | 1 | 2 | 3 | 4;
-const TABS: [IconName, string][] = [["folder", "文件"], ["globe", "浏览器"], ["diff", "改动"], ["term", "终端"], ["plus", "首页"]];
+export type TabIx = 0 | 1 | 2 | 3 | 4 | 5;
+const TABS: [IconName, string][] = [["folder", "文件"], ["globe", "浏览器"], ["diff", "改动"], ["term", "终端"], ["plus", "首页"], ["branch", "并行"]];
 
 export interface PanelProps {
   t: number; tab: TabIx; tabAt: number; onTab: (i: TabIx) => void;
@@ -23,6 +23,9 @@ export interface PanelProps {
   browser?: { url: string; image: string; at: number }; browsing: boolean;
   term: Stamped[]; running?: { title: string; at: number }; termDone?: { ok: boolean; secs: number };
   project: string; branch?: string; width: number;
+  /** 当前会话工作目录（并行任务/Worktree 用） */
+  cwd: string;
+  demo?: boolean;
   /** 浏览器标签只在演示模式出现（内核还没有浏览器工具，真模式不许有点了看假图的入口） */
   showBrowser?: boolean;
   /** 命令面板里选中的文件：文件树高亮它 */
@@ -128,9 +131,64 @@ function HomeView({ tree, changes, onOpenFile, onTab }: Pick<PanelProps, "tree" 
             <button onClick={() => onTab(3)}><Icon name="term" size={16} /><span>终端</span><em>在这里跑命令</em></button>
             <button onClick={() => onTab(0)}><Icon name="folder" size={16} /><span>文件</span><em>{files.length} 个文件</em></button>
             <button onClick={() => onTab(2)}><Icon name="diff" size={16} /><span>改动</span><em>{changes.length ? `${changes.length} 个文件` : "暂无改动"}</em></button>
+            <button onClick={() => onTab(5)}><Icon name="branch" size={16} /><span>并行</span><em>git worktree 任务</em></button>
           </div>
         </>
       )}
+    </div>
+  );
+}
+
+interface WorktreeRow { path: string; head?: string; branch?: string; detached?: boolean }
+
+/** 并行任务：列出/新建/合并/丢弃 git worktree（服务端真 git 操作，不假装） */
+function WorktreeView({ cwd, demo }: Pick<PanelProps, "cwd" | "demo">) {
+  const [rows, setRows] = useState<WorktreeRow[]>([]);
+  const [name, setName] = useState("");
+  const [msg, setMsg] = useState<{ text: string; err?: boolean } | undefined>();
+  const [busy, setBusy] = useState(false);
+  const load = async () => {
+    if (demo || !cwd) return;
+    try {
+      const r = await fetch(`/api/worktrees?cwd=${encodeURIComponent(cwd)}`);
+      const j = await r.json() as { worktrees?: WorktreeRow[]; error?: string };
+      if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`);
+      setRows(j.worktrees ?? []);
+    } catch (e) { setMsg({ text: `读取 worktree 失败：${e instanceof Error ? e.message : e}`, err: true }); }
+  };
+  useEffect(() => { void load(); }, [cwd, demo]);
+  const call = async (path: string, body: Record<string, unknown>) => {
+    setBusy(true); setMsg(undefined);
+    try {
+      const r = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cwd, ...body }) });
+      const j = await r.json().catch(() => ({})) as { error?: string; ok?: boolean; path?: string; branch?: string };
+      if (!r.ok || j.ok === false) throw new Error(j.error ?? `HTTP ${r.status}`);
+      setMsg({ text: j.path || j.branch ? `完成：${j.branch ?? ""} ${j.path ?? ""}`.trim() : "完成" });
+      await load();
+    } catch (e) { setMsg({ text: `失败：${e instanceof Error ? e.message : e}`, err: true }); }
+    finally { setBusy(false); }
+  };
+  if (demo) return <div className="phome"><div className="mute">演示模式不操作真实 worktree。</div></div>;
+  return (
+    <div className="phome">
+      <div className="phsearch"><Icon name="branch" size={15} /><input value={name} onChange={(e) => setName(e.target.value)} placeholder="新并行任务名字（例如 fix-login）" spellCheck={false} /></div>
+      <div style={{ display: "flex", gap: 8 }}>
+        <button className="fx petpill on" disabled={busy || !name.trim()} onClick={() => void call("/api/worktree/new", { name: name.trim() }).then(() => setName(""))}>＋ 新建 worktree</button>
+        <button className="fx petpill" onClick={() => void load()} disabled={busy}>刷新</button>
+      </div>
+      {msg && <div className="mute" style={{ fontSize: 12, color: msg.err ? THEME.del : THEME.t2 }}>{msg.text}</div>}
+      <div className="phtree">
+        {rows.map((w) => (
+          <div key={w.path} className="wtrow">
+            <div className="wtmain"><Icon name="branch" size={12} /><span>{w.branch ?? (w.detached ? "detached" : "worktree")}</span><em>{w.path}</em></div>
+            {w.path !== cwd && <div className="wtbtns">
+              <button className="b sm" onClick={() => void call("/api/worktree/merge", { path: w.path })} disabled={busy}>合并</button>
+              <button className="b sm danger" onClick={() => { if (confirm(`丢弃 ${w.path}？分支和未合并改动都会删除`)) void call("/api/worktree/discard", { path: w.path }); }} disabled={busy}>丢弃</button>
+            </div>}
+          </div>
+        ))}
+        {!rows.length && !msg && <div className="mute" style={{ padding: "10px 4px" }}>还没有 worktree。建一个并行任务，主工作区不会被改。</div>}
+      </div>
     </div>
   );
 }
@@ -319,7 +377,7 @@ export function Panel(p: PanelProps) {
     if (!pill.init) { pill.x.set(cur.x); pill.w.set(cur.w); pill.init = true; }
     pill.x.to(p.tabAt, cur.x); pill.w.to(p.tabAt, cur.w);
   }
-  const badge = [0, p.browsing ? -1 : 0, p.changes.length, p.running ? -1 : 0, 0];
+  const badge = [0, p.browsing ? -1 : 0, p.changes.length, p.running ? -1 : 0, 0, 0];
   if (tabHist.cur !== p.tab) { tabHist.prev = tabHist.cur; tabHist.cur = p.tab; }
   const lbK = Math.max(0, Math.min(1.15, spr(p.t - p.tabAt, SPRING.ui[0], SPRING.ui[1])));
   const labelK = (i: number) => (i === p.tab ? lbK : i === tabHist.prev ? Math.max(0, 1 - lbK) : 0);
@@ -346,6 +404,7 @@ export function Panel(p: PanelProps) {
           {p.tab === 2 && <ChangesView {...p} />}
           {p.tab === 3 && <TermView {...p} />}
           {p.tab === 4 && <HomeView {...p} />}
+          {p.tab === 5 && <WorktreeView {...p} />}
         </div>
       </div>
     </section>

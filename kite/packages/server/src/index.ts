@@ -11,6 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { turnStartIndexes, type Kernel, type SessionStore } from "@kite/core";
 import { ItemMapper, type Command, type KiteEvent } from "@kite/protocol";
+import { createWorktree, discardWorktree, listWorktrees, mergeWorktree } from "@kite/tools";
 import { listTree, readWorkspaceFile, detectVerifyCommand, TermManager } from "./workspace.ts";
 
 export interface ServerOptions {
@@ -207,6 +208,39 @@ export function createServer(opts: ServerOptions): http.Server {
         const body = JSON.parse(await readBody(req)) as { id?: unknown };
         terms.stop(typeof body.id === "string" ? body.id : "");
         return json(200, { ok: true });
+      }
+      if (req.method === "GET" && url.pathname === "/api/worktrees") {
+        const cwd = path.resolve(url.searchParams.get("cwd") ?? process.cwd());
+        if (!dirAllowed(kernel, cwd)) return json(403, { error: "目录不在允许范围内" });
+        try { return json(200, { worktrees: await listWorktrees(cwd) }); }
+        catch (e) { return json(400, { error: e instanceof Error ? e.message : String(e) }); }
+      }
+      if (req.method === "POST" && url.pathname === "/api/worktree/new") {
+        const body = JSON.parse(await readBody(req)) as { cwd?: unknown; name?: unknown };
+        const cwd = path.resolve(typeof body.cwd === "string" ? body.cwd : process.cwd());
+        const name = typeof body.name === "string" ? body.name.trim() : "";
+        if (!dirAllowed(kernel, cwd)) return json(403, { error: "目录不在允许范围内" });
+        if (!name) return json(400, { error: "name required" });
+        try { return json(200, await createWorktree(cwd, name)); }
+        catch (e) { return json(400, { error: e instanceof Error ? e.message : String(e) }); }
+      }
+      if (req.method === "POST" && url.pathname === "/api/worktree/merge") {
+        const body = JSON.parse(await readBody(req)) as { cwd?: unknown; path?: unknown };
+        const cwd = path.resolve(typeof body.cwd === "string" ? body.cwd : process.cwd());
+        const wt = typeof body.path === "string" ? body.path : "";
+        if (!dirAllowed(kernel, cwd)) return json(403, { error: "目录不在允许范围内" });
+        if (!wt) return json(400, { error: "path required" });
+        try { return json(200, await mergeWorktree(cwd, wt)); }
+        catch (e) { return json(400, { error: e instanceof Error ? e.message : String(e) }); }
+      }
+      if (req.method === "POST" && url.pathname === "/api/worktree/discard") {
+        const body = JSON.parse(await readBody(req)) as { cwd?: unknown; path?: unknown };
+        const cwd = path.resolve(typeof body.cwd === "string" ? body.cwd : process.cwd());
+        const wt = typeof body.path === "string" ? body.path : "";
+        if (!dirAllowed(kernel, cwd)) return json(403, { error: "目录不在允许范围内" });
+        if (!wt) return json(400, { error: "path required" });
+        try { return json(200, await discardWorktree(cwd, wt)); }
+        catch (e) { return json(400, { error: e instanceof Error ? e.message : String(e) }); }
       }
       if (req.method === "GET" && url.pathname === "/api/dir") {
         const p = path.resolve(url.searchParams.get("path") ?? process.cwd());

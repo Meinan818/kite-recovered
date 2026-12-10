@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import {
   checkCommandSandbox, DISASTER_COMMANDS, createDefaultRegistry, ToolRegistry,
   connectMcpServers, discoverSkills, readSkill,
-  createWorktree, mergeWorktree, discardWorktree,
+  createWorktree, mergeWorktree, discardWorktree, listWorktrees,
   ExecSessionManager, closeAllExecSessions,
 } from "../src/index.ts";
 
@@ -194,6 +194,7 @@ test("Worktree：并行改同文件不互踩、合并成功、discard 清理", a
   try {
     const w1 = await createWorktree(repo, "task-a");
     const w2 = await createWorktree(repo, "task-b");
+    assert.ok((await listWorktrees(repo)).some((w) => path.resolve(w.path) === path.resolve(w1.path) && w.branch === "kite/task-a"));
     assert.equal(w1.branch, "kite/task-a");
     assert.ok(w1.path.startsWith(path.join(repo, ".kite", "worktrees")));
     commitIn(w1.path, "a.txt", "from-a\n");

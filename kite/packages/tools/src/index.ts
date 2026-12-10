@@ -10,6 +10,6 @@ export {
 export { McpClient, registerMcpServer, registerMcpServers, connectMcpServers, type McpServerConfig, type McpConnectResult } from "./mcp.ts";
 export { checkCommandSandbox, DISASTER_COMMANDS, type SandboxMode, type SandboxVerdict, type DisasterRule } from "./sandbox.ts";
 export { discoverSkills, readSkill, type SkillInfo } from "./skills.ts";
-export { createWorktree, mergeWorktree, discardWorktree } from "./worktree.ts";
+export { createWorktree, mergeWorktree, discardWorktree, listWorktrees, type WorktreeInfo } from "./worktree.ts";
 export { diffLines } from "./diff.ts";
 export { resolveInside } from "./paths.ts";
