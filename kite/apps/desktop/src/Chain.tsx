@@ -1,6 +1,6 @@
 /**
  * 思考链的“会动”的部分（2026-12-11 第 2 步：救回 fusion 的四件套，全部实底 + 只动 transform / opacity）：
- *   - ProcRail：过程区左侧 2px 轨道，走过的部分 scaleY 点亮；当前步骤一颗呼吸橙点（translateY 移过去，内层 opacity/scale 呼吸）
+ *   - ProcRail：过程区左侧点线轨道（同 thinking-v2），走过的部分点亮（双层 translateY 遮罩）；当前步骤一颗呼吸橙点（translateY 移过去，内层 opacity/scale 呼吸）
  *   - MorphTitle：会变化的思考标题，新标题淡入上移 9px（0.28s），旧标题淡出上移（0.18s），无模糊
  *   - ThoughtTail：思考中标题下两行原文，新到的字墨水渐显（最近 ~0.6s 到的片段各自 opacity .12→1）
  *   - EffortBars：像素阶梯能量条（每列 CSS steps(4) scaleY 起伏，高度按思考强度封顶）
@@ -31,7 +31,10 @@ export function ProcRail({ host, liveKey, count, waiting, done }: { host: RefObj
     // 行头中心（不是整行中心：展开详情、两行原文都不该把点往下拖）
     const y = cur.offsetTop + Math.min(cur.offsetHeight, 30) / 2 - top;
     const p = done ? 1 : Math.max(0, Math.min(1, y / H));
-    l.style.transform = `scaleY(${p.toFixed(4)})`;
+    // 点线不能 scaleY（点会被拉扁）：外层往上平移 (1-p)·H 当“遮罩”，内层反向平移同样距离，点纹不动
+    const off = ((1 - p) * H).toFixed(1);
+    l.style.transform = `translateY(-${off}px)`;
+    (l.firstElementChild as HTMLElement | null)?.style.setProperty("transform", `translateY(${off}px)`);
     d.style.transform = `translateY(${Math.max(0, y - 4).toFixed(1)}px)`;
   };
   useLayoutEffect(place, [liveKey, count, done]);
@@ -44,7 +47,7 @@ export function ProcRail({ host, liveKey, count, waiting, done }: { host: RefObj
   }, []);
   return (
     <span className={"prail" + (done ? " done" : "") + (waiting ? " wait" : "")} aria-hidden>
-      <span className="lit" ref={lit} />
+      <span className="lit" ref={lit}><i /></span>
       <span className="pdot" ref={dot}><b /><i /></span>
     </span>
   );

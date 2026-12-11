@@ -141,6 +141,17 @@ function TermTail({ s }: { s: Step }) {
   return <div className="ptail pt-term">{out ? <div className="pt-txt">{out}</div> : <div className="pt-txt dim">等待输出…</div>}</div>;
 }
 
+/** 浏览器截图缩略卡（thinking-v2）：浏览步骤下缩进一张小图 + 网址；点开右栏浏览器看大图 */
+export const shotSrc = (image: string) => (/^(data:|https?:|\/|demo\/)/.test(image) ? image : `data:image/png;base64,${image}`);
+function ShotCard({ shot, onOpen }: { shot: { url: string; image: string }; onOpen?: () => void }) {
+  return (
+    <button className="pshot kin-fade" onClick={onOpen} title="在右栏浏览器里看">
+      <span className="ps-img"><img src={shotSrc(shot.image)} alt="" draggable={false} decoding="async" /></span>
+      <span className="ps-url"><Icon name="globe" size={11} color="currentColor" /><span>{shot.url.replace(/^https?:\/\//, "")}</span></span>
+    </button>
+  );
+}
+
 /** 一组步骤的耗时（毫秒）：首步开始到末步结束；没有结束时刻就累加各步 durationMs */
 function groupMs(steps: Step[]): number {
   const a = steps[0]!.startedAt, b = steps[steps.length - 1]!.finishedAt;
@@ -159,6 +170,8 @@ interface RowCtx {
   waiting: boolean;
   /** 思考强度 0–3（能量条封顶） */
   effort: number;
+  /** 点截图缩略卡：右栏切到浏览器 */
+  onBrowser?: () => void;
 }
 
 function rowIcon(family: Family, steps: Step[]): IconName {
@@ -184,6 +197,7 @@ function ProcRow({ item, ctx }: { item: Extract<ProcItem, { type: "row" }>; ctx:
   const rowDur = !live && family !== "think" && spentMs >= 50 ? fmtSec(spentMs / 1000) : "";
   const thinkLive = family === "think" && live;
   const last = steps[steps.length - 1]!;
+  const shot = family === "browse" ? [...steps].reverse().find((x) => x.shot)?.shot : undefined;
   return (
     <div className={"proc-row f-" + family + (live ? " live" : "") + (waiting ? " wait" : "") + (open ? " open" : "") + (failed ? " failed" : "") + (ctx.enter ? " enter" : "")} data-rail={live ? "live" : "row"}>
       <button className="ph" onClick={hasDetail ? () => ctx.toggle(item.id) : undefined} disabled={!hasDetail} aria-expanded={open}>
@@ -212,6 +226,7 @@ function ProcRow({ item, ctx }: { item: Extract<ProcItem, { type: "row" }>; ctx:
       </button>
       {thinkLive && !open && <LiveThought s={last} />}
       {family === "run" && live && !waiting && !open && <TermTail s={last} />}
+      {family === "browse" && !open && shot && <ShotCard shot={shot} onOpen={ctx.onBrowser} />}
       {open && hasDetail && (
         <div className="pdet">
           <RowDetail family={family} steps={steps} changes={ctx.changes} />
@@ -315,6 +330,7 @@ function TurnViewInner({
   onFork,
   turnIndex,
   effort = 2,
+  onBrowser,
 }: {
   turn: Turn;
   latest: boolean;
@@ -331,6 +347,7 @@ function TurnViewInner({
   turnIndex?: number;
   /** 思考强度 0–3（关/低/高/极高）：思考行能量条封顶 */
   effort?: number;
+  onBrowser?: () => void;
 }) {
   // 旧回合 memo 冻结了 t：展开/收起靠本地 state 触发重渲染
   const [, bump] = useState(0);
@@ -351,7 +368,7 @@ function TurnViewInner({
   const processOpen = !done || isOpen(turn.id + ":proc");
   const endAt = turn.finishedAt ?? turn.answerLastAt ?? ua;
   const spent = endAt - ua;
-  const ctx: RowCtx = { enter: live, open: isOpen, toggle, changes, waiting: waiting && latest, effort };
+  const ctx: RowCtx = { enter: live, open: isOpen, toggle, changes, waiting: waiting && latest, effort, onBrowser };
   const procRef = useRef<HTMLDivElement>(null);
   const liveItem = items.find((it) => it.type === "row" && it.steps.some((x) => !x.done));
   const sum = done ? turnSummary(steps, spent, latest ? changes : undefined) : undefined;

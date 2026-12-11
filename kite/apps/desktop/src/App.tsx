@@ -18,7 +18,7 @@ import { DEFAULT_LAYOUT, LIMITS, clamp as clampW, parse, type Layout } from "./l
 import { connect } from "./client.ts";
 import { demoScript, DEMO_PROMPT, DEMO_WORKSPACE, MODELS, modelName, type ModelInfo, type Timed, type DemoRun } from "./demo.ts";
 import { now, setVirtual } from "./clock.ts";
-import { Spring, eo, lerp, prog, spr, clamp } from "./anim.ts";
+import { Spring, eo, lerp, prog, spr, clamp, approvalPhase } from "./anim.ts";
 import { Icon, Canvas, Rich, prettyModel, PERMISSION_LABEL, basename } from "./ui.tsx";
 import { Elapsed } from "./Elapsed.tsx";
 import { drawMeter, drawMini, drawLogo, drawCursor, drawVial } from "./pixels.ts";
@@ -705,8 +705,8 @@ export function App() {
   };
   const revert = (path?: string) => { act(); if (DEMO) toast(path ? `已撤销 ${basename(path)}（演示）` : "已撤销全部改动（演示）"); else send({ type: "changes.revert", sessionId: sid.current, path }); };
   const commit = () => { act(); if (DEMO) toast("已提交到 main（演示）"); else send({ type: "changes.commit", sessionId: sid.current }); };
-  const stableCbs = useRef<{ revert: () => void; view: () => void; commit: () => void; fork: (turnIndex: number) => void } | null>(null);
-  if (!stableCbs.current) stableCbs.current = { revert: () => revertRef.current(), view: () => viewRef.current(), commit: () => commitRef.current(), fork: (turnIndex) => forkRef.current(turnIndex) };
+  const stableCbs = useRef<{ revert: () => void; view: () => void; commit: () => void; fork: (turnIndex: number) => void; browser: () => void } | null>(null);
+  if (!stableCbs.current) stableCbs.current = { revert: () => revertRef.current(), view: () => viewRef.current(), commit: () => commitRef.current(), fork: (turnIndex) => forkRef.current(turnIndex), browser: () => { act(); setTab(1, now(), true); openSide("right"); force(); } };
   const revertRef = useRef(revert); revertRef.current = revert;
   const viewRef = useRef(() => { setTab(2, now(), true); openSide("right"); });
   const commitRef = useRef(commit); commitRef.current = commit;
@@ -1008,6 +1008,11 @@ export function App() {
   // 审批变形（设计稿 apS）：bouncy 弹簧长高，允许/拒绝后 ui 弹簧收回
   const apK = s.approval ? sp(t - s.approval.at, "bouncy") : s.approvalDone ? Math.max(0, 1 - sp(t - s.approvalDone.doneAt, "ui")) : 0;
   u.apK = apK;
+  // 输入内容（.cin）和审批卡（.appr）错开，任何一帧不同时可见（2026-12-11：收起时两者交叉淡化会叠出重影）：
+  //   打开：输入内容先在 k∈[0,.3] 上移淡出，审批卡再在 k∈[.35,.85] 浮入；
+  //   收起：审批卡先在前 40% 下沉淡出，输入框外框继续缩回，最后 40% 输入内容才淡入还原。
+  const apOpen = !!s.approval;
+  const { card: apCardV, cin: apCinV } = approvalPhase(apK, apOpen);
   const apAt = s.approval?.at ?? s.approvalDone?.at ?? -9;
   const apShown = s.approval ?? s.approvalDone;
   if (s.approval && apUi.current.id !== s.approval.id) apUi.current = { id: s.approval.id, sel: 0, reasonOpen: false, h: apUi.current.h };
@@ -1215,7 +1220,7 @@ export function App() {
                       <TurnView key={turn.id} turn={turn} latest={latest}
                         changes={latest ? s.changes : EMPTY_CHANGES} changesAt={s.changesAt} browser={latest ? s.browser : undefined} waiting={latest && !!s.approval}
                         ui={turnUi}
-                        onRevert={stableRevert} onView={stableView} onCommit={stableCommit} onFork={stableFork} turnIndex={i} effort={latest ? li : 2} />
+                        onRevert={stableRevert} onView={stableView} onCommit={stableCommit} onFork={stableFork} onBrowser={stableCbs.current!.browser} turnIndex={i} effort={latest ? li : 2} />
                     );
                   })}
                 </>);
@@ -1296,7 +1301,7 @@ export function App() {
                 <span className="vial" title={s.usage ? `上下文 ${Math.round(ctxPct)}% · ${s.usage.used.toLocaleString()} / ${s.usage.limit.toLocaleString()} tok · 到 80% 自动压缩` : "上下文 0%"}>
                   <Canvas w={14} h={Math.max(24, u.compH - 20)} draw={(x) => drawVial(x, 14, Math.max(24, u.compH - 20), t, ctxPct / 100, busy)} />
                 </span>
-                <div className="cin" style={apK > 0.001 ? { opacity: clamp(1 - apK), transform: `translateY(${-apK * 10}px)`, pointerEvents: apK > 0.5 ? "none" : undefined } : undefined}>
+                <div className="cin" style={apK > 0.001 ? { opacity: apCinV, transform: `translateY(${-(1 - apCinV) * 10}px)`, visibility: apCinV <= 0 ? "hidden" : undefined, pointerEvents: apCinV < 1 ? "none" : undefined } : undefined}>
                 <textarea ref={ta} className="ph" value={text} placeholder={ph} rows={1}
                   onChange={(e) => { setText(e.target.value); act(); }}
                   onKeyDown={(e) => {
@@ -1325,8 +1330,8 @@ export function App() {
                 </div>
                 </div>
                 {/* 审批卡（Codex 式）：输入框原地长高变成它——说明要做什么，命令 / diff 预览，竖排带编号选项（1/2/3、↑↓、回车、Esc） */}
-                {apShown && apK > 0.02 && (
-                  <div className="appr" data-pet-zone ref={apprRef} role="dialog" aria-label="审批" style={{ opacity: clamp(apK), transform: `translateY(${(1 - apK) * 10}px)`, pointerEvents: s.approval ? undefined : "none" }}>
+                {apShown && apK > 0.02 && (apOpen || apCardV > 0) && (
+                  <div className="appr" data-pet-zone ref={apprRef} role="dialog" aria-label="审批" style={{ opacity: apCardV, transform: `translateY(${(1 - apCardV) * 10}px)`, visibility: apCardV <= 0 ? "hidden" : undefined, pointerEvents: s.approval ? undefined : "none" }}>
                     <div className="h"><Icon name="shield" size={15} color={THEME.accent} /><span><Rich text={apTitle} /></span></div>
                     {apDesc && <div className="ds">{apDesc}</div>}
                     {apShown.command && <div className="cmd"><span>$</span> {apShown.command}</div>}

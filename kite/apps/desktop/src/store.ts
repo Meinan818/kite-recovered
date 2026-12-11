@@ -28,6 +28,8 @@ export interface Step {
   plan?: boolean;
   /** 内部检查步（如压缩未发生）：不展示 */
   hidden?: boolean;
+  /** 浏览器步骤最近一张截图（browser.frame 归到当前回合最后一个浏览步骤上）：过程行下的缩略卡用 */
+  shot?: { url: string; image: string };
 }
 /** 计划：since[i] = 第 i 项状态最近一次变化的时刻（打勾动画用） */
 export interface Plan { stepId: string; items: PlanItem[]; at: number; firstAt: number; since: number[] }
@@ -228,7 +230,14 @@ export function reduce(s: State, a: Action): State {
       // 本步改动挂到对应步骤上；累计表只驱动改动面板/回合收尾条
       return e.stepId && e.stepChange ? patchStep(s2, e.stepId, (x) => ({ ...x, ownChange: e.stepChange })) : s2;
     }
-    case "browser.frame": return { ...s, browser: { url: e.url, image: e.imageBase64, at: s.browser?.at ?? t } };
+    case "browser.frame": {
+      const s2 = { ...s, browser: { url: e.url, image: e.imageBase64, at: s.browser?.at ?? t } };
+      // 截图归到当前回合最后一个浏览步骤（事件不带 stepId；浏览器工具只在自己的步骤里截图）
+      const owner = activeTurn(s2);
+      const st = owner && [...owner.steps].reverse().find((x) => x.kind === "browse");
+      if (!owner || !st) return s2;
+      return patchTurnById(s2, owner.id, (x) => ({ ...x, steps: x.steps.map((y) => (y === st ? { ...y, shot: { url: e.url, image: e.imageBase64 } } : y)) }));
+    }
     case "terminal.output": {
       const s2 = { ...s, terminal: (s.terminal + e.chunk).slice(-20000), termLines: appendLines(s.termLines, e.chunk, t, "newline", 400) };
       return patchStep(s2, e.stepId, (x) => ({ ...x, term: appendLines(x.term, e.chunk, t, "newline", 400) }));

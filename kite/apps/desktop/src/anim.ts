@@ -49,3 +49,15 @@ export function hop(dt: number, H = 12, D = 0.55): [number, number, number] {
   const s = Math.exp(-(dt - 0.08 - D) * 14) * Math.cos((dt - 0.08 - D) * 30); // 落地回弹
   return [0, 1 + 0.16 * s, 1 - 0.18 * s];
 }
+
+/**
+ * 审批变形里输入内容（cin）和审批卡（card）的可见度：两者错开，任何时刻至少一个是 0（不叠帧重影）。
+ * k = 变形进度（打开时 bouncy 弹簧 0→1，收起时 1→0）；open = 审批还在等（打开方向）。
+ *   打开：cin 在 k∈[0,.3] 淡出，card 在 k∈[.35,.85] 浮入；收起：card 在前 40% 淡出，cin 在最后 40% 才淡入。
+ */
+export function approvalPhase(k: number, open: boolean): { card: number; cin: number } {
+  if (k <= 0.001) return { card: 0, cin: 1 };
+  if (open) return { card: clamp((k - 0.35) / 0.5), cin: clamp(1 - k / 0.3) };
+  const c = 1 - k; // 收起进度
+  return { card: clamp(1 - c / 0.4), cin: clamp((c - 0.6) / 0.4) };
+}

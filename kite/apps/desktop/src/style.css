@@ -514,9 +514,8 @@ code,
   display: flex;
   flex-direction: column;
   gap: 34px;
-  /* 对话贴着输入框往上长（2026-12-11）：短对话不在审批卡 / 输入框上方留一大块空白 */
+  /* 从上往下排（2026-12-11 收尾）：新对话第一条在顶部，内容多了由 App 的贴底跟随自动滚到底 */
   min-height: 100%;
-  justify-content: flex-end;
 }
 .turn {
   display: flex;
@@ -1900,7 +1899,8 @@ button.pill:hover {
   display: block;
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  /* contain：真浏览器截图是横的（1280×800），cover 会把它放大裁成一角；演示帧是竖的，contain 与 cover 几乎一样 */
+  object-fit: contain;
   object-position: top center;
 }
 .agentTag {
@@ -4016,9 +4016,11 @@ button.item.on:hover { background: var(--s2); color: var(--t1); }
   margin-top: 14px;
   padding-left: 22px;
 }
-/* 轨道：唯一保留的“线”，2px 实色；走过的部分 scaleY 点亮（只在行数 / 当前行变化时写一次） */
-.prail { position: absolute; left: 6px; top: 8px; bottom: 8px; width: 2px; border-radius: 1px; background: var(--track); pointer-events: none; }
-.prail .lit { position: absolute; inset: 0; border-radius: 1px; background: var(--t4); transform-origin: top; transform: scaleY(0); transition: transform 0.32s cubic-bezier(0.23, 1, 0.32, 1); }
+/* 轨道：唯一保留的“线”，2px 点线；走过的部分点亮（只在行数 / 当前行变化时写一次） */
+/* 点线（同 thinking-v2）：2px 方点、每 6px 一个；走过的部分换亮色点。点纹用背景平铺（一次绘制），点亮只动 transform */
+.prail { position: absolute; left: 6px; top: 8px; bottom: 8px; width: 2px; background: repeating-linear-gradient(to bottom, var(--track) 0 2px, transparent 2px 6px); pointer-events: none; }
+.prail .lit { position: absolute; inset: 0; overflow: hidden; transform: translateY(-100%); transition: transform 0.32s cubic-bezier(0.23, 1, 0.32, 1); }
+.prail .lit i { position: absolute; inset: 0; background: repeating-linear-gradient(to bottom, var(--t3) 0 2px, transparent 2px 6px); transform: translateY(100%); transition: transform 0.32s cubic-bezier(0.23, 1, 0.32, 1); }
 .prail .pdot { position: absolute; left: -3px; top: 0; width: 8px; height: 8px; transition: transform 0.32s cubic-bezier(0.23, 1, 0.32, 1), opacity 0.2s; }
 /* 光晕是真元素（不是 ::before）；呼吸和光晕都用 steps(12)：每秒只变 7–8 次（肉眼仍是呼吸），
    连续缓动的动画会逼合成器每秒重画 60 次整窗，低配 / 软件渲染下这是最大的一笔 */
@@ -4360,3 +4362,11 @@ button.item.on:hover { background: var(--s2); color: var(--t1); }
 .worked .kstrip { display: inline-flex; align-items: center; gap: 7px; margin-left: 4px; color: var(--t3); }
 .worked .kstrip .ks { display: inline-flex; align-items: center; gap: 2px; }
 .worked .kstrip b { font: 500 10.5px var(--mono); color: var(--t3); }
+
+/* 浏览器截图缩略卡（thinking-v2）：浏览步骤下缩进一张小图 + 网址，实底无玻璃 */
+.pshot { display: flex; flex-direction: column; align-self: flex-start; width: 172px; margin: 4px 0 8px 24px; padding: 0; border-radius: 9px; overflow: hidden; background: var(--s1); border: 1px solid var(--line); text-align: left; cursor: pointer; transition: border-color 0.15s, transform 0.2s var(--ease-out); }
+.pshot:hover { border-color: var(--line-3); transform: translateY(-1px); }
+.pshot .ps-img { display: block; height: 104px; overflow: hidden; background: var(--s2); }
+.pshot .ps-img img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: center 45%; }
+.pshot .ps-url { display: flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; font: 11px/24px var(--mono); color: var(--t3); border-top: 1px solid var(--line); white-space: nowrap; overflow: hidden; }
+.pshot .ps-url span { overflow: hidden; text-overflow: ellipsis; }
