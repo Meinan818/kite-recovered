@@ -507,6 +507,12 @@ export class Kernel implements KernelLike {
     return { sessionId: snap.id };
   }
 
+  /** 往会话里发一条提示（引擎路由回退到自研内核时告诉用户原因）；会话不存在时静默忽略 */
+  notice(sessionId: string, level: "info" | "error", text: string): void {
+    const s = this.sessions.get(sessionId);
+    if (s) this.emit(s, { type: "notice", level, text });
+  }
+
   /** 某会话已发出的最后一个事件序号（客户端据此判断事件是否已收齐） */
   lastSeq(sessionId: string): number { return this.sessions.get(sessionId)?.seq ?? 0; }
 

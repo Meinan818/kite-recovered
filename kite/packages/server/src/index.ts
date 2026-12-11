@@ -9,13 +9,15 @@ import { timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { turnStartIndexes, type Kernel, type SessionStore } from "@kite/core";
+import { turnStartIndexes, type SessionStore } from "@kite/core";
 import { ItemMapper, type Command, type KiteEvent } from "@kite/protocol";
 import { createWorktree, discardWorktree, listWorktrees, mergeWorktree } from "@kite/tools";
 import { listTree, readWorkspaceFile, detectVerifyCommand, TermManager } from "./workspace.ts";
+import { EngineRouter, normalizeEngine, type ServerKernel } from "./engines.ts";
 
 export interface ServerOptions {
-  kernel: Kernel;
+  /** Kite 自研 Kernel，或按设置选引擎的 EngineRouter（后者额外开 /api/engine） */
+  kernel: ServerKernel;
   /** 不给就不鉴权（只应监听 127.0.0.1） */
   token?: string;
   /** 允许跨域的来源（浏览器里跑的前端），默认只放行本机 */
@@ -70,7 +72,7 @@ function hostOf(value: string | undefined): string {
 }
 
 /** /api/dir 只许列这些根下面的目录：会话工作目录、用户主目录、服务启动目录 */
-function dirAllowed(kernel: Kernel, target: string): boolean {
+function dirAllowed(kernel: ServerKernel, target: string): boolean {
   const roots = [os.homedir(), process.cwd(), ...kernel.liveSessions().map((s) => s.cwd)];
   const real = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
   const t = real(target);
@@ -207,6 +209,20 @@ export function createServer(opts: ServerOptions): http.Server {
         const models = typeof opts.models === "function" ? opts.models() : opts.models ?? [];
         const def = typeof opts.defaultModel === "function" ? opts.defaultModel() : opts.defaultModel;
         return json(200, { models, ...(def ? { default: def } : {}), canSaveKey: !!opts.saveApiKey });
+      }
+      // 引擎：GET 看偏好与 Codex 是否可用；POST { engine } 改偏好（只影响之后新建的会话）
+      if (url.pathname === "/api/engine" || url.pathname === "/api/config/engine") {
+        if (!(kernel instanceof EngineRouter)) {
+          if (req.method === "GET") return json(200, { preferred: "kite", codex: "unavailable", reason: "这个服务没有接入 Codex" });
+          return json(404, { error: "not found" });
+        }
+        if (req.method === "GET") return json(200, kernel.status());
+        if (req.method === "POST") {
+          const body = JSON.parse(await readBody(req) || "{}") as { engine?: unknown };
+          const e = normalizeEngine(body.engine);
+          if (!e) return json(400, { error: "engine 只能是 kite 或 codex" });
+          return json(200, kernel.setEngine(e));
+        }
       }
       if (req.method === "POST" && url.pathname === "/api/config/apikey") {
         if (!opts.saveApiKey) return json(404, { error: "not found" });
@@ -365,5 +381,8 @@ export function createServer(opts: ServerOptions): http.Server {
 }
 
 export { listTree, readWorkspaceFile, detectVerifyCommand, TermManager } from "./workspace.ts";
+export { EngineRouter, normalizeEngine, type ServerKernel, type EngineStatus, type EngineRouterOptions } from "./engines.ts";
+export { CodexKernel, approvalPolicyOf, diffStats, displayCommand, type CodexConnect, type CodexConnection, type CodexRpc } from "./codex-kernel.ts";
+export { codexConnector, type CodexConnectOptions } from "./codex-connect.ts";
 export * from "./daemon.ts";
 export { RemoteKernel, type RemoteOptions } from "./client.ts";

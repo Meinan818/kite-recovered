@@ -6,7 +6,7 @@
  * 规矩：任何导航都剥掉 setup；新建/切换项目带 fresh nonce 保证地址必变、真重载、真新建；
  * 打开旧会话带 session id；切换项目把 cwd 换成新项目，新会话归属新项目，当前会话不被偷换。
  */
-import type { Command } from "@kite/protocol";
+import type { Command, EngineId } from "@kite/protocol";
 
 type CreateCommand = Extract<Command, { type: "session.create" }>;
 
@@ -79,6 +79,6 @@ export function parseLastModel(raw: string | null): ModelRef | undefined {
 }
 
 /** 新建会话命令：cwd 来自地址参数（切换项目后即新项目；缺省交给内核落成它的当前目录），模型由 pickModel 选好传入 */
-export function sessionCreateCommand(q: URLSearchParams, model: ModelRef): CreateCommand {
-  return { type: "session.create", cwd: q.get("cwd") ?? ".", model, effort: "high" };
+export function sessionCreateCommand(q: URLSearchParams, model: ModelRef, engine?: EngineId): CreateCommand {
+  return { type: "session.create", cwd: q.get("cwd") ?? ".", model, effort: "high", ...(engine ? { engine } : {}) };
 }

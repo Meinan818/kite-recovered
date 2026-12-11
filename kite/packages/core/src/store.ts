@@ -43,6 +43,10 @@ export interface SessionSnapshot {
   planItems?: PlanItem[];
   /** 分叉来源（可选兼容旧存档）：resume 列表/标题据此标注 */
   forkedFrom?: { sessionId: string; turnIndex?: number };
+  /** 跑这个会话的引擎（可选兼容旧存档：缺席 = kite） */
+  engine?: "kite" | "codex";
+  /** Codex 引擎会话对应的 codex 线程 id（恢复后 thread/resume 用） */
+  codexThreadId?: string;
 }
 
 /** 从历史里取标题：第一条用户消息的前 40 个字 */

@@ -7,8 +7,8 @@
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import type http from "node:http";
-import { Kernel, SessionStore } from "@kite/core";
-import { createServer, discover, writeLock, removeLock, lockPath, type DaemonInfo } from "@kite/server";
+import { Kernel, SessionStore, contextLimitForModel } from "@kite/core";
+import { createServer, discover, writeLock, removeLock, lockPath, EngineRouter, codexConnector, normalizeEngine, type DaemonInfo } from "@kite/server";
 import { resolveConfig, loadConfigFile } from "@kite/cli/src/config.ts";
 import { wireMcp, type McpStatus } from "@kite/cli/src/mcp.ts";
 
@@ -71,8 +71,11 @@ export async function startLocalService(o: LocalOptions): Promise<ServiceHandle>
   let configError: string | undefined;
   let mcpServers: Parameters<typeof wireMcp>[0] = {};
   let mcpConfigErrors: string[] = [];
+  let engine: "kite" | "codex" | undefined;
   try {
-    const r = resolveConfig(loadConfigFile(o.configFile), o.env);
+    const file = loadConfigFile(o.configFile);
+    engine = normalizeEngine(file?.engine);
+    const r = resolveConfig(file, o.env);
     // 界面只列有 key 的模型；默认模型也只在它能用时才带给界面（否则界面显示“还没配置模型”）
     providers = r.providers; models = r.usable; model = r.usableDefault; compactModel = r.compactModel;
     mcpServers = r.mcpServers; mcpConfigErrors = r.mcpConfigErrors;
@@ -86,12 +89,22 @@ export async function startLocalService(o: LocalOptions): Promise<ServiceHandle>
     ...(compactModel ? { compactModel } : {}),
     cacheLedgerDir: path.join(o.home, "cache-ledger"),
   });
-  const store = new SessionStore(path.join(o.home, "sessions"));
-  // 共享服务统一存盘：回合结束、历史写完后存一次（同 kite serve）
-  kernel.subscribe((e) => {
-    if (e.type === "turn.finished") void kernel.idle(e.sessionId).then(() => store.save(kernel.snapshot(e.sessionId))).catch(() => {});
+  // 引擎路由：新会话按设置选 Codex / 自研；Codex 二进制在 <resources>/codex/（打包）或 node_modules（开发），起不来自动回退
+  const router = new EngineRouter({
+    kite: kernel,
+    ...(engine ? { engine } : {}),
+    codexConnect: codexConnector({
+      codexHome: path.join(o.home, "codex"),
+      providers: () => providers, models: () => models, contextWindow: contextLimitForModel,
+      ...(resourcesDir() ? { resourcesDir: resourcesDir()! } : {}),
+    }),
   });
-  const server: http.Server = createServer({ kernel, models, ...(model ? { defaultModel: model } : {}), store, token });
+  const store = new SessionStore(path.join(o.home, "sessions"));
+  // 共享服务统一存盘：回合结束、历史写完后存一次（同 kite serve）；两个引擎的会话都存
+  router.subscribe((e) => {
+    if (e.type === "turn.finished") void router.idle(e.sessionId).then(() => store.save(router.snapshot(e.sessionId))).catch(() => {});
+  });
+  const server: http.Server = createServer({ kernel: router, models, ...(model ? { defaultModel: model } : {}), store, token });
   const listen = (port: number) => new Promise<void>((ok, bad) => {
     server.once("error", bad);
     server.listen(port, host, () => { server.off("error", bad); ok(); });
@@ -113,11 +126,18 @@ export async function startLocalService(o: LocalOptions): Promise<ServiceHandle>
     stop: async () => {
       if (stopped) return; stopped = true;
       mcp.close();
+      await router.close();
       removeLock(pid, lock);
       server.closeAllConnections();
       await new Promise<void>((r) => server.close(() => r()));
     },
   };
+}
+
+/** Electron 打包后的资源目录（process.resourcesPath；普通 node 里没有） */
+function resourcesDir(): string | undefined {
+  const r = (process as { resourcesPath?: string }).resourcesPath;
+  return typeof r === "string" && r ? r : undefined;
 }
 
 /** 生产用：按 KITE_HOME 找锁文件 */

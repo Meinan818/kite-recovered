@@ -50,7 +50,7 @@ export const ROWS: RowMeta[] = [
   { id: "busySend", section: "general", group: "输入", title: "运行中继续发消息", desc: "插话 = 当前回合下一步就采纳；排队 = 等这一回合结束再发。Alt+Enter 用另一种", keywords: "改向 steer queue 排队 插话" },
   { id: "autoVerify", section: "general", group: "输入", title: "改完自动验证", desc: "回合结束后在本机跑相关测试，结果在右栏终端；不烧 token", keywords: "测试 verify test 自动" },
   // 模型与引擎
-  { id: "engine", section: "models", group: "引擎", title: "智能体引擎", desc: "Kite 自研内核，或 OpenAI Codex。切换在新会话生效", keywords: "codex kite 自研 engine 内核 后端" },
+  { id: "engine", section: "models", group: "引擎", title: "智能体引擎", desc: "OpenAI Codex（默认），或 Kite 自研内核。切换在新对话生效", keywords: "codex kite 自研 engine 内核 后端" },
   { id: "defaultModel", section: "models", group: "模型", title: "默认模型", desc: "新会话默认用这个模型；对话里随时可在输入框底栏换", keywords: "model 模型 deepseek gpt claude 默认" },
   { id: "apiKey", section: "models", group: "模型", title: "DeepSeek API key", desc: "填一个 key 就能开始对话；只保存在这台电脑上", keywords: "key 密钥 apikey token deepseek sk" },
   { id: "providers", section: "models", group: "模型服务", title: "模型服务", desc: "OpenAI、Anthropic、OpenRouter、自定义中转站：填 key、测试连接、勾选模型、改默认", keywords: "provider 中转站 openai anthropic claude openrouter baseurl 测试连接 relay" },
@@ -107,7 +107,7 @@ export type SeasonPref = "auto" | "winter" | "spring" | "summer" | "autumn";
 export const SEASON_PREFS: readonly SeasonPref[] = ["auto", "winter", "spring", "summer", "autumn"];
 export interface UiPrefs { sendKey: SendKey; busySend: BusySend; engine: Engine; homeGlow: boolean; season: SeasonPref; defaultModel?: ModelRef }
 export const UI_PREFS_KEY = "kite.ui";
-export const DEFAULT_UI: UiPrefs = { sendKey: "enter", busySend: "steer", engine: "kite", homeGlow: false, season: "auto" };
+export const DEFAULT_UI: UiPrefs = { sendKey: "enter", busySend: "steer", engine: "codex", homeGlow: false, season: "auto" };
 export function parseUiPrefs(raw: string | null): UiPrefs {
   try {
     const o = JSON.parse(raw ?? "{}") as Partial<UiPrefs>;
@@ -115,7 +115,7 @@ export function parseUiPrefs(raw: string | null): UiPrefs {
     return {
       sendKey: o.sendKey === "ctrl-enter" ? "ctrl-enter" : "enter",
       busySend: o.busySend === "queue" ? "queue" : "steer",
-      engine: o.engine === "codex" ? "codex" : "kite",
+      engine: o.engine === "kite" ? "kite" : "codex",
       homeGlow: o.homeGlow === true,
       season: SEASON_PREFS.includes(o.season as SeasonPref) ? (o.season as SeasonPref) : "auto",
       ...(dm && typeof dm.provider === "string" && typeof dm.model === "string" ? { defaultModel: { provider: dm.provider, model: dm.model } } : {}),
@@ -123,6 +123,16 @@ export function parseUiPrefs(raw: string | null): UiPrefs {
   } catch { return { ...DEFAULT_UI }; }
 }
 export const serializeUiPrefs = (p: UiPrefs) => JSON.stringify(p);
+
+/** 服务端 GET /api/engine 的回答：codex 是否起得来（unknown = 还没试过） */
+export interface EngineStatusView { preferred?: Engine; codex: "unknown" | "ready" | "unavailable"; reason?: string }
+
+/** 设置页“智能体引擎”下面那句说明：切换在新对话生效；Codex 起不来时如实说会回退 */
+export function engineNote(engine: Engine, st?: EngineStatusView): string {
+  if (engine === "kite") return "新对话生效。";
+  if (st?.codex === "unavailable") return `新对话生效。本机 Codex 现在起不来${st.reason ? `（${st.reason}）` : ""}，新对话会自动改用 Kite 自研。`;
+  return "新对话生效。Codex 起不来时会自动改用 Kite 自研，并提示一句。";
+}
 
 /**
  * 输入框里按回车做什么（不管审批）：send = 发送；newline = 换行（交给浏览器）；none = 不归输入框管。

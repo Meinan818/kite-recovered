@@ -8,9 +8,9 @@
  */
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { Kernel, SessionStore } from "@kite/core";
-import { createServer, writeLock, removeLock, discover, lockPath } from "@kite/server";
-import { resolveFromDisk, kiteHome, configPath, saveKeyToConfigFile, type Resolved } from "./config.ts";
+import { Kernel, SessionStore, contextLimitForModel } from "@kite/core";
+import { createServer, writeLock, removeLock, discover, lockPath, EngineRouter, codexConnector, normalizeEngine } from "@kite/server";
+import { resolveFromDisk, kiteHome, configPath, saveKeyToConfigFile, loadConfigFile, type Resolved } from "./config.ts";
 import { demoProvider, demoRegistry } from "./demo.ts";
 import { wireMcp } from "./mcp.ts";
 
@@ -54,10 +54,21 @@ export async function runServe(argv: string[]): Promise<void> {
     ...(resolved?.compactModel ? { compactModel: resolved.compactModel } : {}),
     ...(a.demo ? {} : { cacheLedgerDir: join(kiteHome(), "cache-ledger") }),
   });
+  // 引擎路由（非 demo）：新会话按配置/界面选 Codex（默认）或自研；Codex 起不来自动回退并提示
+  let engineFromFile: "kite" | "codex" | undefined;
+  try { engineFromFile = normalizeEngine(loadConfigFile(configPath())?.engine); } catch { /* 配置坏了 resolveFromDisk 已报 */ }
+  const router = a.demo ? undefined : new EngineRouter({
+    kite: kernel,
+    ...(engineFromFile ? { engine: engineFromFile } : {}),
+    codexConnect: codexConnector({
+      codexHome: join(kiteHome(), "codex"),
+      providers: () => providers, models: () => resolved?.usable ?? [], contextWindow: contextLimitForModel,
+    }),
+  });
   const store = new SessionStore(join(kiteHome(), "sessions"));
-  if (!a.demo) { // 共享服务统一存盘：回合结束、历史写完后存一次
-    kernel.subscribe((e) => {
-      if (e.type === "turn.finished") void kernel.idle(e.sessionId).then(() => store.save(kernel.snapshot(e.sessionId))).catch(() => {});
+  if (router) { // 共享服务统一存盘：回合结束、历史写完后存一次（两个引擎的会话都存）
+    router.subscribe((e) => {
+      if (e.type === "turn.finished") void router.idle(e.sessionId).then(() => store.save(router.snapshot(e.sessionId))).catch(() => {});
     });
   }
   // 界面只列真能用（有 key）的模型；demo 列出假模型。设置页存 key 后热更新：providers 原地替换，内核下一条消息就用新 key
@@ -70,7 +81,7 @@ export async function runServe(argv: string[]): Promise<void> {
     resolved = next;
   };
   const server = createServer({
-    kernel, store,
+    kernel: router ?? kernel, store,
     models: () => (a.demo ? demoModels : resolved?.usable ?? []),
     defaultModel: () => (a.demo ? demoModels[0] : resolved?.usableDefault),
     ...(saveApiKey ? { saveApiKey } : {}),
@@ -85,7 +96,7 @@ export async function runServe(argv: string[]): Promise<void> {
   const port = typeof addr === "object" && addr ? addr.port : a.port;
   if (token && register) { // 登记为本机共享后台服务，终端/桌面可自动发现
     writeLock({ pid: process.pid, port, host: a.host, token, startedAt: Date.now() }, lockPath(kiteHome()));
-    const bye = () => { removeLock(process.pid, lockPath(kiteHome())); process.exit(0); };
+    const bye = () => { removeLock(process.pid, lockPath(kiteHome())); void (router?.close() ?? Promise.resolve()).finally(() => process.exit(0)); };
     process.on("SIGINT", bye); process.on("SIGTERM", bye);
   }
   console.log(`Kite 内核已启动：http://${a.host}:${port}${token ? `\n令牌：${token}` : ""}`);

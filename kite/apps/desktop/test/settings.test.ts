@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import {
   SECTIONS, ROWS, SHORTCUTS, KITE_VERSION, searchSettings, highlight, parseUiPrefs, serializeUiPrefs, DEFAULT_UI,
   enterAction, busyQueue, approvalKeyOwner, approvalDock, isSection,
+  engineNote,
 } from "../src/settingsModel.ts";
 import { approvalPhase } from "../src/anim.ts";
 import { parsePrefs, serializePrefs, parseOutfits } from "../src/pets.ts";
@@ -62,11 +63,12 @@ test("界面偏好：坏数据回默认，往返不丢", () => {
   assert.deepEqual(parseUiPrefs(null), DEFAULT_UI);
   assert.deepEqual(parseUiPrefs("not json"), DEFAULT_UI);
   assert.equal(DEFAULT_UI.homeGlow, false, "首页光晕默认关");
-  assert.equal(DEFAULT_UI.engine, "kite");
-  const p = { ...DEFAULT_UI, sendKey: "ctrl-enter" as const, busySend: "queue" as const, engine: "codex" as const, homeGlow: true, season: "spring" as const, defaultModel: { provider: "deepseek", model: "deepseek-flash" } };
+  assert.equal(DEFAULT_UI.engine, "codex", "引擎默认 Codex（起不来服务端自动回退自研）");
+  const p = { ...DEFAULT_UI, sendKey: "ctrl-enter" as const, busySend: "queue" as const, engine: "kite" as const, homeGlow: true, season: "spring" as const, defaultModel: { provider: "deepseek", model: "deepseek-flash" } };
   assert.deepEqual(parseUiPrefs(serializeUiPrefs(p)), p);
   assert.equal(parseUiPrefs('{"season":"monsoon","engine":"gpt"}').season, "auto");
-  assert.equal(parseUiPrefs('{"engine":"gpt"}').engine, "kite");
+  assert.equal(parseUiPrefs('{"engine":"gpt"}').engine, "codex");
+  assert.equal(parseUiPrefs('{"engine":"kite"}').engine, "kite");
   assert.equal(parseUiPrefs('{"defaultModel":{"provider":1}}').defaultModel, undefined);
 });
 
@@ -218,4 +220,11 @@ test("设置页样式守规矩：控件高 24/30/32、圆角 6/8/12/16、不用 
   for (const m of block.matchAll(/@keyframes [\w-]+ \{((?:[^{}]*\{[^}]*\})*)[^{}]*\}/g)) assert.equal(/shadow/.test(m[1]!), false, "关键帧不动阴影");
   assert.ok(/\.kset-nv \{[^}]*height: 34px/.test(block), "左导航项 34px");
   assert.ok(/\.kset-row \{[^}]*min-height: 70px/.test(block), "带说明的设置行 ≥70px");
+});
+
+test("引擎说明：新对话生效；Codex 起不来时如实说会回退；不再有“还在接入”", () => {
+  assert.equal(engineNote("kite"), "新对话生效。");
+  assert.match(engineNote("codex"), /新对话生效.*自动改用 Kite 自研/);
+  assert.match(engineNote("codex", { codex: "unavailable", reason: "找不到 codex 可执行文件" }), /起不来（找不到 codex 可执行文件）/);
+  for (const n of [engineNote("kite"), engineNote("codex"), engineNote("codex", { codex: "ready" })]) assert.doesNotMatch(n, /还在接入/);
 });

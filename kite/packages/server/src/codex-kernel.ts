@@ -1,0 +1,533 @@
+/**
+ * Codex 引擎适配：把 codex app-server（JSON-RPC：thread / turn / item + 审批服务端请求）
+ * 包成和 Kite 自研内核一样的接口（handle / subscribe / snapshot / restore …），
+ * 输出同一套 KiteEvent —— 前端（桌面、CLI、format=items 的 ItemMapper）一行不用改。
+ *
+ * 映射：
+ *   item/started reasoning        → step.started(think) + step.title「正在思考」
+ *   item/reasoning/…Delta         → step.thought.delta（每写完一行，标题跟着变，同自研内核）
+ *   item/started commandExecution → step.started(run/read/search) + step.title「运行 …」
+ *   item/commandExecution/outputDelta → terminal.output
+ *   item/started fileChange       → step.started(edit)；完成时 changes.updated + 带 +/- 统计的 step.finished
+ *   item/agentMessage/delta       → answer.delta
+ *   thread/tokenUsage/updated     → usage
+ *   item/…/requestApproval（服务端请求）→ approval.request，等 approval.reply 再回 codex
+ *   turn/completed                → turn.finished
+ *
+ * 不依赖 @kite/codex-host 的类型：连接由调用方注入（生产用 startCodexHost，测试用假 app-server），
+ * 这里只按结构用 request / onAnyNotification / setServerRequestHandler / on("close")。
+ */
+import { randomUUID } from "node:crypto";
+import { historyTurnsOf, titleOf, cleanSessionTitle, type Listener, type SessionSnapshot } from "@kite/core";
+import { normalizeEffort, normalizeSandboxMode, type Command, type Effort, type FileChange, type KiteEvent, type ModelRef, type PermissionMode, type SandboxMode, type StepKind } from "@kite/protocol";
+import type { ChatMessage } from "@kite/providers";
+
+/** 去掉 Base 字段的事件草稿 */
+type Draft = KiteEvent extends infer E ? E extends KiteEvent ? Omit<E, "sessionId" | "seq" | "at"> : never : never;
+
+/** codex app-server 客户端（CodexAppServerClient 的结构子集） */
+export interface CodexRpc {
+  request(method: string, params: unknown): Promise<any>;
+  onAnyNotification(fn: (n: { method: string; params: any }) => void): () => void;
+  setServerRequestHandler(h: ((req: { method: string; id: string | number; params: any }) => unknown) | undefined): void;
+  on(event: "close", fn: (err: Error) => void): unknown;
+}
+
+export interface CodexConnection {
+  rpc: CodexRpc;
+  close(): Promise<void>;
+  /** 日志/状态里显示（例如 codex 二进制路径与版本） */
+  label?: string;
+}
+
+/** 按模型服务拿一条 codex 连接（一个模型服务一个 app-server 进程 + 桥） */
+export type CodexConnect = (model: ModelRef) => Promise<CodexConnection>;
+
+const MAX_EVENT_LOG = 5000;
+
+interface StepState { stepId: string; kind: StepKind; start: number; streamed: boolean; text: string; lastTitle: string; title: string }
+interface PendingApproval { resolve: (allow: boolean, always: boolean) => void; kind: "command" | "file" }
+
+interface CSession {
+  id: string;
+  cwd: string;
+  model: ModelRef;
+  effort: Effort;
+  permission: PermissionMode;
+  sandboxMode: SandboxMode;
+  title?: string;
+  messages: ChatMessage[];
+  log: KiteEvent[];
+  seq: number;
+  /** codex 线程 id；恢复的会话先记在 resumeThreadId，第一次发消息时 thread/resume */
+  threadId?: string;
+  resumeThreadId?: string;
+  conn?: CodexConnection;
+  running?: Promise<void>;
+  done?: () => void;
+  turnId?: string;
+  codexTurnId?: string;
+  interruptWanted?: boolean;
+  answer: string;
+  steps: Map<string, StepState>;
+  answerStreamed: Set<string>;
+  changes: Map<string, FileChange>;
+  approvals: Map<string, PendingApproval>;
+  /** 本会话“都允许”过的审批类别 */
+  alwaysAllow: Set<"command" | "file">;
+  queue: string[];
+}
+
+/** Kite 权限档 → codex approvalPolicy */
+export function approvalPolicyOf(p: PermissionMode): "untrusted" | "on-request" | "never" {
+  return p === "full-auto" ? "never" : p === "auto-edit" ? "on-request" : "untrusted";
+}
+/** Kite 沙箱档 → codex sandbox */
+export function sandboxOf(m: SandboxMode): "read-only" | "workspace-write" | "danger-full-access" {
+  return m === "full-access" ? "danger-full-access" : m;
+}
+/** Kite 思考强度 → codex reasoning effort（目录里声明了 low/medium/high） */
+export function codexEffortOf(e: Effort): "low" | "medium" | "high" {
+  return e === "off" || e === "low" ? "low" : "high";
+}
+
+/** 统计 unified diff 的 +/- 行（跳过 +++/--- 头） */
+export function diffStats(diff: string): { added: number; removed: number } {
+  let added = 0, removed = 0;
+  for (const l of diff.split("\n")) {
+    if (l.startsWith("+++") || l.startsWith("---")) continue;
+    if (l.startsWith("+")) added++;
+    else if (l.startsWith("-")) removed++;
+  }
+  return { added, removed };
+}
+
+/** 按 codex 的 commandActions 猜步骤图标：只读文件 → read，搜索 → search，其余 run */
+function commandKind(item: any): StepKind {
+  const acts: any[] = Array.isArray(item?.commandActions) ? item.commandActions : [];
+  if (acts.length && acts.every((a) => a?.type === "read" || a?.type === "listFiles")) return "read";
+  if (acts.length && acts.every((a) => a?.type === "search")) return "search";
+  return "run";
+}
+
+const short = (s: string, n = 80) => { const one = s.replace(/\s*\n\s*/g, " ").trim(); return one.length > n ? one.slice(0, n) + "…" : one; };
+
+/** codex 包装的 bash -lc '...'：界面上只显示里面的命令 */
+export function displayCommand(cmd: string): string {
+  const m = /^(?:\/bin\/)?(?:ba|z)?sh\s+-l?c\s+(['"])([\s\S]*)\1$/.exec(cmd.trim());
+  return m ? m[2]! : cmd;
+}
+
+function thoughtTitle(line: string): string | undefined {
+  const first = line.replace(/^[\s\-*#>\d.、]+/, "").split(/[，。,.!?！？；;：:\n]/)[0]?.trim() ?? "";
+  const chars = [...first];
+  if (chars.length < 2) return undefined;
+  return chars.length > 24 ? chars.slice(0, 24).join("") + "…" : first;
+}
+
+export class CodexKernel {
+  private sessions = new Map<string, CSession>();
+  private listeners = new Set<{ fn: Listener; sessionId?: string }>();
+  /** 模型服务 id → 连接（进行中或已连上） */
+  private conns = new Map<string, Promise<CodexConnection>>();
+  /** codex 线程 id → 会话 */
+  private byThread = new Map<string, CSession>();
+
+  private readonly connect: CodexConnect;
+  constructor(connect: CodexConnect) { this.connect = connect; }
+
+  has(sessionId: string): boolean { return this.sessions.has(sessionId); }
+
+  subscribe(fn: Listener, replay?: { sessionId: string; sinceSeq: number }): () => void {
+    if (replay) this.sessions.get(replay.sessionId)?.log.filter((e) => e.seq > replay.sinceSeq).forEach(fn);
+    const sub = { fn, ...(replay ? { sessionId: replay.sessionId } : {}) };
+    this.listeners.add(sub);
+    return () => this.listeners.delete(sub);
+  }
+
+  /** 拿（必要时拉起）这个模型服务的 codex 连接；失败抛错（路由据此回退自研内核） */
+  async connection(model: ModelRef): Promise<CodexConnection> {
+    const key = model.provider;
+    let p = this.conns.get(key);
+    if (!p) {
+      p = this.connect(model).then((c) => { this.wire(key, c); return c; });
+      this.conns.set(key, p);
+      p.catch(() => { if (this.conns.get(key) === p) this.conns.delete(key); });
+    }
+    return p;
+  }
+
+  private wire(key: string, c: CodexConnection) {
+    c.rpc.onAnyNotification((n) => this.onNotification(n.method, n.params));
+    c.rpc.setServerRequestHandler((req) => this.onServerRequest(req));
+    c.rpc.on("close", (err: Error) => {
+      this.conns.delete(key);
+      for (const s of this.sessions.values()) {
+        if (s.conn !== c) continue;
+        s.conn = undefined;
+        if (s.threadId) { s.resumeThreadId = s.threadId; this.byThread.delete(s.threadId); s.threadId = undefined; }
+        if (s.running) {
+          this.emit(s, { type: "notice", level: "error", text: `Codex 进程退出了（${err.message}）。再发一条消息会重新拉起并接上这个对话。` });
+          this.finishTurn(s, "error", "Codex 进程退出");
+        }
+      }
+    });
+  }
+
+  async handle(cmd: Command): Promise<{ sessionId: string } | undefined> {
+    if (cmd.type === "session.create") return this.create(cmd.cwd, cmd.model, normalizeEffort(cmd.effort));
+    const s = this.need(cmd.sessionId);
+    switch (cmd.type) {
+      case "message.send": this.send(s, cmd.text); return;
+      case "session.steer":
+        if (!s.running) { this.send(s, cmd.text); return; }
+        // codex：对进行中的回合再 turn/start = 把输入插进当前回合（steer）
+        if (s.threadId && s.conn) void s.conn.rpc.request("turn/start", { threadId: s.threadId, input: [{ type: "text", text: cmd.text, text_elements: [] }] })
+          .catch((e) => this.emit(s, { type: "notice", level: "error", text: `插话没送到 Codex：${errText(e)}` }));
+        return;
+      case "session.queue":
+        if (!s.running) { this.send(s, cmd.text); return; }
+        s.queue.push(cmd.text);
+        this.emit(s, { type: "queue.updated", queued: [...s.queue] });
+        return;
+      case "turn.interrupt": this.interrupt(s); return;
+      case "approval.reply": {
+        const p = s.approvals.get(cmd.approvalId);
+        if (p) { s.approvals.delete(cmd.approvalId); p.resolve(cmd.allow, !!cmd.always); }
+        return;
+      }
+      case "session.setModel": s.model = cmd.model; this.emitSettings(s); return;
+      case "session.setEffort": s.effort = normalizeEffort(cmd.effort); this.emitSettings(s); return;
+      case "session.setPermission": s.permission = cmd.mode; this.emitSettings(s); return;
+      case "sandbox.set": s.sandboxMode = normalizeSandboxMode(cmd.mode); this.emit(s, { type: "sandbox.updated", mode: s.sandboxMode }); this.emitSettings(s); return;
+      // 界面每回合结束会自动要检查点清单：Codex 会话没有 Kite 检查点，静默回空表，不刷提示
+      case "checkpoint.list": this.emit(s, { type: "checkpoints.updated", checkpoints: [] }); return;
+      default:
+        this.emit(s, { type: "notice", level: "info", text: `Codex 引擎暂不支持「${UNSUPPORTED[cmd.type] ?? cmd.type}」。需要的话在 设置 → 模型与引擎 切回 Kite 自研，再开新对话。` });
+        return;
+    }
+  }
+
+  private async create(cwd: string, model: ModelRef, effort: Effort): Promise<{ sessionId: string }> {
+    const conn = await this.connection(model);
+    const permission: PermissionMode = "ask", sandboxMode: SandboxMode = "workspace-write";
+    const r = await conn.rpc.request("thread/start", { cwd, model: model.model, approvalPolicy: approvalPolicyOf(permission), sandbox: sandboxOf(sandboxMode) });
+    const threadId: string | undefined = r?.thread?.id;
+    if (!threadId) throw new Error("codex thread/start 没返回线程 id");
+    const s = this.newSession(randomUUID(), cwd, model, effort);
+    s.conn = conn; s.threadId = threadId; this.byThread.set(threadId, s);
+    this.sessions.set(s.id, s);
+    this.emitSettings(s);
+    return { sessionId: s.id };
+  }
+
+  private newSession(id: string, cwd: string, model: ModelRef, effort: Effort): CSession {
+    return {
+      id, cwd, model, effort, permission: "ask", sandboxMode: "workspace-write", messages: [], log: [], seq: 0, answer: "",
+      steps: new Map(), answerStreamed: new Set(), changes: new Map(), approvals: new Map(), alwaysAllow: new Set(), queue: [],
+    };
+  }
+
+  /** 确保会话有一个活着的 codex 线程（恢复的会话 / codex 重启后：thread/resume，接不上就开新线程并明说） */
+  private async ensureThread(s: CSession): Promise<{ conn: CodexConnection; threadId: string }> {
+    if (s.conn && s.threadId) return { conn: s.conn, threadId: s.threadId };
+    const conn = await this.connection(s.model);
+    const common = { cwd: s.cwd, model: s.model.model, approvalPolicy: approvalPolicyOf(s.permission), sandbox: sandboxOf(s.sandboxMode) };
+    let threadId: string | undefined;
+    if (s.resumeThreadId) {
+      try { threadId = (await conn.rpc.request("thread/resume", { threadId: s.resumeThreadId, ...common }))?.thread?.id; }
+      catch (e) {
+        this.emit(s, { type: "notice", level: "info", text: `没能接上原来的 Codex 线程（${errText(e)}），已开新线程：之前的对话还在屏幕上，但模型不记得了。` });
+      }
+    }
+    threadId ??= (await conn.rpc.request("thread/start", common))?.thread?.id;
+    if (!threadId) throw new Error("codex 没返回线程 id");
+    s.conn = conn; s.threadId = threadId; s.resumeThreadId = undefined; this.byThread.set(threadId, s);
+    return { conn, threadId };
+  }
+
+  private send(s: CSession, text: string) {
+    if (s.running) { this.emit(s, { type: "notice", level: "error", text: "上一个任务还在进行，先等它结束或中断" }); return; }
+    const turnId = `turn_${randomUUID()}`;
+    s.turnId = turnId; s.codexTurnId = undefined; s.interruptWanted = false; s.answer = "";
+    s.running = new Promise<void>((r) => { s.done = r; });
+    s.messages.push({ role: "user", content: text });
+    s.title ??= cleanSessionTitle(titleOf(s.messages));
+    this.emit(s, { type: "turn.started", turnId });
+    void (async () => {
+      try {
+        const { conn, threadId } = await this.ensureThread(s);
+        const r = await conn.rpc.request("turn/start", {
+          threadId, input: [{ type: "text", text, text_elements: [] }],
+          model: s.model.model, effort: codexEffortOf(s.effort), approvalPolicy: approvalPolicyOf(s.permission),
+        });
+        if (r?.turn?.id) s.codexTurnId ??= r.turn.id;
+        if (s.interruptWanted) this.interrupt(s);
+      } catch (e) {
+        if (s.turnId === turnId && s.running) this.finishTurn(s, "error", `Codex 没能开始这一回合：${errText(e)}`);
+      }
+    })();
+  }
+
+  private interrupt(s: CSession) {
+    if (!s.running) return;
+    for (const [id, p] of s.approvals) { s.approvals.delete(id); p.resolve(false, false); }
+    if (!s.codexTurnId || !s.threadId || !s.conn) { s.interruptWanted = true; return; }
+    void s.conn.rpc.request("turn/interrupt", { threadId: s.threadId, turnId: s.codexTurnId })
+      .catch(() => { if (s.running) this.finishTurn(s, "interrupted"); });
+  }
+
+  private sessionOf(p: any): CSession | undefined {
+    const tid = p?.threadId;
+    return typeof tid === "string" ? this.byThread.get(tid) : undefined;
+  }
+
+  private onNotification(method: string, p: any) {
+    const s = this.sessionOf(p);
+    if (!s) return;
+    switch (method) {
+      case "turn/started": if (p?.turn?.id) s.codexTurnId ??= p.turn.id; if (s.interruptWanted) this.interrupt(s); return;
+      case "item/started": return this.itemStarted(s, p.item ?? {});
+      case "item/completed": return this.itemCompleted(s, p.item ?? {});
+      case "item/reasoning/textDelta":
+      case "item/reasoning/summaryTextDelta": return this.thought(s, p.itemId, String(p.delta ?? ""));
+      case "item/agentMessage/delta": {
+        if (!s.turnId) return;
+        const d = String(p.delta ?? ""); if (!d) return;
+        s.answerStreamed.add(p.itemId); s.answer += d;
+        this.emit(s, { type: "answer.delta", turnId: s.turnId, text: d });
+        return;
+      }
+      case "item/commandExecution/outputDelta": {
+        const st = s.steps.get(p.itemId); const d = String(p.delta ?? "");
+        if (!st || !d) return;
+        st.streamed = true;
+        this.emit(s, { type: "terminal.output", stepId: st.stepId, chunk: d });
+        return;
+      }
+      case "thread/tokenUsage/updated": {
+        const u = p.tokenUsage; if (!u?.last) return;
+        const input = Number(u.last.inputTokens) || 0, cached = Number(u.last.cachedInputTokens) || 0;
+        this.emit(s, {
+          type: "usage", tokensPerSecond: 0, cacheHitRate: input ? cached / input : 0,
+          contextUsed: input + (Number(u.last.outputTokens) || 0), contextLimit: Number(u.modelContextWindow) || 128_000,
+          outputTokens: Number(u.last.outputTokens) || 0, inputTokens: input, cachedTokens: cached, model: s.model.model, source: "main",
+        });
+        return;
+      }
+      case "error":
+        if (p?.willRetry) return;
+        this.emit(s, { type: "notice", level: "error", text: `Codex：${p?.error?.message ?? "出错了"}` });
+        return;
+      case "turn/completed": {
+        const t = p.turn ?? {};
+        if (s.codexTurnId && t.id && t.id !== s.codexTurnId) return;
+        const reason = t.status === "completed" ? "done" : t.status === "interrupted" ? "interrupted" : "error";
+        return this.finishTurn(s, reason, reason === "error" ? (t.error?.message ?? "Codex 回合失败") : undefined);
+      }
+    }
+  }
+
+  private itemStarted(s: CSession, item: any) {
+    if (!item?.id) return;
+    const begin = (kind: StepKind, title: string) => {
+      const st: StepState = { stepId: `step_${item.id}`, kind, start: Date.now(), streamed: false, text: "", lastTitle: title, title };
+      s.steps.set(item.id, st);
+      this.emit(s, { type: "step.started", stepId: st.stepId, kind });
+      this.emit(s, { type: "step.title", stepId: st.stepId, title });
+    };
+    switch (item.type) {
+      case "reasoning": return begin("think", "正在思考");
+      case "commandExecution": return begin(commandKind(item), `运行 ${short(displayCommand(String(item.command ?? "")))}`);
+      case "fileChange": {
+        const paths = (item.changes ?? []).map((c: any) => String(c.path ?? "")).filter(Boolean);
+        return begin("edit", paths.length === 1 ? `正在修改 ${paths[0]}` : `正在修改 ${paths.length} 个文件`);
+      }
+      case "mcpToolCall": return begin("other", `调用 ${item.server ?? "MCP"} · ${item.tool ?? ""}`);
+      case "dynamicToolCall": return begin("other", `调用 ${item.tool ?? item.name ?? "工具"}`);
+      case "webSearch": return begin("search", `搜索网页 ${short(String(item.query ?? ""))}`);
+      case "plan": return begin("other", "更新计划");
+      default: return; // userMessage / agentMessage 等不开步骤
+    }
+  }
+
+  private thought(s: CSession, itemId: string, d: string) {
+    const st = s.steps.get(itemId); if (!st || !d) return;
+    st.streamed = true; st.text += d;
+    this.emit(s, { type: "step.thought.delta", stepId: st.stepId, text: d });
+    if (d.includes("\n")) {
+      const lines = st.text.split("\n").filter((l) => l.trim());
+      const next = thoughtTitle(lines[lines.length - 1] ?? "");
+      if (next && next !== st.lastTitle) { st.lastTitle = next; this.emit(s, { type: "step.title", stepId: st.stepId, title: next }); }
+    }
+  }
+
+  private itemCompleted(s: CSession, item: any) {
+    if (item?.type === "agentMessage") {
+      const text = String(item.text ?? "");
+      if (!s.answerStreamed.has(item.id) && text && s.turnId) { s.answer += text; this.emit(s, { type: "answer.delta", turnId: s.turnId, text }); }
+      return;
+    }
+    const st = s.steps.get(item?.id); if (!st) return;
+    s.steps.delete(item.id);
+    const ms = Date.now() - st.start;
+    switch (item.type) {
+      case "reasoning": {
+        if (!st.streamed) {
+          const full = [...(item.summary ?? []), ...(item.content ?? [])].join("\n");
+          if (full) this.emit(s, { type: "step.thought.delta", stepId: st.stepId, text: full });
+        }
+        this.emit(s, { type: "step.finished", stepId: st.stepId, summary: `思考了 ${Math.max(1, Math.round(ms / 1000))} 秒`, ok: true, durationMs: ms });
+        return;
+      }
+      case "commandExecution": {
+        if (!st.streamed && item.aggregatedOutput) this.emit(s, { type: "terminal.output", stepId: st.stepId, chunk: String(item.aggregatedOutput) });
+        const code = typeof item.exitCode === "number" ? item.exitCode : undefined;
+        const cmd = short(displayCommand(String(item.command ?? "")));
+        const declined = item.status === "declined";
+        const ok = item.status === "completed" && (code === undefined || code === 0);
+        this.emit(s, { type: "step.finished", stepId: st.stepId, summary: declined ? "已拒绝" : `运行 ${cmd}${code !== undefined ? ` · 退出码 ${code}` : ""}`, ok, ...(code !== undefined ? { exitCode: code } : {}), durationMs: Number(item.durationMs) || ms });
+        return;
+      }
+      case "fileChange": {
+        const ok = item.status === "completed";
+        let added = 0, removed = 0;
+        if (ok) for (const c of item.changes ?? []) {
+          const path = String(c.path ?? ""); const diff = String(c.diff ?? "");
+          const st2 = diffStats(diff); added += st2.added; removed += st2.removed;
+          const prev = s.changes.get(path);
+          const fc: FileChange = { path, added: (prev?.added ?? 0) + st2.added, removed: (prev?.removed ?? 0) + st2.removed, diff: prev ? `${prev.diff}\n${diff}` : diff };
+          s.changes.set(path, fc);
+          this.emit(s, { type: "changes.updated", files: [...s.changes.values()], stepId: st.stepId, stepChange: { path, ...st2, diff } });
+        }
+        const paths = (item.changes ?? []).map((c: any) => String(c.path ?? ""));
+        this.emit(s, { type: "step.finished", stepId: st.stepId, summary: ok ? (paths.length === 1 ? `修改了 ${paths[0]}` : `修改了 ${paths.length} 个文件`) : item.status === "declined" ? "已拒绝" : "修改失败", ok, ...(ok ? { stats: { added, removed } } : {}), durationMs: ms });
+        return;
+      }
+      default:
+        this.emit(s, { type: "step.finished", stepId: st.stepId, summary: st.title.replace(/^正在/, ""), ok: item.status !== "failed", durationMs: ms });
+    }
+  }
+
+  private async onServerRequest(req: { method: string; params: any }): Promise<unknown> {
+    const s = this.sessionOf(req.params) ?? (req.params?.conversationId ? this.byThread.get(req.params.conversationId) : undefined);
+    const legacy = req.method === "execCommandApproval" || req.method === "applyPatchApproval";
+    const kind: "command" | "file" | undefined =
+      req.method === "item/commandExecution/requestApproval" || req.method === "execCommandApproval" ? "command"
+      : req.method === "item/fileChange/requestApproval" || req.method === "applyPatchApproval" ? "file" : undefined;
+    const reply = (allow: boolean, always = false) => legacy ? { decision: allow ? (always ? "approved_for_session" : "approved") : "denied" } : { decision: allow ? (always ? "acceptForSession" : "accept") : "decline" };
+    if (req.method === "item/permissions/requestApproval") return { permissions: {}, scope: "turn" };
+    if (!kind) throw Object.assign(new Error(`Kite 未实现服务端请求 ${req.method}`), { code: -32601 });
+    if (!s || !s.running) return reply(false);
+    if (s.permission === "full-auto" || (kind === "file" && s.permission === "auto-edit") || s.alwaysAllow.has(kind)) return reply(true);
+
+    const p = req.params ?? {};
+    const rawCmd = typeof p.command === "string" ? p.command : Array.isArray(p.command) ? p.command.join(" ") : undefined;
+    const command = rawCmd ? displayCommand(rawCmd) : undefined;
+    const step = p.itemId ? s.steps.get(p.itemId) : undefined;
+    const description = kind === "command"
+      ? `运行命令${command ? ` ${short(command, 120)}` : ""}${p.reason ? `（${p.reason}）` : ""}`
+      : `${step?.title.replace(/^正在/, "") ?? "修改文件"}${p.reason ? `（${p.reason}）` : ""}`;
+    const approvalId = `appr_${randomUUID()}`;
+    const allowed = await new Promise<{ allow: boolean; always: boolean }>((resolve) => {
+      s.approvals.set(approvalId, { kind, resolve: (allow, always) => resolve({ allow, always }) });
+      this.emit(s, { type: "approval.request", approvalId, description, ...(command ? { command } : {}) });
+    });
+    if (allowed.allow && allowed.always) s.alwaysAllow.add(kind);
+    return reply(allowed.allow, allowed.always);
+  }
+
+  private finishTurn(s: CSession, reason: "done" | "interrupted" | "error", error?: string) {
+    if (!s.running || !s.turnId) return;
+    for (const st of s.steps.values()) this.emit(s, { type: "step.finished", stepId: st.stepId, summary: reason === "interrupted" ? "已中断" : "未完成", ok: false, durationMs: Date.now() - st.start });
+    s.steps.clear(); s.answerStreamed.clear();
+    for (const [id, p] of s.approvals) { s.approvals.delete(id); p.resolve(false, false); }
+    if (s.answer) s.messages.push({ role: "assistant", content: s.answer });
+    if (reason === "error" && error) this.emit(s, { type: "notice", level: "error", text: error });
+    this.emit(s, { type: "turn.finished", turnId: s.turnId, reason, ...(error ? { error } : {}) });
+    const done = s.done;
+    s.running = undefined; s.done = undefined; s.turnId = undefined; s.codexTurnId = undefined;
+    done?.();
+    const next = s.queue.shift();
+    if (next !== undefined) { this.emit(s, { type: "queue.updated", queued: [...s.queue] }); this.send(s, next); }
+  }
+
+  async idle(sessionId: string): Promise<void> { await this.sessions.get(sessionId)?.running; }
+
+  snapshot(sessionId: string): SessionSnapshot {
+    const s = this.need(sessionId);
+    return {
+      id: s.id, cwd: s.cwd, model: s.model, effort: s.effort, permission: s.permission,
+      messages: structuredClone(s.messages), savedAt: Date.now(), title: s.title ?? titleOf(s.messages),
+      sandboxMode: s.sandboxMode, mode: "normal", engine: "codex",
+      ...(s.threadId ?? s.resumeThreadId ? { codexThreadId: (s.threadId ?? s.resumeThreadId)! } : {}),
+    };
+  }
+
+  /** 恢复存盘的 Codex 会话：只恢复本地状态和历史回放，不拉起进程；第一次发消息时 thread/resume */
+  restore(snap: SessionSnapshot): { sessionId: string; existed?: boolean } {
+    if (this.sessions.has(snap.id)) return { sessionId: snap.id, existed: true };
+    const s = this.newSession(snap.id, snap.cwd, snap.model, normalizeEffort(snap.effort));
+    s.permission = snap.permission; s.sandboxMode = normalizeSandboxMode(snap.sandboxMode);
+    s.messages = structuredClone(snap.messages);
+    if (snap.title) s.title = snap.title;
+    if (snap.codexThreadId) s.resumeThreadId = snap.codexThreadId;
+    this.sessions.set(s.id, s);
+    this.emitSettings(s);
+    const turns = historyTurnsOf(s.messages);
+    if (turns.length) this.emit(s, { type: "session.history", turns });
+    return { sessionId: s.id };
+  }
+
+  renameSession(sessionId: string, title: string): string | undefined {
+    const s = this.sessions.get(sessionId); if (!s) return undefined;
+    s.title = cleanSessionTitle(title); this.emitSettings(s);
+    return s.title;
+  }
+
+  dropSession(sessionId: string): "missing" | "running" | "dropped" {
+    const s = this.sessions.get(sessionId);
+    if (!s) return "missing";
+    if (s.running) return "running";
+    if (s.threadId) this.byThread.delete(s.threadId);
+    this.sessions.delete(sessionId);
+    return "dropped";
+  }
+
+  lastSeq(sessionId: string): number { return this.sessions.get(sessionId)?.seq ?? 0; }
+
+  liveSessions(): { id: string; cwd: string; running: boolean }[] {
+    return [...this.sessions.values()].map((s) => ({ id: s.id, cwd: s.cwd, running: !!s.running }));
+  }
+
+  /** 关掉所有 codex 进程（服务退出时） */
+  async close(): Promise<void> {
+    const all = [...this.conns.values()]; this.conns.clear();
+    await Promise.all(all.map((p) => p.then((c) => c.close()).catch(() => {})));
+  }
+
+  private need(id: string): CSession {
+    const s = this.sessions.get(id);
+    if (!s) throw new Error(`没有这个会话：${id}`);
+    return s;
+  }
+
+  private emitSettings(s: CSession) {
+    this.emit(s, { type: "session.updated", cwd: s.cwd, model: s.model, effort: s.effort, permission: s.permission, mode: "normal", sandboxMode: s.sandboxMode, engine: "codex", ...(s.title ? { title: s.title } : {}) });
+  }
+
+  private emit(s: CSession, d: Draft) {
+    const e = { ...d, sessionId: s.id, seq: ++s.seq, at: Date.now() } as KiteEvent;
+    s.log.push(e);
+    if (s.log.length > MAX_EVENT_LOG) s.log.splice(0, s.log.length - MAX_EVENT_LOG);
+    for (const l of this.listeners) if (!l.sessionId || l.sessionId === s.id) l.fn(e);
+  }
+}
+
+const UNSUPPORTED: Partial<Record<Command["type"], string>> = {
+  "changes.revert": "撤销改动", "changes.commit": "提交改动", "checkpoint.create": "建检查点", "checkpoint.rewind": "倒带",
+  "agent.cancel": "取消子 agent", "plan.enter": "计划模式", "plan.approve": "批准计划", "plan.reject": "打回计划", "plan.exit": "退出计划模式",
+  "goal.set": "目标", "goal.pause": "暂停目标", "goal.resume": "恢复目标", "goal.clear": "清除目标", "session.compact": "手动压缩", "session.fork": "分叉会话",
+};
+
+export function errText(e: unknown): string { return e instanceof Error ? e.message : String(e); }

@@ -63,6 +63,8 @@ test("session.create：模型由调用方选好传入（不再写死 deepseek-fl
   assert.equal(cmd.cwd, ".");
   assert.deepEqual(cmd.model, { provider: "demo", model: "demo" });
   assert.equal(cmd.effort, "high");
+  assert.equal(cmd.engine, undefined, "不给引擎 = 交给服务端偏好");
+  assert.equal(sessionCreateCommand(new URLSearchParams(""), { provider: "demo", model: "demo" }, "kite").engine, "kite", "设置页选的引擎随新对话带上");
 });
 
 test("启动选模型：配置默认 → 地址栏 → 上次 → 第一个；清单为空返回 undefined", () => {

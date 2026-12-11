@@ -13,7 +13,7 @@ import { Icon, Canvas } from "./ui.tsx";
 import { layers } from "./overlay.ts";
 import { usePresence } from "./Menu.tsx";
 import { Toggle, Seg, Dropdown, Btn, Keys } from "./controls.tsx";
-import { SECTIONS, ROWS, SHORTCUTS, KITE_VERSION, searchSettings, highlight, sectionLabel, type SectionId, type RowMeta, type UiPrefs, type ModelRef } from "./settingsModel.ts";
+import { SECTIONS, ROWS, SHORTCUTS, KITE_VERSION, searchSettings, highlight, sectionLabel, engineNote, type SectionId, type RowMeta, type UiPrefs, type ModelRef, type EngineStatusView } from "./settingsModel.ts";
 import { ACCESS_INFO, ACCESS_ORDER, type Access } from "./access.ts";
 import { QuickKey } from "./ModelService.tsx";
 import { ProviderManager, CREDITS } from "./Setup.tsx";
@@ -37,6 +37,8 @@ export interface SettingsProps {
   models: { provider: string; model: string; name: string }[];
   defaultModel: ModelRef | undefined;
   base: string; token?: string | undefined; canSaveKey: boolean; onKeySaved: () => void;
+  /** Codex 是否起得来（设置页打开时自己问服务端 /api/engine，不用 App 传） */
+  engineStatus?: EngineStatusView | undefined;
   // 权限
   access: Access; canSetAccess: boolean; onAccess: (a: Access) => void;
   // 外观与桌宠
@@ -59,6 +61,16 @@ export function Settings(p: SettingsProps) {
   const search = useRef<HTMLInputElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const close = useRef(p.onClose); close.current = p.onClose;
+  // 引擎状态：打开设置页 / 切引擎时问一次服务端（演示模式没有服务，失败就当不知道）
+  const [engSt, setEngSt] = useState<EngineStatusView>();
+  useEffect(() => {
+    if (!p.open) return;
+    let live = true;
+    fetch(`${p.base}/api/engine${p.token ? `?token=${encodeURIComponent(p.token)}` : ""}`)
+      .then((r) => (r.ok ? r.json() as Promise<EngineStatusView> : undefined)).then((j) => { if (live && j) setEngSt(j); }).catch(() => {});
+    return () => { live = false; };
+  }, [p.open, p.ui.engine, p.base, p.token]);
+  const pe: SettingsProps = engSt ? { ...p, engineStatus: engSt } : p;
   // 浮层栈：Esc 只关最上层（设置里的下拉菜单在它上面）
   useEffect(() => {
     if (!p.open) return;
@@ -123,13 +135,13 @@ export function Settings(p: SettingsProps) {
             <h1>搜索“{q.trim()}”</h1>
             {!hits.rows.size && <div className="kset-empty">没有匹配的设置。试试“模型”“雪”“快捷键”。</div>}
             {SECTIONS.filter((s) => hits.sections.has(s.id)).map((s) => (
-              <Section key={s.id} p={p} rows={rowsOf(s.id)} q={q} title={s.label} onGo={() => { setQ(""); setSec(s.id); }} />
+              <Section key={s.id} p={pe} rows={rowsOf(s.id)} q={q} title={s.label} onGo={() => { setQ(""); setSec(s.id); }} />
             ))}
           </div>
         ) : (
           <div className="kset-body" key={sec}>
             <h1>{sectionLabel(sec)}</h1>
-            <Section p={p} rows={rowsOf(sec)} q="" />
+            <Section p={pe} rows={rowsOf(sec)} q="" />
           </div>
         )}
       </main>
@@ -202,8 +214,8 @@ function control(id: string, p: SettingsProps): { ctl?: ReactNode; below?: React
       return { ctl: <Toggle label="改完自动验证" on={p.autoVerify} onChange={p.onAutoVerify} /> };
     case "engine":
       return {
-        ctl: <Seg label="智能体引擎" items={[["kite", "Kite 自研"], ["codex", "Codex"]] as const} value={ui.engine} onPick={(v) => setUi({ engine: v })} />,
-        note: ui.engine === "codex" ? "Codex 引擎还在接入：选择已保存，接好后新会话自动改用 Codex；现在仍由 Kite 自研内核运行。" : undefined,
+        ctl: <Seg label="智能体引擎" items={[["codex", "Codex"], ["kite", "Kite 自研"]] as const} value={ui.engine} onPick={(v) => setUi({ engine: v })} />,
+        note: engineNote(ui.engine, p.engineStatus),
       };
     case "defaultModel": {
       const items = p.models.map((m) => ({ id: m.provider + "/" + m.model, label: m.name, sub: m.provider + " · " + m.model }));

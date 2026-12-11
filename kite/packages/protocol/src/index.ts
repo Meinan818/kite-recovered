@@ -58,9 +58,16 @@ export interface SessionGoal { text: string; status: GoalStatus; rounds: number 
 /** 一个“活动步骤”的种类，决定前端用哪个图标 */
 export type StepKind = "think" | "read" | "search" | "browse" | "edit" | "run" | "other";
 
+/**
+ * 智能体引擎：kite = Kite 自研内核（packages/core）；codex = OpenAI Codex app-server（经 codex-host + 桥）。
+ * 两者对前端输出同一套事件；会话建好后引擎不变，切换只影响之后新建的会话。
+ */
+export type EngineId = "kite" | "codex";
+
 /* ---------------- 前端 → 内核 的指令 ---------------- */
 export type Command =
-  | { type: "session.create"; cwd: string; model: ModelRef; effort: Effort }
+  /** engine 可选：不给按服务端配置（默认 codex，不可用时自动回退 kite 并发 notice） */
+  | { type: "session.create"; cwd: string; model: ModelRef; effort: Effort; engine?: EngineId }
   | { type: "message.send"; sessionId: string; text: string; attachments?: string[] }
   | { type: "turn.interrupt"; sessionId: string }
   | { type: "approval.reply"; sessionId: string; approvalId: string; allow: boolean; always?: boolean }
@@ -141,7 +148,7 @@ export type KiteEvent = Base & (
    * 会话创建 / 设置变更（模型、思考强度、权限模式、会话模式），前端据此刷新输入框和底栏。
    * mode 可选是为兼容旧内核（不发这个字段，前端按 normal 处理）；新内核必发。
    */
-  | { type: "session.updated"; cwd: string; model: ModelRef; effort: Effort; permission: PermissionMode; mode?: SessionMode; /** 沙箱档位（可选兼容旧内核；新内核必发） */ sandboxMode?: SandboxMode; /** 会话标题（分叉会话带分叉标注；可选兼容旧内核） */ title?: string; /** 分叉来源（可选）：从哪个会话的第几回合分出 */ forkedFrom?: { sessionId: string; turnIndex?: number } }
+  | { type: "session.updated"; cwd: string; model: ModelRef; effort: Effort; permission: PermissionMode; mode?: SessionMode; /** 沙箱档位（可选兼容旧内核；新内核必发） */ sandboxMode?: SandboxMode; /** 会话标题（分叉会话带分叉标注；可选兼容旧内核） */ title?: string; /** 跑这个会话的引擎（可选：缺席 = kite） */ engine?: EngineId; /** 分叉来源（可选）：从哪个会话的第几回合分出 */ forkedFrom?: { sessionId: string; turnIndex?: number } }
   /**
    * 恢复存盘会话时合成的历史回放（只在 restore 时发一次，进事件日志，断线补发照旧）：
    * 每回合只带用户原话 + 最终回答，中间工具过程不重放。前端据此把旧对话摆回屏幕；

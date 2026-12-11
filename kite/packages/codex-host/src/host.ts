@@ -103,6 +103,8 @@ export async function startCodexHost(opts: CodexHostOptions): Promise<CodexHost>
     log?.(`[codex-host] 启动 ${codex.bin} app-server（来源 ${codex.source}，CODEX_HOME=${home.dir}）`);
     const proc = spawn(codex.bin, ["app-server"], { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     child = proc;
+    // codex 起来就退出（坏二进制/缺依赖）时往它 stdin 写 initialize 会 EPIPE：吞掉，失败由下面的 exit 竞速报告
+    proc.stdin.on("error", (e) => log?.(`[codex-host] 写 codex stdin 失败：${e.message}`));
     proc.stderr.setEncoding("utf8");
     proc.stderr.on("data", (d: string) => log?.(`[codex] ${d.trimEnd()}`));
     const spawnError = new Promise<never>((_, reject) => {

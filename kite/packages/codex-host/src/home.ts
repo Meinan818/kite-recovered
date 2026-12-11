@@ -62,7 +62,13 @@ const PROVIDER_ID = "kite";
 
 /** 默认系统提示文件（随包分发，来自 OpenAI Codex，Apache-2.0，见 resources/NOTICE） */
 export function defaultInstructionsPath(): string {
-  return fileURLToPath(new URL("../resources/codex-default-instructions.md", import.meta.url));
+  // 打成 CommonJS（Electron 主进程 esbuild 包）时 import.meta.url 是空的：改找 KITE_CODEX_INSTRUCTIONS，
+  // 再找 <resources>/codex/codex-default-instructions.md（打包时随 codex 二进制一起放进 extraResources）
+  const fromEnv = process.env["KITE_CODEX_INSTRUCTIONS"];
+  if (fromEnv) return fromEnv;
+  if (import.meta.url) return fileURLToPath(new URL("../resources/codex-default-instructions.md", import.meta.url));
+  const res = (process as { resourcesPath?: string }).resourcesPath;
+  return path.join(res ?? process.cwd(), "codex", "codex-default-instructions.md");
 }
 
 let cachedInstructions: string | undefined;

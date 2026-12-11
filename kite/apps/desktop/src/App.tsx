@@ -102,7 +102,12 @@ export function App() {
   /** 界面偏好：发送键、运行中发消息、引擎、首页光晕、默认模型（存 localStorage kite.ui） */
   const [uiPrefs, setUiPrefsState] = useState<UiPrefs>(() => (DEMO ? { ...DEFAULT_UI } : parseUiPrefs(localStorage.getItem(UI_PREFS_KEY))));
   const uiRef = useRef(uiPrefs); uiRef.current = uiPrefs;
-  const setUiPrefs = (p: UiPrefs) => { setUiPrefsState(p); uiRef.current = p; if (!DEMO) localStorage.setItem(UI_PREFS_KEY, serializeUiPrefs(p)); };
+  const setUiPrefs = (p: UiPrefs) => {
+    const engineChanged = p.engine !== uiRef.current.engine;
+    setUiPrefsState(p); uiRef.current = p; if (!DEMO) localStorage.setItem(UI_PREFS_KEY, serializeUiPrefs(p));
+    // 引擎偏好同步给服务端（终端连同一个服务新建会话时也按它）；新对话自己还会在 session.create 里带上
+    if (engineChanged && !DEMO) void fetch(`${apiBase()}/api/config/engine${apiQ()}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ engine: p.engine }) }).catch(() => {});
+  };
   /** 配置里的默认模型（/api/models 的 default） */
   const [cfgDefault, setCfgDefault] = useState<{ provider: string; model: string } | undefined>(undefined);
   /** 桌宠右键菜单（贴鼠标）；outfit = 第二层“换装”菜单 */
@@ -471,7 +476,7 @@ export function App() {
       const model = chooseModel(list, { pref: uiRef.current.defaultModel, def, url: urlModel(params), last: parseLastModel(localStorage.getItem(LAST_MODEL_KEY)) });
       if (!model) { setConn({ state: "ok" }); return; }
       try {
-        const r = await fetch(`${base}/api/command${q}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(sessionCreateCommand(params, model)) });
+        const r = await fetch(`${base}/api/command${q}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(sessionCreateCommand(params, model, uiRef.current.engine)) });
         const j = await r.json().catch(() => ({})) as { sessionId?: string; error?: string };
         if (!r.ok || !j.sessionId) throw new Error(j.error ?? `内核返回 ${r.status}`);
         if (!closed) { freshSession.current = true; open(j.sessionId); }
