@@ -22,7 +22,7 @@ import { Spring, eo, lerp, prog, spr, clamp, approvalPhase } from "./anim.ts";
 import { Icon, Canvas, Rich, prettyModel, PERMISSION_LABEL, basename } from "./ui.tsx";
 import { Elapsed } from "./Elapsed.tsx";
 import { drawMeter, drawMini, drawLogo, drawCursor, drawVial } from "./pixels.ts";
-import { TurnView, InlineDiff } from "./Thread.tsx";
+import { TurnList, InlineDiff } from "./Thread.tsx";
 import { APPROVAL_OPTIONS } from "./process.ts";
 import { Panel, type TabIx } from "./Panel.tsx";
 import { AUTOVERIFY_KEY, parseAutoVerify, shouldAutoVerify, verifySignature, looksLikeTestRun, type VerifyState } from "./sidebar.ts";
@@ -39,16 +39,17 @@ import { Toasts } from "./Toast.tsx";
 import { openSessionUrl, switchProjectUrl, stripSetupParam, sessionCreateCommand, forkSessionBody, pickModel as chooseModel, urlModel, parseLastModel } from "./nav.ts";
 import { ACCESS_INFO, ACCESS_ORDER, accessOf, type Access } from "./access.ts";
 import { decideSend, normalizeSkills, withSkillsAppendix, GOAL_STATUS_LABEL } from "./extras.ts";
-import { BOTTOM_THRESHOLD, FrameBatcher, distanceToBottom, isBatchable, lerpSettled, lerpStep, mergeDeltaBatch, nextFollow, type TimedEvent } from "./scroll.ts";
+import { BOTTOM_THRESHOLD, FrameBatcher, distanceToBottom, isBatchable, isProgrammaticScroll, lerpSettled, lerpStalled, lerpStep, mergeDeltaBatch, nextFollow, type TimedEvent } from "./scroll.ts";
 import { petAgentOf, petPulses, parsePrefs, serializePrefs, effectiveMotion, PREFS_KEY, DEFAULT_PREFS, type PetPrefs } from "./pets.ts";
 import { MINI_NAME, OUTFITS, OUTFIT_NAME, type MiniPersona } from "@kite/assets";
 import type { PetMenuInfo } from "./PetStage.tsx";
-import { visibleWindow, petLowPower, diffTotals, MAX_VISIBLE_TURNS } from "./perf.ts";
+import { petLowPower, diffTotals, MAX_VISIBLE_TURNS, moreTurns, shouldLoadMore, anchoredTop, totalSteps } from "./perf.ts";
 import { THEME, WIN_INSET, SPRING, applyTheme, savedTheme, themeName, THEME_KEY, type ThemeName } from "./theme.ts";
 
 type Side = "left" | "right";
 const LEVELS: [string, string][] = [["关", "不思考，最快最省钱"], ["低", "少想一点，快速回答"], ["高", "多想几步，更稳（默认）"], ["极高", "全力思考，啃硬骨头，慢且贵"]];
-const EMPTY_CHANGES: never[] = [];
+/** Canvas 的“画面不随渲染变”的 deps（只在尺寸变时重画） */
+const NO_DEPS: readonly unknown[] = [];
 const SLEEP_IDLE = 45; // 无操作多少秒后小猫睡着
 /** 分叉会话的历史标题里带“（分叉·第N回合）”，列表里只显示原题，避免满屏分叉。 */
 const cleanTitle = (t: string) => t.replace(/（分叉(?:·第\d+回合)?）/g, "").trim();
@@ -77,6 +78,10 @@ interface UI {
   winW: number; chatH: number; dockH: number; compH: number;
   /** 滚动锚定：stick=贴底跟随新内容；distBottom=当前距底 px；progTop=lerp 上次自己写的 scrollTop（区分程序滚动与用户滚动） */
   stick: boolean; distBottom: number; progTop: number; prevTop: number; scrollRaf: number; scrollLast: number;
+  /** 往上加载更早一页前的滚动量（提交后据此钉住视口，见 perf.ts anchoredTop） */
+  moreAnchor?: { h: number; top: number };
+  /** 上次渲染时“回到底部”按钮在不在（onScroll 只在它翻转时触发渲染） */
+  bbShown?: boolean;
 }
 
 const params = new URLSearchParams(location.search);
@@ -91,7 +96,7 @@ export function App() {
   const [, force] = useReducer((x: number) => x + 1, 0);
   const [text, setText] = useState("");
   const [usageOpen, setUsageOpen] = useState(false);
-  const [showAllTurns, setShowAllTurns] = useState(false);
+  const [turnLimit, setTurnLimit] = useState(MAX_VISIBLE_TURNS);
   const [skillsOpen, setSkillsOpen] = useState(false);
   /** 技能清单只注入新会话第一条消息一次；恢复旧会话不注入 */
   const skillsInjected = useRef(false);
@@ -236,10 +241,14 @@ export function App() {
       const dt = Math.min(50, Math.max(0, ms - u.scrollLast));
       u.scrollLast = ms;
       const target = Math.max(0, node.scrollHeight - node.clientHeight);
-      node.scrollTop = lerpStep(node.scrollTop, target, dt || 16.7);
+      const cur = node.scrollTop;
+      node.scrollTop = lerpStep(cur, target, dt || 16.7);
+      // 浏览器把 scrollTop 存成整数像素：离底 1–2px 时每步的小数增量被吞掉，以前会卡在那里每帧写一次 scrollTop、rAF 永不停（第 4 步发现）
+      const stalled = lerpStalled(cur, node.scrollTop, target);
+      if (stalled) node.scrollTop = target;
       u.progTop = node.scrollTop;
       u.distBottom = distanceToBottom(node);
-      if (!lerpSettled(node.scrollTop, target)) u.scrollRaf = requestAnimationFrame(step);
+      if (!stalled && !lerpSettled(node.scrollTop, target)) u.scrollRaf = requestAnimationFrame(step);
     };
     u.scrollRaf = requestAnimationFrame(step);
   };
@@ -418,12 +427,14 @@ export function App() {
       (window as unknown as { kiteSetT: (x: number) => void }).kiteSetT = (x: number) => { setVirtual(x); flushSync(() => { pump(); force(); }); };
       return;
     }
-    // 用户操作开一小段动画窗口：按下、滚轮、键盘（keydown 在快捷键里调 act）；悬停只在有浮层/拖栏时才需要
+    // 用户操作开一小段动画窗口：按下、键盘（keydown 在快捷键里调 act）；悬停只在有浮层/拖栏时才需要
     const dn = () => kick(1200);
     const mv = () => { if (u.drag || u.hover || u.menu.open || u.pal.open) kick(300); };
-    addEventListener("pointerdown", dn, true); addEventListener("wheel", dn, { passive: true }); addEventListener("pointermove", mv, { passive: true });
+    addEventListener("pointerdown", dn, true); addEventListener("pointermove", mv, { passive: true });
+    // 滚轮不再开动画窗口（第 4 步）：以前每格滚轮都让整个 App 逐帧重渲染 1.2 秒，长对话里滚动时主线程打满；
+    // 滚动时唯一要跟着变的“回到底部”按钮由 onScroll 在它该出现 / 消失的那一刻单独触发一次渲染
     kick(1500);
-    return () => { removeEventListener("pointerdown", dn, true); removeEventListener("wheel", dn); removeEventListener("pointermove", mv); cancelAnimationFrame(loop.current.raf); loop.current.raf = 0; };
+    return () => { removeEventListener("pointerdown", dn, true); removeEventListener("pointermove", mv); cancelAnimationFrame(loop.current.raf); loop.current.raf = 0; };
   }, []);
 
   /* ---------- 连内核；?demo 时用模拟模型 ---------- */
@@ -743,6 +754,28 @@ export function App() {
     expanded: u.expanded, toggle: (id) => { if (u.expanded.has(id)) u.expanded.delete(id); else u.expanded.add(id); },
     folds: u.folds, fold: (id, open) => { u.folds.set(id, { open, at: now() }); act(); },
   };
+  /**
+   * 滚动期间给 .scroll 挂 .scrolling（停手 150ms 后去掉）：这段时间经过光标的回合不让“⋯”分叉按钮淡入淡出。
+   * 以前滚过几百个回合时，每个经过光标的回合都起一段 0.15s 过渡，长对话里滚动时主线程大半耗在这上面。
+   * 不用 pointer-events:none —— 它是继承属性，切一次要把整棵对话树重算样式（700 个回合 4× 降速下 ~120ms 一顿）。
+   */
+  const scrollIdle = useRef(0);
+  const markScrolling = (el: HTMLElement) => {
+    if (!scrollIdle.current) el.classList.add("scrolling"); else clearTimeout(scrollIdle.current);
+    scrollIdle.current = window.setTimeout(() => { scrollIdle.current = 0; el.classList.remove("scrolling"); }, 150);
+  };
+  useEffect(() => () => clearTimeout(scrollIdle.current), []);
+  /** 回合分页：再多渲染更早一页，记下滚动量让提交后钉住视口（App 的 layout effect） */
+  const moreRef = useRef(() => {});
+  moreRef.current = () => {
+    if (u.moreAnchor) return;
+    const el = scroller.current;
+    if (el) u.moreAnchor = { h: el.scrollHeight, top: el.scrollTop };
+    setTurnLimit((l) => moreTurns(l, sRef.current.turns.length));
+  };
+  const onMoreTurns = useRef(() => moreRef.current()).current;
+  // 换会话 / 新会话（回合清空）：分页回到初始窗口
+  useEffect(() => { if (!s.turns.length) setTurnLimit(MAX_VISIBLE_TURNS); }, [s.turns.length === 0]);
   /** 倒带二次确认：明说新增文件会被删、历史会截断；倒带前内核自动建安全检查点可撤销 */
   const rewind = (cp: CheckpointInfo) => {
     act();
@@ -958,6 +991,12 @@ export function App() {
     if (compRef.current) u.compH = compRef.current.offsetHeight; // 审批卡停在输入框上方，输入框高度不再被它改
     if (apprRef.current) apUi.current.h = apprRef.current.offsetHeight; // 审批卡按内容长高（命令 / diff 预览 / 说明框）
     const el = scroller.current; if (!el) return;
+    if (u.moreAnchor) { // 上面插进了更早一页：保持距底距离，视口里的内容不动
+      const top = anchoredTop(u.moreAnchor.h, u.moreAnchor.top, el.scrollHeight);
+      u.moreAnchor = undefined;
+      if (Math.abs(el.scrollTop - top) > 0.5) el.scrollTop = top;
+      u.progTop = el.scrollTop; u.prevTop = el.scrollTop;
+    }
     u.distBottom = distanceToBottom(el);
     if (u.stick) kickScroll();
   });
@@ -1148,7 +1187,7 @@ export function App() {
         {/* ---------- 左栏：退后一层，调暗；底部只留一行 ---------- */}
         <aside className="side" style={{ opacity: lk }}>
           <div className="sidein" style={{ width: Math.max(LW0, L), transform: `translateX(${(lk - 1) * 24}px)` }}>
-            <div className="brand"><Canvas w={26} h={12} draw={drawLogo} />Kite{DEMO && <span className="demo-badge" title="演示模式：数据和模型都是模拟的">演示</span>}<span className="grow" />
+            <div className="brand"><Canvas w={26} h={12} draw={drawLogo} deps={NO_DEPS} />Kite{DEMO && <span className="demo-badge" title="演示模式：数据和模型都是模拟的">演示</span>}<span className="grow" />
               <button className="ib" style={{ transform: pressS("left") }} onClick={() => toggleSide("left", false)} title="收起左栏 Ctrl+B"><Icon name="sideL" color="currentColor" /></button></div>
             <button className="newbtn" onClick={newChat}><Icon name="notePencil" size={16} color="currentColor" />新对话<span className="kbd">Ctrl N</span></button>
             <button className={"newbtn srch" + (palV > 0.01 ? " on" : "")} onClick={openPal}><Icon name="search" size={16} color="currentColor" />搜索<span className="kbd">Ctrl K</span></button>
@@ -1219,38 +1258,28 @@ export function App() {
           <div className="scroll" ref={scroller} style={{ visibility: sent ? "visible" : "hidden" }}
             onScroll={(e) => {
               const el = e.currentTarget;
+              if (!isProgrammaticScroll(el.scrollTop, u.progTop)) markScrolling(el); // 拖滚动条 / 键盘翻页也算
               u.distBottom = distanceToBottom(el);
               const was = u.stick;
               u.stick = nextFollow(u.stick, el, u.progTop, u.prevTop); // 程序滚动不改状态；用户上滑脱离、滚回底部附近自动恢复
               u.prevTop = el.scrollTop;
               if (was && !u.stick) stopScrollAnim();
               if (!was && u.stick) kickScroll();
+              const bb = !u.stick && u.distBottom >= BOTTOM_THRESHOLD;
+              if (bb !== u.bbShown) { u.bbShown = bb; force(); }
+              if (shouldLoadMore({ scrollTop: el.scrollTop, hidden: s.turns.length - turnLimit, stick: u.stick, pending: !!u.moreAnchor })) onMoreTurns();
             }}
-            onWheel={(e) => { if (e.deltaY < 0 && u.stick) { u.stick = false; stopScrollAnim(); } }}>
+            onWheel={(e) => { if (e.deltaY < 0 && u.stick) { u.stick = false; stopScrollAnim(); } markScrolling(e.currentTarget); }}>
             <div className="thread" style={{ width: cw }}>
-              {(() => {
-                // 长会话窗口化：只渲染最近 MAX_VISIBLE_TURNS 个回合；memo 跳过数据没变的回合
-                const win = visibleWindow(s.turns.length, MAX_VISIBLE_TURNS, showAllTurns);
-                const turnUi = turnUiRef.current;
-                return (<>
-                  {win.hidden > 0 && <button className="fold" onClick={() => setShowAllTurns(true)}>更早 {win.hidden} 个回合已折叠 · 点击展开</button>}
-                  {s.turns.slice(win.start).map((turn, j) => {
-                    const i = win.start + j;
-                    const latest = i === s.turns.length - 1;
-                    return (
-                      <TurnView key={turn.id} turn={turn} latest={latest}
-                        changes={latest ? s.changes : EMPTY_CHANGES} changesAt={s.changesAt} browser={latest ? s.browser : undefined} waiting={latest && !!s.approval}
-                        ui={turnUi}
-                        onRevert={stableRevert} onView={stableView} onCommit={stableCommit} onFork={stableFork} onBrowser={stableCbs.current!.browser} turnIndex={i} effort={latest ? li : 2} />
-                    );
-                  })}
-                </>);
-              })()}
+              {/* 长会话窗口化 + 分页：只渲染最近 turnLimit 个回合，往上翻一页页加（perf.ts）；列表单独 memo */}
+              <TurnList turns={s.turns} limit={turnLimit} onMore={onMoreTurns}
+                changes={s.changes} changesAt={s.changesAt} browser={s.browser} waiting={!!s.approval} ui={turnUiRef.current!}
+                onRevert={stableRevert} onView={stableView} onCommit={stableCommit} onFork={stableFork} onBrowser={stableCbs.current!.browser} effort={li} />
             </div>
           </div>
 
           {/* 上滑查看时出现的回到底部提示（贴底跟随中不出现） */}
-          {sent && !u.stick && u.distBottom >= BOTTOM_THRESHOLD && (
+          {(u.bbShown = !u.stick && u.distBottom >= BOTTOM_THRESHOLD) && sent && (
             <button className="back-bottom" onClick={() => { act(); followBottom(); }} title="回到底部">
               <Icon name="caretD" size={12} color="currentColor" />回到底部
             </button>
@@ -1258,13 +1287,13 @@ export function App() {
 
           {/* 输入区：玻璃外壳里上面是审批面板（从上沿长出来），下面是输入框 */}
           <div className="dock" ref={dockRef} style={{ transform: `translateX(-50%) translateY(${dockY}px)`, ["--plift" as string]: apDock.lift.toFixed(1) + "px" }}>
-            <PetStage onPetMenu={petMenuCb} season={uiPrefs.season} width={Math.round(cw)} lowPower={petLowPower(s.busy, s.turns.reduce((a, x) => a + x.steps.length, 0))} fade={sent} agent={petAgentOf(s)} errors={pulses.errors} done={pulses.done} settings={petSettings} light={u.theme.name === "light"} rec={REC ? t : undefined} onNight={onNight} />
+            <PetStage onPetMenu={petMenuCb} season={uiPrefs.season} width={Math.round(cw)} lowPower={petLowPower(s.busy, totalSteps(s.turns))} fade={sent} agent={petAgentOf(s)} errors={pulses.errors} done={pulses.done} settings={petSettings} light={u.theme.name === "light"} rec={REC ? t : undefined} onNight={onNight} />
 
             {/* 思考强度浮层（实底） */}
             {ps > 0.001 && (
               <div className="pop" data-pet-zone style={{ ...popAt, opacity: ps, transform: `translateY(${((1 - pS) * 14 + eo(pout) * 6) * dir}px) scale(${lerp(0.94, 1, pS) - eo(pout) * 0.03})` }}>
                 <div className="hd"><span>思考强度</span><span className="lv" style={{ color: li === 3 ? "var(--accent)" : "var(--t1)" }}>{LEVELS[li]![0]}</span></div>
-                <Canvas className="meter" w={340} h={84} draw={(x) => drawMeter(x, 340, 84, t, lv)} />
+                <Canvas className="meter" w={340} h={84} draw={(x) => drawMeter(x, 340, 84, t, lv)} deps={[t, lv]} />
                 <div className="segs">
                   <div className="pill2" style={{ left: `calc(${lv * 25}% + 2px)` }} />
                   {LEVELS.map(([n], i) => <button key={n} style={{ color: i === li ? "var(--t1)" : "var(--t3)" }} onClick={() => setLevel(i)}>{n}</button>)}
@@ -1343,7 +1372,7 @@ export function App() {
               <div className="comp" ref={compRef}>
                 {/* 上下文试管：输入框左侧内沿一根细液面（替代上下文环） */}
                 <span className="vial" title={s.usage ? `上下文 ${Math.round(ctxPct)}% · ${s.usage.used.toLocaleString()} / ${s.usage.limit.toLocaleString()} tok · 到 80% 自动压缩` : "上下文 0%"}>
-                  <Canvas w={14} h={Math.max(24, u.compH - 20)} draw={(x) => drawVial(x, 14, Math.max(24, u.compH - 20), t, ctxPct / 100, busy)} />
+                  <Canvas w={14} h={Math.max(24, u.compH - 20)} draw={(x) => drawVial(x, 14, Math.max(24, u.compH - 20), t, ctxPct / 100, busy)} deps={ctxPct > 0 ? [t, ctxPct, busy] : NO_DEPS} />
                 </span>
                 <div className="cin">
                 <textarea ref={ta} className="ph" value={text} placeholder={ph} rows={1}
@@ -1362,7 +1391,7 @@ export function App() {
                     <Icon name="model" size={13} />
                     <span style={{ opacity: modelIn, display: "inline-block", transform: `translateY(${(1 - modelIn) * 4}px)` }}>{model}</span>
                   </button>
-                  <button className={"pill" + (ps > 0.01 ? " hot" : "")} onClick={() => (u.pop.open ? closePop() : openPop())}><Canvas w={18} h={12} draw={(x) => drawMini(x, lv)} />{LEVELS[li]![0]}</button>
+                  <button className={"pill" + (ps > 0.01 ? " hot" : "")} onClick={() => (u.pop.open ? closePop() : openPop())}><Canvas w={18} h={12} draw={(x) => drawMini(x, lv)} deps={[lv]} />{LEVELS[li]![0]}</button>
                   {s.changes.length > 0 && <span className="pill ctx"><Icon name="at" size={12} />{basename(s.changes[0]!.path)}{s.changes.length > 1 && <span className="mute"> +{s.changes.length - 1}</span>}</span>}
                   {busy && text.trim() && <>
                     <button className="pill" onClick={() => sendText(text, { queue: true })} title={"排队：当前回合结束后作为新回合发送" + (uiPrefs.busySend === "queue" ? "（回车）" : "（Alt+回车）")}>排队</button>
@@ -1466,7 +1495,7 @@ export function App() {
       <div id="wtag" style={{ opacity: wtagV, transform: REC ? `translate(${u.cur.x}px,${u.cur.y - 6}px)` : `translate(${WIN_INSET.side + splitX}px,${WIN_INSET.top + 52}px) ${glowSide === "right" ? "translateX(-100%) translateX(-8px)" : "translateX(8px)"}` }}>{wtagText}</div>
       {REC && <>
         <div id="ripple" style={{ opacity: rip ? (1 - rip) * 0.8 : 0, transform: `translate(${u.cur.x}px,${u.cur.y}px) scale(${0.4 + (rip ?? 0)})` }} />
-        <Canvas className="gcur" w={cursorKind === "resize" ? 22 : 18} h={24} draw={(x) => drawCursor(x, cursorKind)} style={{ opacity: cursorV, transform: `translate(${u.cur.x - (cursorKind === "resize" ? 11 : 0)}px,${u.cur.y - (cursorKind === "resize" ? 8 : 0)}px)` }} />
+        <Canvas className="gcur" w={cursorKind === "resize" ? 22 : 18} h={24} draw={(x) => drawCursor(x, cursorKind)} deps={[cursorKind]} style={{ opacity: cursorV, transform: `translate(${u.cur.x - (cursorKind === "resize" ? 11 : 0)}px,${u.cur.y - (cursorKind === "resize" ? 8 : 0)}px)` }} />
       </>}
       <Toasts right={Math.round(R) + 16} items={openError ? [...toasts, { id: -1, text: openError, err: true, action: { label: "新对话", run: newChat } }] : toasts}
         onClose={(id) => { if (id === -1) setOpenError(""); else setToasts((l) => l.filter((x) => x.id !== id)); }} />

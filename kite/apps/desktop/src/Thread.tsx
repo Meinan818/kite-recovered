@@ -419,3 +419,45 @@ function TurnViewInner({
 }
 /** memo：props 不变就跳过重渲染（不再传每帧变化的 t，最新回合也只在它的数据变了时重画） */
 export const TurnView = memo(TurnViewInner);
+
+/* ---------------- 回合列表（第 4 步：单独 memo） ---------------- */
+const NO_CHANGES: FileChange[] = [];
+export interface TurnListProps {
+  turns: Turn[];
+  /** 最多渲染最近多少个回合（更早的折叠成一行；往上翻一页页加） */
+  limit: number;
+  onMore: () => void;
+  changes: FileChange[];
+  changesAt?: number;
+  browser?: { url: string; image: string; at: number };
+  waiting: boolean;
+  ui: TurnUI;
+  onRevert: () => void;
+  onView: () => void;
+  onCommit: () => void;
+  onFork: (turnIndex: number) => void;
+  onBrowser?: () => void;
+  effort: number;
+}
+/**
+ * 回合列表单独 memo：App 每次渲染（动画窗口里逐帧、桌宠/输入框状态变化）不再把几千个回合元素重新 map 一遍，
+ * 只有回合数据、窗口大小、最新回合要用的改动/审批/思考强度变了才重算。
+ */
+export const TurnList = memo(function TurnList({ turns, limit, onMore, changes, changesAt, browser, waiting, ui, onRevert, onView, onCommit, onFork, onBrowser, effort }: TurnListProps) {
+  const win = visibleWindow(turns.length, limit, false);
+  return (
+    <>
+      {win.hidden > 0 && <button className="fold" onClick={onMore}>更早 {win.hidden} 个回合已折叠 · 点击展开</button>}
+      {turns.slice(win.start).map((turn, j) => {
+        const i = win.start + j;
+        const latest = i === turns.length - 1;
+        return (
+          <TurnView key={turn.id} turn={turn} latest={latest}
+            changes={latest ? changes : NO_CHANGES} changesAt={changesAt} browser={latest ? browser : undefined} waiting={latest && waiting}
+            ui={ui}
+            onRevert={onRevert} onView={onView} onCommit={onCommit} onFork={onFork} onBrowser={onBrowser} turnIndex={i} effort={latest ? effort : 2} />
+        );
+      })}
+    </>
+  );
+});

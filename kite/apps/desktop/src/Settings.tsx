@@ -266,7 +266,7 @@ function control(id: string, p: SettingsProps): { ctl?: ReactNode; below?: React
           <div className="kout">
             {MINI_PERSONA.map((m, i) => (
               <div key={m} className={"kout-r" + (i >= pet.minis ? " off" : "")}>
-                <Canvas w={MINI_PREVIEW.w} h={MINI_PREVIEW.h} className="kout-pv" style={{ width: MINI_PREVIEW.w * MINI_PREVIEW.scale, height: MINI_PREVIEW.h * MINI_PREVIEW.scale }} draw={(x) => drawMiniPreview(x, m, pet.outfits[m])} />
+                <Canvas w={MINI_PREVIEW.w} h={MINI_PREVIEW.h} className="kout-pv" style={{ width: MINI_PREVIEW.w * MINI_PREVIEW.scale, height: MINI_PREVIEW.h * MINI_PREVIEW.scale }} draw={(x) => drawMiniPreview(x, m, pet.outfits[m])} deps={[m, pet.outfits[m]]} />
                 <span className="kout-n">{MINI_NAME[m]}{i >= pet.minis && <small>没出场</small>}</span>
                 <Seg label={`${MINI_NAME[m]}换装`} items={OUTFITS.map((o) => [o, OUTFIT_NAME[o]] as const)} value={pet.outfits[m]} onPick={(o) => setPet({ outfits: { ...pet.outfits, [m]: o } })} />
               </div>

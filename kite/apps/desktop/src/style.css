@@ -3514,20 +3514,28 @@ button.ib:hover {
   height: 24px;
   padding: 0 6px;
   border-radius: 7px;
-  color: var(--t3);
+  /* 平时用透明字色藏起来，不用 opacity:0（第 4 步）：opacity<1 会让每个回合的这个按钮各自成一个绘制层，
+     长对话里几百层，滚动时每帧的命中测试 / 合成提交都随回合数变贵（4× 降速下主线程 78%→43%）。
+     悬停时仍是 opacity .7 + --t3，和以前同一个终态 */
+  color: transparent;
   font-size: 15px;
   line-height: 1;
-  opacity: 0;
   transition: opacity 0.15s, background 0.15s, color 0.15s;
 }
-.turn:hover .turnfork,
+/* 滚动中（.scroll.scrolling，停手 150ms 后去掉，见 App.tsx markScrolling）经过光标的回合不起淡入淡出 */
+.scroll:not(.scrolling) .turn:hover .turnfork,
 .turnfork:focus-visible {
   opacity: 0.7;
+  color: var(--t3);
 }
 .turnfork:hover {
   opacity: 1;
   color: var(--t2);
   background: var(--s1);
+}
+/* 上面那条悬停规则带了字色、选择器更具体，这里把按钮自身悬停时的字色补回 --t2（不透明度仍按旧规则是 .7） */
+.scroll:not(.scrolling) .turn:hover .turnfork:hover {
+  color: var(--t2);
 }
 .sessfork {
   flex: none;

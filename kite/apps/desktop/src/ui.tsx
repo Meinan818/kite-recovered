@@ -19,13 +19,22 @@ export function Rich({ text }: { text: string }) {
   return <>{out}</>;
 }
 
-/** 每次渲染都重画的小画布（界面按事件渲染：只在内容变了时重画，不再每帧） */
-export function Canvas({ w, h, draw, className, style }: { w: number; h: number; draw: (x: CanvasRenderingContext2D) => void; className?: string; style?: CSSProperties }) {
+/**
+ * 像素小画布。deps 给了就只在 deps（和尺寸）变了时重画——App 每渲染一次，以前所有小画布都要
+ * getContext + clear + 重画一遍，软件 GPU 下每块画布每次都是一次命令缓冲 flush（2026-12-12 第 4 步实测：
+ * 回合收尾时 4× 降速下这几块小画布吃掉 ~15 帧）。不给 deps 保持旧行为（每次渲染都重画）。
+ */
+export function Canvas({ w, h, draw, deps, className, style }: { w: number; h: number; draw: (x: CanvasRenderingContext2D) => void; deps?: readonly unknown[]; className?: string; style?: CSSProperties }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const fn = useRef(draw); fn.current = draw;
+  const last = useRef<readonly unknown[] | null>(null);
   useLayoutEffect(() => {
     const c = ref.current; if (!c) return;
     const dpr = Math.max(1, Math.round(window.devicePixelRatio || 1));
+    const key = deps ? [w, h, dpr, ...deps] : null;
+    const prev = last.current;
+    if (key && prev && prev.length === key.length && key.every((v, i) => Object.is(v, prev[i]))) return;
+    last.current = key;
     if (c.width !== w * dpr || c.height !== h * dpr) { c.width = w * dpr; c.height = h * dpr; }
     const x = c.getContext("2d")!; x.setTransform(dpr, 0, 0, dpr, 0, 0); x.imageSmoothingEnabled = false; x.clearRect(0, 0, w, h);
     fn.current(x);

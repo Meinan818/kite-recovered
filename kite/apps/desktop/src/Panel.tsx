@@ -217,7 +217,7 @@ function BrowserView({ browser, browsing, t, demo }: Pick<PanelProps, "browser" 
         {browser ? <img src={src} alt="" draggable={false} /> : <Empty icon="globe" title="还没有打开网页" sub={demo ? "Kite 用浏览器复现、验证时，画面会实时出现在这里" : "让 Kite 用 browser_open 打开网页，或点命令面板里的「浏览器」；真实截图会出现在这里"} />}
         {browser && browsing && (
           <div className="agentTag kpulse">
-            <Canvas w={13} h={8} draw={(x) => drawGrid(x, CRAB.idle!, 0, 0, 1, CRAB_MAP)} />Kite 正在操作
+            <Canvas w={13} h={8} draw={(x) => drawGrid(x, CRAB.idle!, 0, 0, 1, CRAB_MAP)} deps={[]} />Kite 正在操作
           </div>
         )}
       </div>

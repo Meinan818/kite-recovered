@@ -19,9 +19,18 @@ export function petAgentOf(s: State): PetAgent {
 }
 
 /** 出错次数（失败的步骤 + 以出错结束的回合；用户自己拒绝审批导致的“失败”不算）、完成次数。数字变了就发一次 pulse */
+const pulseCache = new WeakMap<object, { deny: number | undefined; v: { errors: number; done: number } }>();
 export function petPulses(s: State): { errors: number; done: number } {
-  let errors = 0, done = 0;
   const deny = s.approvalDone && !s.approvalDone.allow ? s.approvalDone.doneAt : undefined;
+  // 同一份 turns（且拒绝时刻相同）只算一次：App 每次渲染都要，长会话 5000 回合逐个遍历太贵（第 4 步）
+  const hit = pulseCache.get(s.turns);
+  if (hit && hit.deny === deny) return hit.v;
+  const v = countPulses(s, deny);
+  pulseCache.set(s.turns, { deny, v });
+  return v;
+}
+function countPulses(s: State, deny: number | undefined): { errors: number; done: number } {
+  let errors = 0, done = 0;
   for (const t of s.turns) {
     for (const x of t.steps) if (x.done && !x.ok && !(deny !== undefined && x.finishedAt !== undefined && Math.abs(x.finishedAt - deny) < 1)) errors++;
     if (t.finished && t.reason === "error") errors++;

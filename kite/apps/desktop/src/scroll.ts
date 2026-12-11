@@ -65,6 +65,14 @@ export function lerpSettled(current: number, target: number, eps = LERP_EPS): bo
 }
 
 /**
+ * 写回 scrollTop 后没动（浏览器按整数像素存，小于 1px 的增量被吞掉）且还没到位：算卡住，调用方直接贴到 target。
+ * 不处理的话离底 1–2px 时 lerp 永远逼近不了，rAF 每帧写一次 scrollTop 停不下来。
+ */
+export function lerpStalled(before: number, after: number, target: number, eps = LERP_EPS): boolean {
+  return !lerpSettled(after, target, eps) && Math.abs(after - before) < 0.5;
+}
+
+/**
  * 一步 lerp：从 current 朝 target 走 dtMs 毫秒。
  * 不过冲、单调逼近；dt 异常（负数 / 0）时原地不动（已到位则直接吸附）。
  */
