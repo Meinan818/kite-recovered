@@ -34,6 +34,9 @@ import { liveAppend, setLiveGrow } from "./live.ts";
 import { PetSettingsPop } from "./PetSettings.tsx";
 import { ModelService } from "./ModelService.tsx";
 import { isComposingKey } from "./keys.ts";
+import { layers, routeKey, pushToast, type ToastItem } from "./overlay.ts";
+import { Menu, Dialog, usePresence, type MenuEntry } from "./Menu.tsx";
+import { Toasts } from "./Toast.tsx";
 import { openSessionUrl, switchProjectUrl, stripSetupParam, sessionCreateCommand, forkSessionBody, pickModel as chooseModel, urlModel, parseLastModel } from "./nav.ts";
 import { ACCESS_INFO, ACCESS_ORDER, accessOf, type Access } from "./access.ts";
 import { decideSend, nextSandboxMode, normalizeSkills, withSkillsAppendix, SANDBOX_LABEL, GOAL_STATUS_LABEL } from "./extras.ts";
@@ -72,7 +75,6 @@ interface UI {
   cur: { x: number; y: number; at: number; shown: number; downs: number[] };
   expanded: Set<string>; folds: Map<string, { open: boolean; at: number }>;
   queue: Timed[]; seq: number; demo?: DemoRun; focusFile?: string;
-  toast?: { text: string; at: number; err?: boolean };
   winW: number; chatH: number; dockH: number; compH: number;
   /** 滚动锚定：stick=贴底跟随新内容；distBottom=当前距底 px；progTop=lerp 上次自己写的 scrollTop（区分程序滚动与用户滚动） */
   stick: boolean; distBottom: number; progTop: number; prevTop: number; scrollRaf: number; scrollLast: number;
@@ -108,15 +110,23 @@ export function App() {
   const retryRef = useRef<() => void>(() => {});
   const [canSaveKey, setCanSaveKey] = useState(false);
   const [accessOpen, setAccessOpen] = useState(false);
+  const accessBtn = useRef<HTMLButtonElement>(null);
+  /** 右下角通知（最多 3 条，普通 8 秒、错误常驻） */
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const toastSeq = useRef(0);
   const [realSessions, setRealSessions] = useState<{ id: string; title: string; cwd: string; savedAt?: number; turns?: number }[]>([]);
   const [realTree, setRealTree] = useState<string[]>([]);
   const [closedProjects, setClosedProjects] = useState<Set<string>>(new Set());
-  const [sessMenu, setSessMenu] = useState<{ id: string; name: string; x: number; y: number } | undefined>(undefined);
+  /** 会话菜单：⋯ 按钮（anchor）或右键（at）打开，内容一样 */
+  const [sessMenu, setSessMenu] = useState<{ id: string; name: string; anchor?: HTMLElement; at?: { x: number; y: number } } | undefined>(undefined);
   const [sessDialog, setSessDialog] = useState<
     | { kind: "rename"; id: string; name: string; value: string }
     | { kind: "delete"; id: string; name: string }
     | undefined
   >(undefined);
+  const lastSessMenu = useRef(sessMenu); if (sessMenu) lastSessMenu.current = sessMenu;
+  /** 对话框关掉后多留 120ms 播退场 */
+  const [dlgShown] = usePresence(sessDialog, 120);
   // 右栏闭环状态：文件查看器 / 用户终端 / autoVerify（默认开）
   const [fileView, setFileView] = useState<{ path: string; content?: string; size?: number; binary?: boolean; truncated?: boolean; error?: string; loading?: boolean } | undefined>(undefined);
   const [userTerm, setUserTerm] = useState<{ command: string; output: string; running: boolean; exitCode?: number | null } | undefined>(undefined);
@@ -185,7 +195,7 @@ export function App() {
   const onNight = useRef((n: number) => { document.documentElement.style.setProperty("--pet-night", String(n)); }).current;
   const save = () => { if (!DEMO) localStorage.setItem("kite.layout", JSON.stringify(u.layout)); };
   const act = () => { u.lastAct = now(); u.sleepAt = undefined; kick(1200); };
-  const toast = (text: string, err = false) => { u.toast = { text, at: now(), err }; kick(2000); };
+  const toast = (text: string, err = false) => { const id = ++toastSeq.current; setToasts((l) => pushToast(l, { id, text, err })); };
   const setTab = (i: TabIx, at = now(), manual = false) => { if (u.tab !== i) { u.tab = i; u.tabAt = at; } if (manual) u.manualTab = true; };
 
   /* ---------- 滚动锚定：贴底才跟随，跟随用 rAF lerp 平滑逼近，不再每帧硬 snap ---------- */
@@ -683,7 +693,6 @@ export function App() {
     if (sRef.current.sandbox !== info.sandbox) send({ type: "sandbox.set", sessionId: sid.current, mode: info.sandbox });
     toast(`权限：${info.label}`);
   };
-  useEffect(() => { if (!accessOpen) return; const f = () => setAccessOpen(false); addEventListener("pointerdown", f); return () => removeEventListener("pointerdown", f); }, [accessOpen]);
   const cycleSandbox = () => {
     act();
     const next = nextSandboxMode(sRef.current.sandbox);
@@ -854,10 +863,9 @@ export function App() {
     const k = (e: KeyboardEvent) => {
       if (isComposingKey(e)) return; // 输入法组词中：回车是选词，不发送/不批准/不确认
       act();
-      if (document.querySelector(".dlg-bg")) {
-        if (e.key === "Escape") { e.preventDefault(); setSessDialog(undefined); }
-        return; // 弹窗自己处理键盘，别让 Ctrl+N 等在背后开新会话
-      }
+      // 浮层栈（菜单 / 对话框）优先：Esc 只关最上面一层，绝不落到审批卡上变成“拒绝”；
+      // 浮层开着时背后的快捷键（Ctrl+N、1/2/3、回车批准……）一律不动作
+      if (routeKey(e.key, layers) === "layer") { if (e.key === "Escape") e.preventDefault(); return; }
       const mod = e.ctrlKey || e.metaKey, key = e.key.toLowerCase();
       if (mod && key === "k") { e.preventDefault(); if (u.pal.open) closePal(); else openPal(); return; }
       if (mod && key === "p") { e.preventDefault(); if (!u.pal.open) openPal(); return; }
@@ -1049,7 +1057,6 @@ export function App() {
   const cursorKind = u.drag || u.hover ? "resize" : "arrow";
   const rip = u.cur.downs.map((a) => prog(t, a, 0.4)).find((p) => p > 0 && p < 1);
   // 轻提示
-  const tv = u.toast ? Math.min(sp(t - u.toast.at, "ui"), 1 - prog(t, u.toast.at + 1.5, 0.3)) : 0;
 
   const sessions = DEMO
     ? DEMO_WORKSPACE.sessions
@@ -1133,35 +1140,37 @@ export function App() {
           <div className="sidein" style={{ width: Math.max(LW0, L), transform: `translateX(${(lk - 1) * 24}px)` }}>
             <div className="brand"><Canvas w={26} h={12} draw={drawLogo} />Kite{DEMO && <span className="demo-badge" title="演示模式：数据和模型都是模拟的">演示</span>}<span className="grow" />
               <button className="ib" style={{ transform: pressS("left") }} onClick={() => toggleSide("left", false)} title="收起左栏 Ctrl+B"><Icon name="sideL" color="currentColor" /></button></div>
-            <button className="newbtn" onClick={newChat}><Icon name="plus" size={14} color="currentColor" />新对话<span className="kbd">Ctrl N</span></button>
-            <button className={"newbtn srch" + (palV > 0.01 ? " on" : "")} onClick={openPal}><Icon name="search" size={14} color="currentColor" />搜索<span className="kbd">Ctrl K</span></button>
+            <button className="newbtn" onClick={newChat}><Icon name="notePencil" size={16} color="currentColor" />新对话<span className="kbd">Ctrl N</span></button>
+            <button className={"newbtn srch" + (palV > 0.01 ? " on" : "")} onClick={openPal}><Icon name="search" size={16} color="currentColor" />搜索<span className="kbd">Ctrl K</span></button>
             <div className="slist">
-              <div className="grp"><span>项目</span><span className="grow" /><button className="grpadd" onClick={() => void pickProject()} title="切换项目文件夹：新会话归属新项目，当前会话保留">＋</button></div>
+              <div className="grp"><span>项目</span><span className="grow" /><button className="grpadd" onClick={() => void pickProject()} title="切换项目文件夹：新会话归属新项目，当前会话保留" aria-label="切换项目文件夹"><Icon name="plusCircle" size={16} color="currentColor" /></button></div>
               {sessionGroups.map((g) => {
                 const open = !closedProjects.has(g.name);
                 return (
                   <div key={g.name} className="pgroup">
                     <button className={"item proj" + (g.name === project ? " on" : "")} onClick={() => setClosedProjects((prev) => { const next = new Set(prev); if (next.has(g.name)) next.delete(g.name); else next.add(g.name); return next; })} title={`${g.name}\n点击展开 / 收起会话`}>
-                      <Icon name="folder" size={14} color="currentColor" /><span className="nm">{g.name}</span>
+                      <Icon name="folder" size={16} color="currentColor" /><span className="nm">{g.name}</span>
                       {g.name === project && <span className="meta">当前</span>}
-                      <Icon name="caretR" size={10} color={THEME.t4} style={{ transform: `rotate(${open ? 90 : 0}deg)` }} />
+                      <Icon name="caretR" size={12} color="currentColor" className={"pchev" + (open ? " open" : "")} />
                     </button>
                     {open && <>
                       {g.name === project && (
-                        <div className="item on">
-                          <span className={"dot" + (busy ? " live kpulse" : "")} />
-                          <span className="nm">{title}</span><span className="meta">{s.approval ? "待批准" : busy ? "运行中" : ""}</span>
-                          {s.changes.length > 0 && <span className="sub"><span className="add">+{addSum}</span> <span className="del">−{delSum}</span></span>}
+                        <div className="item on kenter" aria-current="true">
+                          <span className={"dot" + (s.approval ? " ask" : busy ? " live kpulse" : "")} />
+                          <span className="nm">{title}</span>
+                          <span className="meta">{s.approval ? "待批准" : busy ? "运行中" : s.changes.length > 0 ? <span className="sub"><span className="add">+{addSum}</span> <span className="del">−{delSum}</span></span> : ""}</span>
                         </div>
                       )}
-                      {g.items.map((x) => x.id ? (
-                        <div key={x.id} className="item" title={`${x.name}${x.meta ? ` · ${x.meta}` : ""}`}>
+                      {g.items.map((x, xi) => x.id ? (
+                        <div key={x.id} className={"item kenter" + (sessMenu?.id === x.id ? " menuon" : "")} style={{ animationDelay: `${Math.min(xi, 5) * 20}ms` }} title={`${x.name}${x.meta ? ` · ${x.meta}` : ""}`}
+                          onContextMenu={(e) => { e.preventDefault(); setSessMenu({ id: x.id!, name: x.name, at: { x: e.clientX, y: e.clientY } }); }}>
                           <span className={"dot" + (x.state === "review" ? " rev" : "")} />
                           <button className="nm" style={{ textAlign: "left" }} onClick={() => openSession(x.id!)} title="打开这个会话">{x.name}</button>
-                          <button className="sessfork" onClick={(e) => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); setSessMenu({ id: x.id!, name: x.name, x: Math.min(innerWidth - 188, r.right - 160), y: Math.min(innerHeight - 170, r.bottom + 4) }); }} title="会话操作：重命名 / 删除 / 复制">⋯</button>
+                          <button className="sessfork" aria-haspopup="menu" aria-expanded={sessMenu?.id === x.id}
+                            onClick={(e) => { e.stopPropagation(); const el = e.currentTarget; setSessMenu((m) => m?.id === x.id ? undefined : { id: x.id!, name: x.name, anchor: el }); }} title="会话操作：重命名 / 删除 / 复制（也可右键）"><Icon name="dots" size={16} color="currentColor" /></button>
                         </div>
                       ) : (
-                        <div key={x.name} className="item" title="演示数据">
+                        <div key={x.name} className="item kenter" title="演示数据">
                           <span className={"dot" + (x.state === "review" ? " rev" : "")} /><span className="nm">{x.name}</span><span className="meta">{x.meta}</span>
                         </div>
                       ))}
@@ -1171,11 +1180,11 @@ export function App() {
               })}
               {DEMO && <>
                 <div className="grp"><span>其他项目</span></div>
-                {DEMO_WORKSPACE.projects.map((p) => <div key={p.name} className="item proj"><Icon name="folder" size={14} color="currentColor" /><span className="nm">{p.name}</span></div>)}
+                {DEMO_WORKSPACE.projects.map((p) => <div key={p.name} className="item proj"><Icon name="folder" size={16} color="currentColor" /><span className="nm">{p.name}</span></div>)}
               </>}
               <div className="grow" />
             </div>
-            <button className="sfoot" title={DEMO ? "桌宠设置（Ctrl+,）" : "设置：模型服务等（Ctrl+,）"} onClick={(e) => { e.stopPropagation(); openSettings(); }}><Icon name="gear" size={14} color="currentColor" />设置</button>
+            <button className="sfoot" title={DEMO ? "桌宠设置（Ctrl+,）" : "设置：模型服务等（Ctrl+,）"} onClick={(e) => { e.stopPropagation(); openSettings(); }}><Icon name="gear" size={16} color="currentColor" />设置</button>
           </div>
         </aside>
 
@@ -1392,14 +1401,12 @@ export function App() {
                 <button className="fx petpill" title="清除目标，不再自动续跑" onClick={() => goalCmd("clear")}>清除目标</button>
               </>}
               <span className="accesswrap">
-                <button className={"fx petpill" + (accessOpen ? " on" : "")} title={`权限：${ACCESS_INFO[access].desc}`} onClick={(e) => { e.stopPropagation(); setAccessOpen((v) => !v); }}><Icon name="lock" size={11} />{ACCESS_INFO[access].label}<Icon name="caretD" size={10} color="currentColor" /></button>
-                {accessOpen && (
-                  <div className="accessmenu" onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation() /* 全局 pointerdown 会先关菜单，导致点不中选项 */}>
-                    {ACCESS_ORDER.map((a) => (
-                      <button key={a} className={a === access ? "on" : ""} onClick={() => setAccess(a)}>{a === access ? "✓ " : ""}{ACCESS_INFO[a].label}{a === "auto" ? "（默认）" : ""}<small>{ACCESS_INFO[a].desc}</small></button>
-                    ))}
-                  </div>
-                )}
+                <button ref={accessBtn} className={"fx petpill" + (accessOpen ? " on" : "")} title={`权限：${ACCESS_INFO[access].desc}`} aria-haspopup="menu" aria-expanded={accessOpen}
+                  onClick={(e) => { e.stopPropagation(); setAccessOpen((v) => !v); }}
+                  onKeyDown={(e) => { if (!accessOpen && (e.key === "ArrowUp" || e.key === "ArrowDown")) { e.preventDefault(); e.stopPropagation(); setAccessOpen(true); } }}><Icon name="lock" size={11} />{ACCESS_INFO[access].label}<Icon name="caretD" size={10} color="currentColor" /></button>
+                {/* 统一菜单：Esc 只关菜单（审批在等时也绝不当成“拒绝”），↑↓ Enter 可达，点外面关 */}
+                <Menu open={accessOpen} anchor={accessBtn.current} prefer="up" className="accessmenu2" width={300} onClose={() => setAccessOpen(false)}
+                  items={ACCESS_ORDER.map((a) => ({ id: a, label: ACCESS_INFO[a].label + (a === "auto" ? "（默认）" : ""), sub: ACCESS_INFO[a].desc, checked: a === access, run: () => setAccess(a) }))} />
               </span>{branch && <span className="fx"><Icon name="branch" size={11} />{branch}</span>}
             </div>
           </div>
@@ -1444,39 +1451,37 @@ export function App() {
         {(["Ctrl", K?.k ?? "B"] as const).map((c, i) => <span key={i} className={"cap" + (capDown ? " dn" : "")}>{c}</span>)}<span>{K?.label}</span>
       </div>
       <div id="wtag" style={{ opacity: wtagV, transform: REC ? `translate(${u.cur.x}px,${u.cur.y - 6}px)` : `translate(${WIN_INSET.side + splitX}px,${WIN_INSET.top + 52}px) ${glowSide === "right" ? "translateX(-100%) translateX(-8px)" : "translateX(8px)"}` }}>{wtagText}</div>
-      {u.toast && tv > 0.001 && <div className="toast" style={{ opacity: tv, transform: `translateX(-50%) translateY(${(1 - Math.min(1, tv)) * -10}px)` }}><Icon name={u.toast.err ? "warning" : "checkCircle"} size={13} color={u.toast.err ? THEME.del : THEME.t2} /><Rich text={u.toast.text} /></div>}
       {REC && <>
         <div id="ripple" style={{ opacity: rip ? (1 - rip) * 0.8 : 0, transform: `translate(${u.cur.x}px,${u.cur.y}px) scale(${0.4 + (rip ?? 0)})` }} />
         <Canvas className="gcur" w={cursorKind === "resize" ? 22 : 18} h={24} draw={(x) => drawCursor(x, cursorKind)} style={{ opacity: cursorV, transform: `translate(${u.cur.x - (cursorKind === "resize" ? 11 : 0)}px,${u.cur.y - (cursorKind === "resize" ? 8 : 0)}px)` }} />
       </>}
-      {openError && <div className="toast err" style={{ transform: "translateX(-50%)" }}><Icon name="warning" size={13} color={THEME.del} /><Rich text={openError} /><button className="chip" onClick={newChat}>新对话</button></div>}
+      <Toasts right={Math.round(R) + 16} items={openError ? [...toasts, { id: -1, text: openError, err: true, action: { label: "新对话", run: newChat } }] : toasts}
+        onClose={(id) => { if (id === -1) setOpenError(""); else setToasts((l) => l.filter((x) => x.id !== id)); }} />
       {msvcOpen && <ModelService models={modelList} base={params.get("server") ?? "http://127.0.0.1:4317"} token={params.get("token") ?? undefined} canSaveKey={canSaveKey}
         onClose={() => setMsvcOpen(false)}
         onSaved={() => { if (!sid.current) retryRef.current(); else void fetch(`${params.get("server") ?? "http://127.0.0.1:4317"}/api/models${params.get("token") ? `?token=${encodeURIComponent(params.get("token")!)}` : ""}`).then((r) => r.json()).then((j: { models?: { provider: string; model: string }[] }) => setModelList(j.models ?? [])).catch(() => {}); setTimeout(() => setMsvcOpen(false), 900); }}
         onMore={window.kite ? () => { setMsvcOpen(false); setSetupOpen(true); } : undefined}
         onPet={() => { setMsvcOpen(false); openPset(); }} />}
       {setupOpen && <Setup onClose={closeSetup} appearance={{ seasonal: petPrefs.weather, onSeasonal: (on) => savePetPrefs({ ...petPrefs, weather: on }) }} />}
-      {sessMenu && (
-        <div className="sessmenu-bg" onClick={() => setSessMenu(undefined)}>
-          <div className="sessmenu" style={{ left: sessMenu.x, top: sessMenu.y }} onClick={(e) => e.stopPropagation()}>
-            <div className="smname" title={sessMenu.name}>{sessMenu.name}</div>
-            <button onClick={() => { const m = sessMenu; setSessMenu(undefined); openSession(m.id); }}>打开</button>
-            <button onClick={() => { const m = sessMenu; setSessMenu(undefined); setSessDialog({ kind: "rename", id: m.id, name: m.name, value: m.name }); }}>重命名</button>
-            <button onClick={() => { const m = sessMenu; setSessMenu(undefined); forkSession(m.id); }}>复制为新会话</button>
-            <button className="danger" onClick={() => { const m = sessMenu; setSessMenu(undefined); setSessDialog({ kind: "delete", id: m.id, name: m.name }); }}>删除</button>
-          </div>
-        </div>
-      )}
-      {sessDialog && (
-        <div className="dlg-bg" onClick={() => setSessDialog(undefined)}>
-          <div className="dlg" onClick={(e) => e.stopPropagation()}>
-            {sessDialog.kind === "rename" ? <>
+      {(() => {
+        const m = sessMenu ?? lastSessMenu.current;
+        const items: MenuEntry[] = m ? [
+          { id: "open", label: "打开", icon: "chat", run: () => openSession(m.id) },
+          { id: "rename", label: "重命名", icon: "edit", run: () => setSessDialog({ kind: "rename", id: m.id, name: m.name, value: m.name }) },
+          { id: "fork", label: "复制为新会话", icon: "copy", run: () => forkSession(m.id) },
+          "sep",
+          { id: "del", label: "删除", icon: "trash", danger: true, run: () => setSessDialog({ kind: "delete", id: m.id, name: m.name }) },
+        ] : [];
+        return <Menu open={!!sessMenu} anchor={m?.anchor} at={m?.at} align={m?.anchor ? "end" : "start"} title={m?.name} width={200} items={items} onClose={() => setSessMenu(undefined)} />;
+      })()}
+      {dlgShown && (
+        <Dialog open={!!sessDialog} onClose={() => setSessDialog(undefined)} dismissOnBackdrop={dlgShown.kind !== "delete"} label={dlgShown.kind === "rename" ? "重命名会话" : "删除会话"}>
+            {((sessDialog: NonNullable<typeof dlgShown>) => sessDialog.kind === "rename" ? <>
               <b>重命名会话</b>
               <input autoFocus value={sessDialog.value} maxLength={120}
                 onChange={(e) => setSessDialog({ ...sessDialog, value: e.target.value })}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.nativeEvent.isComposing) { const d = sessDialog; setSessDialog(undefined); renameSession(d.id, d.value); }
-                  if (e.key === "Escape") setSessDialog(undefined);
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing && sessDialog.value.trim()) { const d = sessDialog; setSessDialog(undefined); renameSession(d.id, d.value); }
                 }} />
               <div className="dlgbtns">
                 <button className="b sm" onClick={() => setSessDialog(undefined)}>取消</button>
@@ -1487,11 +1492,10 @@ export function App() {
               <p>删除「{sessDialog.name}」？这会删除存盘和冻结快照，不可恢复。</p>
               <div className="dlgbtns">
                 <button className="b sm" onClick={() => setSessDialog(undefined)}>取消</button>
-                <button className="b sm danger" onClick={() => { const d = sessDialog; setSessDialog(undefined); deleteSession(d.id, d.name); }}>删除</button>
+                <button className="b sm danger" autoFocus onClick={() => { const d = sessDialog; setSessDialog(undefined); deleteSession(d.id, d.name); }}>删除</button>
               </div>
-            </>}
-          </div>
-        </div>
+            </>)(dlgShown)}
+        </Dialog>
       )}
     </>
   );

@@ -2513,7 +2513,7 @@ button:focus-visible {
   box-shadow:
     var(--sh-pop),
     0 80px 160px #00000059;
-  border-radius: var(--r-win);
+  border-radius: var(--r-md); /* 原 --r-win 不存在 → 直角；统一浮层 12px */
 }
 .pal:before {
   display: none;
@@ -3908,7 +3908,7 @@ button.item.on:hover { background: var(--s2); color: var(--t1); }
 .dlg b { font-size: 13px; color: var(--t1); }
 .dlg p { margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--t2); }
 .dlg input { height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; outline: none; background: var(--s1); color: var(--t1); font-size: 13px; }
-.dlg input:focus { border-color: var(--acc); }
+.dlg input:focus { border-color: var(--accent); } /* 原 --acc 不存在 → 聚焦无反馈 */
 .dlgbtns { display: flex; justify-content: flex-end; gap: 8px; }
 .dlgbtns .b.sm { height: 28px; padding: 0 12px; }
 .dlgbtns .b.danger { color: var(--del); }
@@ -4370,3 +4370,129 @@ button.item.on:hover { background: var(--s2); color: var(--t1); }
 .pshot .ps-img img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: center 45%; }
 .pshot .ps-url { display: flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; font: 11px/24px var(--mono); color: var(--t3); border-top: 1px solid var(--line); white-space: nowrap; overflow: hidden; }
 .pshot .ps-url span { overflow: hidden; text-overflow: ellipsis; }
+
+/* ====================================================================================
+ * 2026-12-12 ui-unify 第 1 步（design/interaction.md §1、§2、§4、§5）：放最后，覆盖前面历史层。
+ * 侧栏照主界面标杆：行 13.5px 高 30 圆角 8、图标 16px Phosphor、悬停 s1→s2、只有当前会话一个选中态（s3）；
+ * 统一菜单 / 对话框 / toast 的进出场；只动 transform / opacity；无 backdrop-filter、无动画阴影。
+ * ==================================================================================== */
+.sidein { font-size: 13.5px; gap: 2px; }
+.newbtn, .side .item, .side .item.proj, .sfoot {
+  height: 30px; min-height: 30px; padding: 0 10px; gap: 8px; border-radius: 8px;
+  font: 13.5px/20px var(--sans); box-shadow: none;
+  transition: background-color 150ms linear, color 150ms linear;
+}
+.newbtn { color: var(--t2); background: transparent; }
+.newbtn.srch { color: var(--t2); }
+.newbtn:hover, .newbtn.on { background: var(--s2); color: var(--t1); }
+.newbtn svg, .sfoot svg, .side .item.proj > svg:first-child { color: var(--t3); transition: color 150ms linear; }
+.newbtn:hover svg, .sfoot:hover svg, .side .item.proj:hover > svg:first-child { color: var(--t1); }
+.newbtn .kbd { font: 12px var(--mono); color: var(--t4); background: none; box-shadow: none; padding: 0; }
+.side .grp { height: 28px; padding: 0 4px 0 10px; margin-top: 8px; font-size: 11.5px; font-weight: 500; color: var(--t3); letter-spacing: 0.2px; }
+.grpadd { width: 22px; height: 22px; display: flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--t4); transition: background-color 150ms linear, color 150ms linear; }
+.grpadd:hover { color: var(--t1); background: var(--s2); }
+.side .item { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto auto; column-gap: 8px; row-gap: 0; align-items: center; color: var(--t2); }
+.side .item.proj { grid-template-columns: 16px minmax(0, 1fr) auto 12px; }
+.side .item:hover, .side .item.menuon { background: var(--s2); color: var(--t1); }
+/* 唯一的选中态：当前会话。项目行“当前”只把文字提亮，不给底色 */
+.side .item.on { background: var(--s3); color: var(--t1); box-shadow: none; }
+.side .item.proj.on, .pgroup .item.proj.on { background: transparent; color: var(--t1); }
+.side .item.proj.on:hover { background: var(--s2); }
+.side .item .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit; font: inherit; }
+.side .item .meta { font: 12px var(--mono); color: var(--t4); white-space: nowrap; }
+.side .item.on .meta { color: var(--t3); }
+.side .item .sub { grid-column: auto; font: 12px var(--mono); }
+.side .item .sub .add { color: var(--add); } .side .item .sub .del { color: var(--del); }
+.side .dot { justify-self: center; width: 6px; height: 6px; border-radius: 50%; background: var(--t4); box-shadow: none; }
+.side .dot.live { background: var(--accent); box-shadow: none; }
+.side .dot.ask { background: var(--accent); }
+.side .dot.rev { background: var(--t3); }
+.pchev { color: var(--t4); transition: transform 200ms var(--ease-out), color 150ms linear; }
+.pchev.open { transform: rotate(90deg); }
+.side .item.proj:hover .pchev { color: var(--t2); }
+.sessfork { width: 22px; height: 22px; display: flex; align-items: center; justify-content: center; margin: 0 -6px 0 0; border-radius: 6px; color: var(--t3); opacity: 0; transition: opacity 150ms linear, background-color 150ms linear, color 150ms linear; }
+.side .item:hover .sessfork, .side .item.menuon .sessfork, .sessfork:focus-visible { opacity: 1; }
+.sessfork:hover, .side .item.menuon .sessfork { color: var(--t1); background: var(--s3); }
+.sfoot { color: var(--t3); background: transparent; margin-top: 6px; }
+.sfoot:hover { color: var(--t1); background: var(--s2); }
+.kenter { animation: k-up 220ms var(--ease-out) both; }
+
+/* ---------- 统一菜单（权限、会话 ⋯ / 右键） ---------- */
+/* 不做 scale：带静态阴影的浮层一缩放，软件光栅下每次开合都要重画阴影层，4× 降速实测掉 1–2 帧；只位移 + 淡入，帧率与改前持平（fps.md） */
+@keyframes km-in { from { opacity: 0; transform: translateY(-4px); } }
+@keyframes km-in-up { from { opacity: 0; transform: translateY(4px); } }
+@keyframes km-out { to { opacity: 0; } }
+@keyframes k-fadeout { to { opacity: 0; } }
+.kmenu {
+  position: fixed; left: -9999px; top: -9999px; z-index: 100; display: flex; flex-direction: column; gap: 2px;
+  min-width: 180px; max-width: 320px; padding: 4px; border-radius: var(--r-md);
+  background: var(--s2); border: 1px solid var(--line-2); box-shadow: var(--sh-pop);
+  white-space: nowrap; animation: km-in 160ms var(--ease-out) both; will-change: transform, opacity;
+}
+.kmenu.up { animation-name: km-in-up; }
+.kmenu.out { animation: km-out 110ms ease-in forwards; }
+.km-title { padding: 6px 10px 4px; font-size: 11.5px; font-weight: 500; color: var(--t3); overflow: hidden; text-overflow: ellipsis; }
+.km-sep { height: 1px; margin: 4px 6px; background: var(--line-2); flex: none; }
+.km-item {
+  display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 10px; border-radius: 8px;
+  font: 13.5px/20px var(--sans); color: var(--t2); text-align: left; outline: none;
+  transition: background-color 150ms linear, color 150ms linear;
+}
+.km-item.two { padding: 6px 10px; align-items: flex-start; }
+.km-item.two .km-ic, .km-item.two .km-ck { margin-top: 2px; }
+.km-item.hl { background: var(--s3); color: var(--t1); }
+.km-item.danger { color: var(--accent); }
+.km-ic { width: 16px; height: 16px; flex: none; color: var(--t3); display: flex; }
+.km-item.hl .km-ic { color: var(--t1); }
+.km-item.danger .km-ic { color: var(--accent); }
+.km-tx { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.km-lb { overflow: hidden; text-overflow: ellipsis; }
+.km-tx small { font-size: 12px; line-height: 18px; color: var(--t3); white-space: normal; }
+.km-kbd { font: 12px var(--mono); color: var(--t4); }
+.km-ck { width: 14px; height: 14px; flex: none; color: var(--t1); display: flex; }
+
+/* ---------- 统一对话框 ---------- */
+@keyframes kdlg-in { from { opacity: 0; transform: scale(0.97); } }
+@keyframes kdlg-out { to { opacity: 0; transform: scale(0.98); } }
+.dlg-bg.kdlg-bg { z-index: 85; background: rgba(0, 0, 0, 0.45); animation: k-fade 160ms var(--ease-out) both; }
+:root.light .dlg-bg.kdlg-bg { background: rgba(20, 24, 40, 0.18); }
+.dlg-bg.kdlg-bg.out { animation: k-fadeout 120ms ease-in forwards; pointer-events: none; }
+.dlg.kdlg { width: 400px; padding: 20px; gap: 14px; border-radius: var(--r-md); animation: kdlg-in 200ms var(--ease-out) both; will-change: transform, opacity; }
+.dlg.kdlg.out { animation: kdlg-out 120ms ease-in forwards; }
+.kdlg b { font-size: 15px; font-weight: 600; color: var(--t1); }
+.kdlg p { font-size: 13px; line-height: 1.6; color: var(--t2); }
+.kdlg input { height: 32px; font-size: 14.5px; border-color: var(--line-2); transition: border-color 150ms linear; }
+.kdlg .dlgbtns { gap: 8px; margin-top: 2px; }
+.kdlg .dlgbtns .b.sm { height: 32px; padding: 0 14px; border-radius: 8px; font-size: 13px; }
+.kdlg .dlgbtns .b.danger { background: var(--accent); color: #1a120e; border-color: transparent; }
+.kdlg .dlgbtns .b.danger:hover { background: var(--accent-hi); }
+.kdlg .dlgbtns .b:focus-visible { outline: 1px solid rgba(var(--fg), 0.35); outline-offset: 2px; }
+
+/* ---------- 右下角 toast ---------- */
+@keyframes kt-in { from { opacity: 0; transform: translateX(12px); } }
+@keyframes kt-out { to { opacity: 0; transform: translateX(12px); } }
+.ktoasts { position: fixed; bottom: 16px; z-index: 90; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; pointer-events: none; }
+.ktoast {
+  pointer-events: auto; display: flex; align-items: flex-start; gap: 10px;
+  width: 320px; padding: 10px 12px; border-radius: var(--r-md);
+  background: var(--s2); border: 1px solid var(--line-2); box-shadow: var(--sh-pop);
+  font: 12.5px/1.6 var(--sans); color: var(--t1); white-space: normal; overflow-wrap: anywhere;
+  animation: kt-in 220ms var(--ease-out) both; will-change: transform, opacity;
+}
+.ktoast.out { animation: kt-out 160ms ease-in forwards; pointer-events: none; }
+.ktoast > svg { margin-top: 2px; }
+.ktoast .kt-tx { flex: 1; min-width: 0; padding-top: 0; }
+.ktoast code { font: 12px var(--mono); background: var(--s3); padding: 0 4px; border-radius: 4px; }
+.ktoast .kt-act { flex: none; height: 24px; padding: 0 10px; border-radius: 6px; font-size: 12px; }
+.kt-x { flex: none; width: 20px; height: 20px; margin: 0 -4px 0 0; display: flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--t3); transition: background-color 150ms linear, color 150ms linear; }
+.kt-x:hover { background: var(--s3); color: var(--t1); }
+
+@media (prefers-reduced-motion: reduce) {
+  .kenter, .kmenu, .kmenu.up, .dlg.kdlg, .ktoast { animation: k-fade 100ms linear both; }
+  .kmenu.out, .dlg.kdlg.out, .ktoast.out, .dlg-bg.kdlg-bg.out { animation: k-fadeout 100ms linear forwards; }
+  .pchev { transition: none; }
+}
+/* 菜单项靠 .hl 底色表示键盘位置，不再叠系统焦点框（button:focus-visible 那条橙框） */
+.kmenu .km-item:focus, .kmenu .km-item:focus-visible { outline: none; box-shadow: none; }
+/* 触发按钮焦点：中性细框，不用橙 */
+.accesswrap > button:focus-visible, .sessfork:focus-visible, .grpadd:focus-visible, .kt-x:focus-visible { outline: 1px solid rgba(var(--fg), 0.3); outline-offset: 1px; box-shadow: none; }
