@@ -35,7 +35,7 @@ test("出错 / 完成计数：失败步骤算出错，用户拒绝审批不算",
 });
 
 test("设置：坏数据回默认，迷你蟹夹在 0–3；动效 auto 跟随系统", () => {
-  assert.deepEqual(parsePrefs("not json"), { pets: true, minis: 3, motion: "auto", weather: false, props: true, ambient: "auto" });
+  assert.deepEqual(parsePrefs("not json"), { pets: true, minis: 3, motion: "auto", weather: false, props: true, ambient: "auto", outfits: { nerd: "none", lazy: "none", buddy: "none" } });
   assert.equal(parsePrefs('{"minis":9}').minis, 3);
   assert.equal(parsePrefs('{"motion":"off","weather":false}').motion, "off");
   assert.equal(effectiveMotion("auto", true), "reduced"); assert.equal(effectiveMotion("auto", false), "full"); assert.equal(effectiveMotion("off", false), "off");

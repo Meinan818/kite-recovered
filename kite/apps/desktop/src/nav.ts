@@ -57,12 +57,12 @@ const same = (a?: ModelRef, b?: ModelRef) => !!a && !!b && a.provider === b.prov
 
 /**
  * 启动时选模型（不再写死 deepseek-flash）：只在内核给的可用清单里选。
- * 顺序：配置里的默认模型 → 地址栏 ?provider&model（桌面壳带的）→ 上次用的（localStorage）→ 清单第一个。
+ * 顺序：设置里选的默认模型（pref）→ 配置里的默认模型 → 地址栏 ?provider&model（桌面壳带的）→ 上次用的（localStorage）→ 清单第一个。
  * 清单为空返回 undefined：界面显示“还没配置模型”并禁用发送。
  */
-export function pickModel(list: ModelRef[], o: { def?: ModelRef | undefined; url?: ModelRef | undefined; last?: ModelRef | undefined } = {}): ModelRef | undefined {
+export function pickModel(list: ModelRef[], o: { pref?: ModelRef | undefined; def?: ModelRef | undefined; url?: ModelRef | undefined; last?: ModelRef | undefined } = {}): ModelRef | undefined {
   if (!list.length) return undefined;
-  for (const want of [o.def, o.url, o.last]) { const hit = list.find((m) => same(m, want)); if (hit) return hit; }
+  for (const want of [o.pref, o.def, o.url, o.last]) { const hit = list.find((m) => same(m, want)); if (hit) return hit; }
   return list[0];
 }
 

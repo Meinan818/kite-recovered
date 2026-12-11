@@ -7,7 +7,7 @@
  */
 
 /* ---------------- 浮层栈 ---------------- */
-export type LayerKind = "menu" | "dialog";
+export type LayerKind = "menu" | "dialog" | "page";
 export interface Layer { id: string; kind: LayerKind; close: () => void }
 
 export function createLayers() {

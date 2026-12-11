@@ -15,7 +15,7 @@
  * （只在 ?ambient=… 调试时打开）。
  */
 import { memo, useEffect, useLayoutEffect, useRef } from "react";
-import { PetWorld, renderPets, setPetSpriteFactory, seasonFor, hourOf, PET_TOKENS_DARK, PET_TOKENS_LIGHT, SH, type PetAgent, type PetSettings, type Season, type Zone } from "@kite/assets";
+import { PetWorld, renderPets, setPetSpriteFactory, seasonFor, hourOf, PET_TOKENS_DARK, PET_TOKENS_LIGHT, SH, type PetAgent, type PetSettings, type Season, type Zone, type MiniPersona } from "@kite/assets";
 import { now } from "./clock.ts";
 import { untilBeat } from "./beat.ts";
 import { MEMORY_KEY, parseMemory } from "./pets.ts";
@@ -44,7 +44,9 @@ const AMBIENT_Q = params.get("ambient") as AmbientMode | null;
 /** 旧氛围层默认关；设置里的 prefs.ambient 不再生效 */
 const ambientMode = (): AmbientMode => AMBIENT_Q ?? "off";
 /** 季节感氛围当前季节（库按日期判断）→ 桌宠世界季节：冬天才有雪帽 / 雪人 / 扑雪 */
-const fxSeason = (): Season => (seasonForDate(new Date()) === "winter" ? "snow" : "none");
+/** 季节偏好（设置 → 外观与桌宠 → 季节）：auto = 按日期 */
+export type SeasonPref = "auto" | "winter" | "spring" | "summer" | "autumn";
+const fxSeason = (pref: SeasonPref = "auto"): Season => ((pref === "auto" ? seasonForDate(new Date()) : pref) === "winter" ? "snow" : "none");
 /** 氛围模式 → 桌宠世界的季节（让桌宠自己也下场：花瓣/萤火/落叶/雪） */
 const petSeasonFor = (mode: AmbientMode): Season =>
   mode === "winter" ? "snow" : mode === "spring" ? "petal" : mode === "summer" ? "firefly" : mode === "autumn" ? "leaf" : "none";
@@ -53,9 +55,11 @@ export const STAGE_PAD = 60, STAGE_H = 240;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Fx = any; type LibPart = any;
 
-interface Props { width: number; /** 长会话忙时低功耗：桌宠/粒子降到 12fps，不和主渲染抢帧 */ lowPower?: boolean; /** 对话已开始：舞台上半截淡出，雪和星星不压在对话文字上 */ fade?: boolean; agent: PetAgent; errors: number; done: number; settings: PetSettings & { ambient?: import("./ambient.ts").AmbientSetting }; light: boolean; rec?: number; onNight?: (n: number) => void }
+/** 右键宠物：贴鼠标的轻量菜单要的信息；tap(1) 摸头 / tap(2) 投喂（和单击 / 双击同一套动作） */
+export interface PetMenuInfo { x: number; y: number; kind: "crab" | "cat" | "mini"; persona: MiniPersona | null; tap: (n: number) => void }
+interface Props { onPetMenu?: (info: PetMenuInfo) => void; season?: SeasonPref; width: number; /** 长会话忙时低功耗：桌宠/粒子降到 12fps，不和主渲染抢帧 */ lowPower?: boolean; /** 对话已开始：舞台上半截淡出，雪和星星不压在对话文字上 */ fade?: boolean; agent: PetAgent; errors: number; done: number; settings: PetSettings & { ambient?: import("./ambient.ts").AmbientSetting }; light: boolean; rec?: number; onNight?: (n: number) => void }
 
-export const PetStage = memo(function PetStage({ width, lowPower, fade, agent, errors, done, settings, light, rec, onNight }: Props) {
+export const PetStage = memo(function PetStage({ onPetMenu, season = "auto", width, lowPower, fade, agent, errors, done, settings, light, rec, onNight }: Props) {
   const lowPowerRef = useRef(lowPower); lowPowerRef.current = lowPower;
   const agentRef = useRef(agent); agentRef.current = agent;
   const fadeRef = useRef(!!fade); fadeRef.current = !!fade;
@@ -85,7 +89,7 @@ export const PetStage = memo(function PetStage({ width, lowPower, fade, agent, e
   if (!wr.current) {
     const mode0 = ambientMode();
     const w = new PetWorld({
-      width: SW, seed: DEMO ? 20261210 : (Date.now() & 0xffffff), settings, extWeather: !AMBIENT_Q, season: SEASON_Q ?? (AMBIENT_Q ? petSeasonFor(mode0) : fxSeason()),
+      width: SW, seed: DEMO ? 20261210 : (Date.now() & 0xffffff), settings, extWeather: !AMBIENT_Q, season: SEASON_Q ?? (AMBIENT_Q ? petSeasonFor(mode0) : fxSeason(season)),
       hour: HOUR_Q ?? (DEMO ? 15.5 : hourOf(new Date())), memory: DEMO ? { kiteStar: params.has("kitestar") } : parseMemory(localStorage.getItem(MEMORY_KEY)),
     });
     w.ambientSnow = mode0 === "winter"; // 调试打开旧氛围层时：冬天由氛围层统一画雪
@@ -103,6 +107,8 @@ export const PetStage = memo(function PetStage({ width, lowPower, fade, agent, e
   /** 宠物联动的小状态：每只宠物上次踩雪的时间、本帧给 PetWorld 的雪片代理 */
   const link = useRef({ step: new Map<unknown, number>(), proxies: [] as { f: unknown; p: LibPart }[] });
   const lightRef = useRef(light); lightRef.current = light;
+  const menuCb = useRef(onPetMenu); menuCb.current = onPetMenu;
+  const seasonRef = useRef(season); seasonRef.current = season;
   const nightCb = useRef(onNight); nightCb.current = onNight;
   const st = useRef({ last: now(), lastDraw: 0, memRev: w.memRev, night: -1, hover: false, zonesAt: 0, rect: null as DOMRect | null, paused: false, ambDraw: 0, onScreen: true });
 
@@ -237,17 +243,22 @@ export const PetStage = memo(function PetStage({ width, lowPower, fade, agent, e
     const dock = cv.current?.parentElement; if (!dock || !fxOn) return;
     const fx = new KiteSeasonalTouches(dock, {
       card: dock.querySelector(".comp") ?? undefined, input: dock.querySelector("textarea") ?? undefined,
-      theme: lightRef.current ? "light" : "dark", zIndex: 5, settingsButton: false, restoreChip: false, contextMenu: true,
+      theme: lightRef.current ? "light" : "dark", zIndex: 5, settingsButton: false, restoreChip: false,
+      // 库自带的右键菜单（隐藏 / 设置… / 选季节）是第四个散落的设置入口：关掉，季节和开关都在 设置 → 外观与桌宠（2026-12-12）
+      contextMenu: false,
       storageKey: DEMO ? null : "kite.seasonal.hidden", reducedMotion: reducedFx, external: true, clock: () => now() * 1000, seed: DEMO ? 20261204 : (Date.now() & 0xffff),
       // 低成本档（2026-12-11 性能）：霜不画在输入框 / 审批卡上、不套亮度滤镜；雪 ≤30 片、30fps；不挂打字雾层
       overlay: false, frostFilter: false, flakeCount: 30, fps: 30, shed: false,
     });
     fx.start(); fxr.current = fx;
+    if (seasonRef.current !== "auto") fx.setSeason(seasonRef.current);
     if (reopened) { fx.resetDismissed(); fx.show(); } // start() 才从 localStorage 读出“已隐藏”，所以在它之后清
     if (DEMO) (window as unknown as { kiteSeason: unknown }).kiteSeason = fx;
     return () => { fx.destroy(); if (fxr.current === fx) fxr.current = null; w.flakes = []; };
   }, [fxOn, reducedFx]);
   useEffect(() => { fxr.current?.setTheme(light ? "light" : "dark"); }, [light]);
+  // 设置里换季节：氛围层换季、桌宠世界跟着换（冬天才有雪帽 / 雪人）
+  useEffect(() => { fxr.current?.setSeason(season); if (!SEASON_Q && !AMBIENT_Q) w.setSeason(fxSeason(season)); }, [season]);
 
   // 尺寸跟着输入框宽度
   useLayoutEffect(() => {
@@ -263,7 +274,7 @@ export const PetStage = memo(function PetStage({ width, lowPower, fade, agent, e
   useEffect(() => {
     const mode = ambientMode();
     w.setSettings(AMBIENT_Q ? { ...settings, weather: mode !== "off" && mode !== "stardust" } : settings);
-    if (!SEASON_Q) w.setSeason(AMBIENT_Q ? petSeasonFor(mode) : fxSeason());
+    if (!SEASON_Q) w.setSeason(AMBIENT_Q ? petSeasonFor(mode) : fxSeason(seasonRef.current));
     AC.f.setMotion(settings.motion);
     if (mode !== AC.mode) { AC.mode = mode; AC.f.setMode(mode); }
     AC.dirty = true;
@@ -334,8 +345,15 @@ export const PetStage = memo(function PetStage({ width, lowPower, fade, agent, e
       e.preventDefault(); e.stopPropagation();
     };
     const leave = () => { if (!down) w.setCursor(-999, -999, false); };
-    addEventListener("pointermove", mv); addEventListener("pointerdown", dn, true); addEventListener("pointerup", up, true); document.addEventListener("pointerleave", leave);
-    return () => { removeEventListener("pointermove", mv); removeEventListener("pointerdown", dn, true); removeEventListener("pointerup", up, true); document.removeEventListener("pointerleave", leave); setCursor(""); };
+    // 右键点到宠物：出桌宠轻量菜单（摸摸 / 投喂 / 换装 / 隐藏 / 桌宠设置…）；点不到照常穿透
+    const ctx = (e: MouseEvent) => {
+      if (!cv.current || !menuCb.current || !w.set.pets) return; const [x, y] = toU(e as PointerEvent);
+      const p = w.hit(x, y); if (!p) return;
+      e.preventDefault(); e.stopPropagation();
+      menuCb.current({ x: e.clientX, y: e.clientY, kind: p.kind, persona: p.persona, tap: (n) => w.tap(p, n) });
+    };
+    addEventListener("pointermove", mv); addEventListener("pointerdown", dn, true); addEventListener("pointerup", up, true); document.addEventListener("pointerleave", leave); addEventListener("contextmenu", ctx, true);
+    return () => { removeEventListener("pointermove", mv); removeEventListener("pointerdown", dn, true); removeEventListener("pointerup", up, true); document.removeEventListener("pointerleave", leave); removeEventListener("contextmenu", ctx, true); setCursor(""); };
   }, []);
 
   // 打字：空闲计时归零；算出光标在上沿上的位置给小猫拨

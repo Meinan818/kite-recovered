@@ -1,11 +1,11 @@
 /**
- * 模型服务设置：预设（DeepSeek/OpenAI/Anthropic/OpenRouter/自定义中转站）填 key 后
+ * 设置 → 模型与引擎 → 模型服务（2026-12-12 起嵌在整页设置里，原来的大卡片弹窗 Setup 已并进去）：预设（DeepSeek/OpenAI/Anthropic/OpenRouter/自定义中转站）填 key 后
  * 拉模型列表勾选保存；已配置的服务可新增、编辑、删除、改默认模型、逐个测试连接。
  * key 由主进程 safeStorage 加密保存；拉列表也走主进程 IPC，key 不回显、不进日志。
  */
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Icon } from "./ui.tsx";
-import { THEME } from "./theme.ts";
+import { Btn, Dropdown, Seg, Toggle } from "./controls.tsx";
 
 interface ProviderStatus {
   id: string; hasKey: boolean; models: string[]; stored: boolean;
@@ -60,11 +60,6 @@ const KIND_OPTIONS: [string, string][] = [
   ["anthropic", "Anthropic Messages"],
 ];
 
-const smallBtn: CSSProperties = {
-  height: 28, padding: "0 10px", borderRadius: 7, background: "var(--s2)",
-  color: "var(--t1)", fontSize: 12, flex: "none",
-};
-const row: CSSProperties = { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" };
 
 /** 设置 → 致谢与许可：第三方组件署名（Prism NOTICE 要求界面可见署名）。改这里要同步 NOTICE / README */
 export const CREDITS: { name: string; by: string; license: string; url: string; note?: string }[] = [
@@ -73,9 +68,8 @@ export const CREDITS: { name: string; by: string; license: string; url: string; 
   { name: "OpenAI Codex", by: "OpenAI", license: "Apache-2.0", url: "https://github.com/openai/codex", note: "后续接入" },
 ];
 
-/** 设置 → 外观：季节感氛围（输入框上方飘雪 / 雪脊 / 框内霜，vendor/seasonal-touches）。不传就不显示这一组 */
-export interface AppearanceProps { seasonal: boolean; onSeasonal: (on: boolean) => void }
-export function Setup({ onClose, appearance }: { onClose: () => void; appearance?: AppearanceProps }) {
+/** 已配置的服务列表 + 新增 / 编辑表单（只在桌面版有：key 走主进程加密保存）。onDone：首次配置完成后（主进程会重载界面） */
+export function ProviderManager({ onDone }: { onDone?: () => void }) {
   const [status, setStatus] = useState<SetupStatus | null>(null);
   const [view, setView] = useState<"manage" | "form">("form");
   const [editing, setEditing] = useState<string | null>(null);
@@ -93,7 +87,6 @@ export function Setup({ onClose, appearance }: { onClose: () => void; appearance
   const [busy, setBusy] = useState("");
   const [err, setErr] = useState("");
   const [ok, setOk] = useState("");
-  const [cwd, setCwd] = useState("");
   const [testMsg, setTestMsg] = useState<Record<string, { ok: boolean; text: string }>>({});
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [defaultPick, setDefaultPick] = useState<Record<string, string>>({});
@@ -113,19 +106,8 @@ export function Setup({ onClose, appearance }: { onClose: () => void; appearance
   useEffect(() => {
     if (!window.kite) return;
     refresh().catch((e) => setErr(String(e)));
-    window.kite.info().then((i) => setCwd(i.cwd)).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  const pickFolder = async () => {
-    if (!window.kite) return;
-    try {
-      const dir = await window.kite.pickFolder();
-      if (dir) setCwd(dir);
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
-    }
-  };
 
   const configured = status?.providers ?? [];
   const checkedModels = fetched.filter((m) => checked.has(m));
@@ -210,7 +192,7 @@ export function Setup({ onClose, appearance }: { onClose: () => void; appearance
     if (r.reloaded) {
       // 主进程已重启内核并重载界面（管理页会重新打开设置），模型选择器随之更新
       setOk(`${doneText}，正在重新加载界面…`);
-      if (status?.needsSetup) setTimeout(onClose, 1200);
+      if (status?.needsSetup && onDone) setTimeout(onDone, 1200);
     } else {
       setOk(r.warning ?? doneText);
       await refresh().catch(() => {});
@@ -318,219 +300,115 @@ export function Setup({ onClose, appearance }: { onClose: () => void; appearance
       return next;
     });
 
+  const presetItems = [...SETUP_PRESETS.map((p) => [p.id, p.id === "anthropic" ? "Anthropic" : p.label] as const), ["custom", "中转站"] as const];
   return (
-    <div className="setup">
-      <div className="setup-card" style={{ maxHeight: "calc(100vh - 48px)", overflowY: "auto" }}>
-        <div className="setup-hd">
-          <div>
-            <h2>{status?.needsSetup ? "接上一个模型" : "模型服务"}</h2>
-            <p>选预设或填中转站地址，填 key 后点「测试连接」拉模型列表勾选。API key 只会用系统加密保存在这台电脑上，不会写进项目。</p>
-          </div>
-          <button className="setup-close" onClick={onClose} title="先看看界面">
-            <Icon name="xLine" size={14} color={THEME.t3} />
-          </button>
-        </div>
+    <div className="kp">
+      {status && !status.canStoreSecrets && <div className="kset-msg warn">这台电脑无法用系统加密保存 key，请改用环境变量，或检查系统凭据服务。</div>}
+      {status?.error && <div className="kset-msg err">{status.error}</div>}
+      {err && <div className="kset-msg err">{err}</div>}
+      {ok && <div className="kset-msg ok">{ok}</div>}
 
-        <div className="setup-section">项目</div>
-        <label>项目文件夹
-          <div className="setup-folder">
-            <span title={cwd}>{cwd || "默认（用户目录）"}</span>
-            <button onClick={() => void pickFolder()}>选择</button>
-          </div>
-        </label>
-        <div className="setup-note" style={{ marginTop: 8 }}>Kite 会在这个文件夹里读写文件、跑命令。</div>
-
-        {appearance && (
-          <>
-            <div className="setup-section">外观</div>
-            <div className="setup-prow">季节感氛围
-              <button className={"tog" + (appearance.seasonal ? " on" : "")} onClick={() => appearance.onSeasonal(!appearance.seasonal)} aria-pressed={appearance.seasonal} title="季节感氛围"><i /></button>
-            </div>
-            <div className="setup-note" style={{ marginTop: 4 }}>输入框上方飘雪、框内结霜，打字融霜、清空吹雪。悬停雪区可“隐藏飘雪”，在这里重新打开。</div>
-          </>
-        )}
-
-        {status && !status.canStoreSecrets && (
-          <div className="setup-warn">这台电脑无法用系统加密保存 key，请改用环境变量，或检查系统凭据服务。</div>
-        )}
-        {status?.error && <div className="setup-err">{status.error}</div>}
-        {err && <div className="setup-err">{err}</div>}
-        {ok && <div className="setup-ok">{ok}</div>}
-
-        {view === "manage" ? (
-          <>
-            <div className="setup-section">已配置的服务{status?.default ? `（默认：${status.default}）` : ""}</div>
-            <div className="setup-list">
-              {configured.map((p) => (
-                <div key={p.id} className="setup-item" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
-                  <div style={row}>
-                    <b>{p.id}</b>
-                    {p.isDefault && <span><Icon name="checkCircle" size={12} color={THEME.t2} /> 默认</span>}
-                    <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={p.baseUrl}>
-                      {p.baseUrl ?? p.kind}{p.hasKey ? "" : " · 缺 key"}
-                    </span>
-                  </div>
-                  <div style={{ wordBreak: "break-all" }}>{p.models.join(" / ") || "还没有模型，点编辑拉取或手动补"}</div>
-                  {testMsg[p.id] && (
-                    <div className={testMsg[p.id]!.ok ? "setup-ok" : "setup-err"} style={{ marginTop: 0 }}>{testMsg[p.id]!.text}</div>
-                  )}
-                  <div style={row}>
-                    <button style={smallBtn} disabled={busy === `test:${p.id}`} onClick={() => void testProvider(p)}>
-                      {busy === `test:${p.id}` ? "测试中…" : "测试连接"}
-                    </button>
-                    <button style={smallBtn} onClick={() => openEdit(p)}>编辑</button>
-                    {p.models.length > 0 && (
-                      <>
-                        <select
-                          aria-label={`${p.id} 默认模型`}
-                          value={defaultPick[p.id] ?? p.defaultModel ?? p.models[0]}
-                          onChange={(e) => setDefaultPick((prev) => ({ ...prev, [p.id]: e.target.value }))}
-                          style={{ width: "auto", maxWidth: 200, height: 28, marginTop: 0, padding: "0 8px", fontSize: 12 }}
-                        >
-                          {p.models.map((m) => <option key={m} value={m}>{m}</option>)}
-                        </select>
-                        <button style={smallBtn} disabled={busy === `default:${p.id}`} onClick={() => void setDefault(p)}>设为默认</button>
-                      </>
-                    )}
-                    <span style={{ flex: 1 }} />
-                    {confirmDelete === p.id ? (
-                      <>
-                        <span>{p.isDefault ? "删掉默认服务？默认会自动改到下一个可用服务。" : "确认删除？"}</span>
-                        <button style={smallBtn} disabled={busy === `remove:${p.id}`} onClick={() => void remove(p)}>
-                          {busy === `remove:${p.id}` ? "删除中…" : "确认删除"}
-                        </button>
-                        <button style={smallBtn} onClick={() => setConfirmDelete(null)}>取消</button>
-                      </>
-                    ) : (
-                      <button style={smallBtn} onClick={() => setConfirmDelete(p.id)}>删除</button>
-                    )}
-                  </div>
+      {view === "manage" ? (
+        <>
+          <div className="kp-list">
+            {configured.map((p) => (
+              <div key={p.id} className="kp-item">
+                <div className="kp-hd">
+                  <b>{p.id}</b>
+                  {p.isDefault && <span className="kp-tag"><Icon name="checkCircle" size={12} color="currentColor" />默认</span>}
+                  <span className="kp-url" title={p.baseUrl}>{p.baseUrl ?? p.kind}{p.hasKey ? "" : " · 缺 key"}</span>
                 </div>
-              ))}
-              {!configured.length && <div className="setup-note">还没有配置任何服务。</div>}
-            </div>
-            <div className="setup-actions">
-              <button className="setup-ghost" onClick={openNew}>+ 新增服务商</button>
-              <span className="grow" />
-              <button className="setup-primary" onClick={onClose}>开始使用</button>
-            </div>
-          </>
-        ) : (
-          <>
-            <div className="setup-section">{editing ? `编辑服务 ${editing}` : "新增模型服务"}</div>
-            <div className="setup-presets" style={{ flexWrap: "wrap" }}>
-              {SETUP_PRESETS.map((p) => (
-                <button key={p.id} className={"setup-preset" + (presetId === p.id ? " on" : "")}
-                  style={{ flex: "1 1 30%" }} onClick={() => pickPreset(p.id)}>{p.label}</button>
-              ))}
-              <button className={"setup-preset" + (presetId === "custom" ? " on" : "")}
-                style={{ flex: "1 1 30%" }} onClick={() => pickPreset("custom")}>自定义中转站</button>
-            </div>
-            <div className="setup-note">
-              {presetId === "custom"
-                ? "中转站：填它给你的接口地址（带不带 /v1 都行，拉列表时会自动试）和 key。"
-                : "预设已自动填好官方地址和接口类型，你只需要填 key，再拉模型列表勾选。"}
-            </div>
-
-            <label>服务名
-              <input value={provider} disabled={!!editing} onChange={(e) => setProvider(e.target.value)} placeholder="my-relay" />
-            </label>
-            <label>接口地址（baseUrl）
-              <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://api.example.com/v1" />
-            </label>
-            <label>接口类型
-              <select value={kind} onChange={(e) => setKind(e.target.value)}>
-                {KIND_OPTIONS.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
-              </select>
-            </label>
-            <label>API key{editing ? "（留空 = 不改已存 key）" : ""}
-              <input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder="sk-..." autoFocus={!editing}
+                <div className="kp-models">{p.models.join(" / ") || "还没有模型，点编辑拉取或手动补"}</div>
+                {testMsg[p.id] && <div className={"kset-msg " + (testMsg[p.id]!.ok ? "ok" : "err")}>{testMsg[p.id]!.text}</div>}
+                <div className="kp-acts">
+                  <Btn disabled={busy === `test:${p.id}`} onClick={() => void testProvider(p)}>{busy === `test:${p.id}` ? "测试中…" : "测试连接"}</Btn>
+                  <Btn onClick={() => openEdit(p)}>编辑</Btn>
+                  {p.models.length > 0 && (
+                    <>
+                      <Dropdown label={`${p.id} 默认模型`} width={260} items={p.models.map((m) => ({ id: m, label: m }))}
+                        value={defaultPick[p.id] ?? p.defaultModel ?? p.models[0]} onPick={(m) => setDefaultPick((prev) => ({ ...prev, [p.id]: m }))} />
+                      <Btn disabled={busy === `default:${p.id}`} onClick={() => void setDefault(p)}>设为默认</Btn>
+                    </>
+                  )}
+                  <span className="grow" />
+                  {confirmDelete === p.id ? (
+                    <>
+                      <span className="kp-ask">{p.isDefault ? "删掉默认服务？默认会改到下一个可用服务" : "确认删除？"}</span>
+                      <Btn disabled={busy === `remove:${p.id}`} onClick={() => void remove(p)}>{busy === `remove:${p.id}` ? "删除中…" : "确认删除"}</Btn>
+                      <Btn onClick={() => setConfirmDelete(null)}>取消</Btn>
+                    </>
+                  ) : <button type="button" className="kbtn danger" onClick={() => setConfirmDelete(p.id)}>删除</button>}
+                </div>
+              </div>
+            ))}
+            {!configured.length && <div className="kset-note">还没有配置任何服务。</div>}
+          </div>
+          <div className="kp-foot"><Btn onClick={openNew}><Icon name="plusCircle" size={14} color="currentColor" />新增服务</Btn></div>
+        </>
+      ) : (
+        <div className="kp-form">
+          <div className="kp-ftitle">{editing ? `编辑服务 ${editing}` : "新增模型服务"}</div>
+          <Seg label="预设" wide items={presetItems} value={presetId} onPick={(v) => pickPreset(v)} />
+          <div className="kset-note">
+            {presetId === "custom"
+              ? "中转站：填它给你的接口地址（带不带 /v1 都行，拉列表时会自动试）和 key。"
+              : "预设已自动填好官方地址和接口类型，你只需要填 key，再拉模型列表勾选。"}
+          </div>
+          <div className="kp-grid">
+            <label>服务名<input className="kin" value={provider} disabled={!!editing} onChange={(e) => setProvider(e.target.value)} placeholder="my-relay" /></label>
+            <label>接口类型<Dropdown label="接口类型" width={240} items={KIND_OPTIONS.map(([v, l]) => ({ id: v, label: l }))} value={kind} onPick={setKind} /></label>
+            <label className="span2">接口地址（baseUrl）<input className="kin" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://api.example.com/v1" /></label>
+            <label className="span2">API key{editing ? "（留空 = 不改已存 key）" : ""}
+              <input className="kin" type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder="sk-..." autoFocus={!editing}
                 onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) void save(); }} />
             </label>
+          </div>
+          <div className="kp-acts">
+            <Btn disabled={busy === "fetch"} onClick={() => void fetchModels()}>{busy === "fetch" ? "拉取中…" : "测试连接（拉模型列表）"}</Btn>
+            <span className="kset-note">只向上面填的地址发请求</span>
+          </div>
 
-            <div className="setup-actions" style={{ marginTop: 14 }}>
-              <button className="setup-ghost" style={{ background: "var(--s1)" }} disabled={busy === "fetch"} onClick={() => void fetchModels()}>
-                {busy === "fetch" ? "拉取中…" : "测试连接（拉模型列表）"}
-              </button>
-              <span className="setup-note" style={{ marginTop: 0 }}>只向上面填的地址发请求</span>
-            </div>
-
-            {fetched.length > 0 && (
-              <>
-                <div className="setup-section">模型（已选 {checkedModels.length} / {fetched.length}）</div>
-                {fetched.length > 8 && (
-                  <label>搜索模型
-                    <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="输入关键字过滤" />
-                  </label>
-                )}
-                <div style={{ ...row, marginTop: 10 }}>
-                  <button style={smallBtn} onClick={() => setShownChecked(true)}>全选{search.trim() ? "（当前筛选）" : ""}</button>
-                  <button style={smallBtn} onClick={() => setShownChecked(false)}>全不选{search.trim() ? "（当前筛选）" : ""}</button>
-                </div>
-                <div style={{ maxHeight: 180, overflowY: "auto", marginTop: 8, display: "flex", flexDirection: "column", gap: 2 }}>
-                  {shownModels.map((m) => (
-                    <label key={m} style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 0, padding: "6px 8px", borderRadius: 8, background: "var(--s1)", cursor: "pointer" }}>
-                      <input type="checkbox" checked={checked.has(m)} onChange={() => toggleModel(m)}
-                        style={{ width: 16, height: 16, marginTop: 0, flex: "none" }} />
-                      <span style={{ wordBreak: "break-all" }}>{m}</span>
-                    </label>
-                  ))}
-                  {!shownModels.length && <div className="setup-note">没有匹配的模型。</div>}
-                </div>
-              </>
-            )}
-
-            <label>手动补模型名（逗号分隔，拉不到列表时用）
-              <div style={{ ...row, marginTop: 6 }}>
-                <input value={manual} onChange={(e) => setManual(e.target.value)} placeholder="model-a, model-b"
-                  style={{ flex: 1, marginTop: 0 }} onKeyDown={(e) => { if (e.key === "Enter") addManual(); }} />
-                <button style={{ ...smallBtn, height: 40, padding: "0 14px" }} onClick={addManual}>添加</button>
+          {fetched.length > 0 && (
+            <>
+              <div className="kp-ftitle">模型（已选 {checkedModels.length} / {fetched.length}）</div>
+              <div className="kp-acts">
+                {fetched.length > 8 && <input className="kin" style={{ flex: 1 }} value={search} onChange={(e) => setSearch(e.target.value)} placeholder="输入关键字过滤模型" />}
+                <Btn onClick={() => setShownChecked(true)}>全选{search.trim() ? "（筛选）" : ""}</Btn>
+                <Btn onClick={() => setShownChecked(false)}>全不选{search.trim() ? "（筛选）" : ""}</Btn>
               </div>
-            </label>
-
-            {checkedModels.length > 0 && (
-              <div style={{ ...row, marginTop: 14 }}>
-                <label style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 0 }}>
-                  <input type="checkbox" checked={makeDefault} onChange={(e) => setMakeDefault(e.target.checked)}
-                    style={{ width: 16, height: 16, marginTop: 0 }} />
-                  保存后设为默认
-                </label>
-                {makeDefault && (
-                  <select aria-label="默认模型" value={checkedModels.includes(defaultModel) ? defaultModel : checkedModels[0]}
-                    onChange={(e) => setDefaultModel(e.target.value)}
-                    style={{ width: "auto", maxWidth: 240, height: 32, marginTop: 0, padding: "0 8px", fontSize: 12.5 }}>
-                    {checkedModels.map((m) => <option key={m} value={m}>{m}</option>)}
-                  </select>
-                )}
+              <div className="kp-checks">
+                {shownModels.map((m) => (
+                  <label key={m} className="kp-check"><input type="checkbox" checked={checked.has(m)} onChange={() => toggleModel(m)} /><span>{m}</span></label>
+                ))}
+                {!shownModels.length && <div className="kset-note">没有匹配的模型。</div>}
               </div>
-            )}
+            </>
+          )}
 
-            <div className="setup-actions">
-              {configured.length > 0 && !status?.needsSetup
-                ? <button className="setup-ghost" onClick={() => { setErr(""); setOk(""); setView("manage"); }}>返回列表</button>
-                : <button className="setup-ghost" onClick={onClose}>先看看界面</button>}
-              <span className="grow" />
-              <button className="setup-primary" onClick={() => void save()} disabled={busy === "save"}>
-                {busy === "save" ? "保存中…" : editing ? "保存修改" : "保存并开始"}
-              </button>
-            </div>
-            {presetId === "deepseek" && !fetched.length && (
-              <div className="setup-note">DeepSeek 不拉列表也能保存，会自动使用 <code>deepseek-flash</code>（快）/ <code>deepseek-v4-pro</code>（强）。</div>
-            )}
-          </>
-        )}
+          <div className="kp-acts">
+            <input className="kin" style={{ flex: 1 }} value={manual} onChange={(e) => setManual(e.target.value)} placeholder="手动补模型名（逗号分隔，拉不到列表时用）"
+              onKeyDown={(e) => { if (e.key === "Enter") addManual(); }} />
+            <Btn onClick={addManual}>添加</Btn>
+          </div>
 
-        <div className="setup-section">致谢与许可</div>
-        <div className="setup-credits">
-          {CREDITS.map((c) => (
-            <div key={c.name} className="setup-credit">
-              <a href={c.url} target="_blank" rel="noreferrer">{c.name}</a>
-              <span>{c.by} · {c.license}{c.note ? ` · ${c.note}` : ""}</span>
+          {checkedModels.length > 0 && (
+            <div className="kp-acts">
+              <Toggle label="保存后设为默认" on={makeDefault} onChange={setMakeDefault} /><span className="kp-lb">保存后设为默认</span>
+              {makeDefault && <Dropdown label="默认模型" width={260} items={checkedModels.map((m) => ({ id: m, label: m }))}
+                value={checkedModels.includes(defaultModel) ? defaultModel : checkedModels[0]} onPick={setDefaultModel} />}
             </div>
-          ))}
+          )}
+
+          <div className="kp-foot">
+            {configured.length > 0 && !status?.needsSetup && <Btn onClick={() => { setErr(""); setOk(""); setView("manage"); }}>返回列表</Btn>}
+            <span className="grow" />
+            <Btn pri disabled={busy === "save"} onClick={() => void save()}>{busy === "save" ? "保存中…" : editing ? "保存修改" : "保存"}</Btn>
+          </div>
+          {presetId === "deepseek" && !fetched.length && (
+            <div className="kset-note">DeepSeek 不拉列表也能保存，会自动使用 <code>deepseek-flash</code>（快）/ <code>deepseek-v4-pro</code>（强）。</div>
+          )}
         </div>
-        <div className="setup-note">Kite © 2026 Kite contributors / Meinan818，以 GPL-3.0-only 开源。完整声明见安装目录 resources/licenses（LICENSE、NOTICE）。Kite 不是 Obsidian Prism 官方版本，也未获其作者背书。</div>
-      </div>
+      )}
     </div>
   );
 }

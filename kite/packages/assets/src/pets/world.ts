@@ -15,8 +15,14 @@ export type Pose = "stand" | "sit" | "walk" | "push" | "held" | "up" | "L" | "R"
 export type PetAgent = "idle" | "thinking" | "edit" | "run" | "approval";
 export type Season = "snow" | "petal" | "rain" | "firefly" | "leaf" | "none";
 export type Motion = "full" | "reduced" | "off";
-export interface PetSettings { pets: boolean; minis: number; motion: Motion; weather: boolean; props: boolean }
-export const DEFAULT_PET_SETTINGS: PetSettings = { pets: true, minis: 3, motion: "full", weather: true, props: true };
+/** 迷你蟹换装（2026-12-12 ui-unify 第 2 步）：无 / 围巾 / 毛线帽 / 领结；每只（学霸、懒虫、活宝）各一套 */
+export type Outfit = "none" | "scarf" | "beanie" | "bow";
+export const OUTFITS: readonly Outfit[] = ["none", "scarf", "beanie", "bow"];
+export const OUTFIT_NAME: Record<Outfit, string> = { none: "不穿", scarf: "围巾", beanie: "毛线帽", bow: "领结" };
+export type Outfits = Record<MiniPersona, Outfit>;
+export const NO_OUTFITS: Outfits = { nerd: "none", lazy: "none", buddy: "none" };
+export interface PetSettings { pets: boolean; minis: number; motion: Motion; weather: boolean; props: boolean; outfits?: Outfits }
+export const DEFAULT_PET_SETTINGS: PetSettings = { pets: true, minis: 3, motion: "full", weather: true, props: true, outfits: NO_OUTFITS };
 /** 存本地、永久保留的小纪念 */
 export interface PetMemory { kiteStar: boolean; snowman?: string }
 

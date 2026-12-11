@@ -38,12 +38,14 @@ export type MenuEntry = MenuItem | "sep";
 
 let seq = 0;
 
-export function Menu({ open, anchor, at, items, title, prefer = "down", align = "start", onClose, className, width }: {
+export function Menu({ open, anchor, at, avoid, items, title, prefer = "down", align = "start", onClose, className, width }: {
   open: boolean;
   /** 触发按钮（定位 + 关闭后还焦点） */
   anchor?: HTMLElement | null;
   /** 或者贴一个点（右键菜单） */
   at?: { x: number; y: number };
+  /** 不许盖住的元素（等审批时的审批卡）：向上展开时从它的上沿开始往上，而不是从触发按钮 */
+  avoid?: HTMLElement | null;
   items: MenuEntry[];
   title?: string;
   prefer?: "down" | "up";
@@ -68,6 +70,8 @@ export function Menu({ open, anchor, at, items, title, prefer = "down", align = 
       // 菜单高度只用来决定上 / 下翻，向上时用 bottom 贴住按钮，实际高度多少都对得齐
       const r = anchor?.getBoundingClientRect();
       const a = r ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom } : { left: at?.x ?? 0, top: at?.y ?? 0, right: at?.x ?? 0, bottom: at?.y ?? 0 };
+      const av = avoid?.getBoundingClientRect();
+      if (av && av.height > 0 && prefer === "up" && av.top < a.top) a.top = av.top - 4;
       const estH = 8 + (title ? 26 : 0) + items.reduce((h, x) => h + (x === "sep" ? 9 : x.sub ? 58 : 32), 0);
       const p = placeMenu(a, { w: width ?? 200, h: estH }, { w: innerWidth, h: innerHeight }, prefer, align);
       setPlace({ left: p.x, ...(p.up ? { top: "auto", bottom: Math.max(8, innerHeight - a.top + 4) } : { top: a.bottom + 4, bottom: "auto" }),

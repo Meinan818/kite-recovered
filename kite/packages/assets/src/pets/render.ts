@@ -4,7 +4,7 @@
  * 层次：摆件（天体/星星/盆栽/杯子/台灯/文件堆）→ 上沿积雪 → 雪人 → 宠物（按叠罗汉层数）→ 小键盘 → 天气 → 粒子 → 风筝。
  */
 import { CRAB_TOP, CRAB_MID, CRAB_LEG, CRAB_LEG_HELD, CRAB_SLEEP, CAT_POSE, CAT_TAIL, MINI_SET, MINI_PAL, PIX_FISH, PIX_STAR, PET_PAL, PROP_PLANT, PROP_MUG, PROP_LAMP, SKY_SUN, SKY_MOON, PIX_HEART, PIX_Z, type Grid, type PetTokens, type PetPal, type TailMode } from "../sprites.ts";
-import { PetWorld, GY, SH, SP, depthOf, topH, type Pet } from "./world.ts";
+import { PetWorld, GY, SH, SP, depthOf, topH, type Pet, type Outfit } from "./world.ts";
 
 /** 画布最小接口（CanvasRenderingContext2D 满足它） */
 export interface PetCtx { fillStyle: unknown; fillRect(x: number, y: number, w: number, h: number): void; clearRect(x: number, y: number, w: number, h: number): void }
@@ -266,6 +266,8 @@ function drawPet(w: PetWorld, p: Pet, ctx: PetCtx, PR: PetTokens, px: (x: number
       }
     }
   });
+  // 换装（迷你蟹）：画在缩放后的格子上，1u 一格；颜色只用中性色 + 螃蟹橙
+  if (p.kind === "mini" && p.persona) { const o = w.set.outfits?.[p.persona]; if (o && o !== "none") drawOutfit(o, px, x0, y0, dw, colTop, cy0, cht, eyes[0]![1], flip); }
   if (p.mouth && eyeAt.length === 2) { const mw = 2, mh = p.mouth === 2 ? 2 : 1; px(Math.round(mouthX / 2 - mw / 2), mouthY + (p.kind === "mini" ? 0 : 1), pal.E, mw, mh); }
   // 头顶积雪：顺着头顶轮廓连成一片的小雪帽（中间厚两边薄，顶上一排更亮），不再是几个白点
   if (p.snow > 0.2 && p.pose !== "sleep" && p.kind !== "mini") {
@@ -315,4 +317,35 @@ function drawPet(w: PetWorld, p: Pet, ctx: PetCtx, PR: PetTokens, px: (x: number
 function drawFish(px: (x: number, y: number, c: string, ww?: number, hh?: number) => void, x: number, y: number, keep: number, flipX: boolean) {
   x = Math.round(x); y = Math.round(y);
   PIX_FISH.forEach((r, yy) => { for (let c = 0; c < Math.min(keep, r.length); c++) { const col = FISH[r[c]!]; if (col) px(flipX ? x + 7 - c : x + c, y + yy, col); } });
+}
+
+/** 换装颜色：毛线帽米白 + 灰条 + 橙绒球、围巾米白带灰条（螃蟹本身是橙色，橙围巾会糊进身体）、领结米白 + 灰结（不随主题） */
+const KNIT = "#ece6df", KNIT_S = "#b9b1aa", SCARF = "#ece6df", SCARF_S = "#a89f98", BOW = "#f1ece6", BOW_K = "#a89f98", POM = "#e0825f";
+/** 迷你蟹换装：帽子贴着头顶轮廓（colTop），围巾 / 领结压在眼睛下一行 */
+export function drawOutfit(o: Outfit, px: (x: number, y: number, c: string, ww?: number, hh?: number) => void,
+  x0: number, y0: number, dw: number, colTop: Int16Array, cy0: (gy: number) => number, cht: (gy: number) => number, eyeRow: number, flip: boolean) {
+  if (o === "beanie") {
+    const bw = Math.max(6, Math.round(dw * 0.62)) & ~1, bx = x0 + Math.round((dw - bw) / 2);
+    let top = 9999; for (let dx = bx - x0; dx < bx - x0 + bw; dx++) top = Math.min(top, colTop[dx] ?? 9999);
+    if (top > 900) return;
+    const ty = y0 + top;
+    px(bx - 1, ty - 2, KNIT_S, bw + 2, 2); // 帽檐（灰条，比头宽一格）
+    px(bx, ty - 5, KNIT, bw, 3); px(bx + 1, ty - 6, KNIT, bw - 2, 1); // 帽身
+    px(bx + 2, ty - 4, KNIT_S, 1, 1); px(bx + bw - 3, ty - 4, KNIT_S, 1, 1); // 针脚
+    px(bx + bw / 2 - 1, ty - 8, POM, 2, 2); // 绒球
+    return;
+  }
+  const row = eyeRow + 1, ry = cy0(row), rh = Math.max(1, cht(row));
+  if (o === "scarf") {
+    // 这一行身体的左右边界（按 colTop 找身体最外两列）
+    let l = -1, r = -1; for (let dx = 0; dx < dw; dx++) if ((colTop[dx] ?? 9999) <= ry - y0) { if (l < 0) l = dx; r = dx; }
+    if (l < 0) return;
+    px(x0 + l, ry, SCARF, r - l + 1, Math.min(2, rh)); px(x0 + l, ry + Math.min(2, rh) - 1, SCARF_S, r - l + 1, 1);
+    const tx = flip ? x0 + r - 3 : x0 + l + 2; px(tx, ry + 1, SCARF, 2, 3); px(tx, ry + 4, SCARF_S, 2, 1); // 垂下来的一截
+    return;
+  }
+  if (o === "bow") {
+    const cx = x0 + Math.round(dw / 2);
+    px(cx - 3, ry, BOW, 2, 3); px(cx + 1, ry, BOW, 2, 3); px(cx - 1, ry + 1, BOW_K, 2, 1);
+  }
 }

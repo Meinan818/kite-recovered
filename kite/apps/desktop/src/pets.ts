@@ -2,7 +2,7 @@
  * 桌宠接线（纯函数，可测）：会话状态 → 宠物跟随的 agent 状态 / 一次性事件计数；设置与小纪念的本地存取。
  * 世界本身在 @kite/assets（PetWorld），画在 PetStage.tsx。
  */
-import type { PetAgent, PetMemory, PetSettings, Motion } from "@kite/assets";
+import { OUTFITS, MINI_PERSONA, type PetAgent, type PetMemory, type PetSettings, type Motion, type Outfit, type Outfits } from "@kite/assets";
 import { AMBIENT_MODES, type AmbientSetting } from "./ambient.ts";
 import type { State } from "./store.ts";
 
@@ -31,9 +31,16 @@ export function petPulses(s: State): { errors: number; done: number } {
 }
 
 /** 设置（存 localStorage kite.pets）：motion = auto 时跟随系统“减少动态效果” */
-export interface PetPrefs extends Omit<PetSettings, "motion"> { motion: Motion | "auto"; ambient: AmbientSetting }
+export interface PetPrefs extends Omit<PetSettings, "motion" | "outfits"> { motion: Motion | "auto"; ambient: AmbientSetting; outfits: Outfits }
 /** 季节特效（雪 / 霜）默认关（2026-12-11 性能优先）；只有新版存过的开关（带 fxv: 2）才算用户自己打开的 */
-export const DEFAULT_PREFS: PetPrefs = { pets: true, minis: 3, motion: "auto", weather: false, props: true, ambient: "auto" };
+export const DEFAULT_PREFS: PetPrefs = { pets: true, minis: 3, motion: "auto", weather: false, props: true, ambient: "auto", outfits: { nerd: "none", lazy: "none", buddy: "none" } };
+/** 换装：只认已知款式，缺的补“不穿” */
+export function parseOutfits(o: unknown): Outfits {
+  const src = (o && typeof o === "object" ? o : {}) as Record<string, unknown>;
+  const out = {} as Outfits;
+  for (const k of MINI_PERSONA) out[k] = OUTFITS.includes(src[k] as Outfit) ? (src[k] as Outfit) : "none";
+  return out;
+}
 export const PREFS_VERSION = 2;
 /** 存盘：带上版本号，下次读才认 weather 开关 */
 export const serializePrefs = (p: PetPrefs): string => JSON.stringify({ ...p, fxv: PREFS_VERSION });
@@ -49,8 +56,9 @@ export function parsePrefs(raw: string | null): PetPrefs {
       weather: o.fxv === PREFS_VERSION && typeof o.weather === "boolean" ? o.weather : false,
       props: typeof o.props === "boolean" ? o.props : true,
       ambient: AMBIENT_MODES.includes(o.ambient as AmbientSetting) ? (o.ambient as AmbientSetting) : o.weather === false ? "off" : "auto",
+      outfits: parseOutfits(o.outfits),
     };
-  } catch { return { ...DEFAULT_PREFS }; }
+  } catch { return { ...DEFAULT_PREFS, outfits: { ...DEFAULT_PREFS.outfits } }; }
 }
 export const effectiveMotion = (m: PetPrefs["motion"], systemReduced: boolean): Motion => (m === "auto" ? (systemReduced ? "reduced" : "full") : m);
 export function parseMemory(raw: string | null): PetMemory {
