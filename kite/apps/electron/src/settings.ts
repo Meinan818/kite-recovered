@@ -50,7 +50,7 @@ interface SecretsFile { version: 1; entries: Record<string, { enc: string }> }
 /** DeepSeek 退役旧名读入时映射（不改写用户文件）；原来有 reasoner 的补 v4-pro */
 export function migrateModels(models: string[]): string[] {
   const had = models.includes("deepseek-reasoner");
-  const out = [...new Set(models.map((m) => m === "deepseek-chat" || m === "deepseek-reasoner" || m === "deepseek-v4-flash" ? "deepseek-flash" : m))];
+  const out = [...new Set(models.map((m) => m === "deepseek-chat" || m === "deepseek-reasoner" || m === "deepseek-v4-flash" || m === "deepseek-v4-flash-vision-exp" ? "deepseek-flash" : m))];
   if (had && !out.includes("deepseek-v4-pro")) out.push("deepseek-v4-pro");
   return out;
 }

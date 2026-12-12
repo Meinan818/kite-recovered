@@ -64,6 +64,10 @@
       {
         "from": "../../packages/codex-host/resources/NOTICE",
         "to": "licenses/openai-codex/NOTICE"
+      },
+      {
+        "from": "../../packages/providers/LICENSE-tianshu",
+        "to": "licenses/tianshu/LICENSE"
       }
     ],
     "win": {

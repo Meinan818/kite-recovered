@@ -33,3 +33,17 @@ test("extraResources 引用的许可文件都存在", () => {
     for (const f of r.filter ?? []) assert.ok(fs.existsSync(path.join(from, f)), path.join(from, f));
   }
 });
+
+test("NOTICE 有天枢（Apache-2.0）条目：列出移植文件、附许可全文，移植文件头标明来源与已修改", () => {
+  const n = fs.readFileSync(path.join(root, "NOTICE"), "utf8");
+  assert.match(n, /Tianshu Harness/);
+  assert.match(n, /Copyright 2025-2026 Tianshu Contributors/);
+  assert.match(n, /packages\/providers\/src\/retry\.ts/);
+  assert.match(n, /CC BY-NC-ND 4\.0\) are not used/);
+  assert.match(fs.readFileSync(path.join(root, "packages/providers/LICENSE-tianshu"), "utf8"), /Apache License\s+Version 2\.0/);
+  for (const f of ["packages/providers/src/retry.ts", "packages/providers/src/openai-chat.ts"]) {
+    const head = fs.readFileSync(path.join(root, f), "utf8").slice(0, 1500);
+    assert.match(head, /Tianshu Harness/, f);
+    assert.match(head, /MODIFIED by Kite/, f);
+  }
+});

@@ -37,22 +37,25 @@ test("locateCodex：生产期 resources/codex/<triple>/bin 优先于 node_module
   }
 });
 
-test("writeCodexHome：config.toml 指向桥、模型目录声明上下文窗口；拒绝 ~/.codex", () => {
+test("writeCodexHome：config.toml 指向桥、模型目录声明 1M 窗口与自动压缩阈值；拒绝 ~/.codex", () => {
   const root = tmp();
   try {
-    const r = writeCodexHome({ dir: path.join(root, "home"), bridgeBaseUrl: "http://127.0.0.1:5555/v1", model: "deepseek-chat", models: DEEPSEEK_MODELS });
+    const r = writeCodexHome({ dir: path.join(root, "home"), bridgeBaseUrl: "http://127.0.0.1:5555/v1", model: "deepseek-flash", models: DEEPSEEK_MODELS });
     const toml = readFileSync(r.configPath, "utf8");
     assert.match(toml, /model_provider = "kite"/);
     assert.match(toml, /base_url = "http:\/\/127\.0\.0\.1:5555\/v1"/);
     assert.match(toml, /wire_api = "responses"/);
     assert.match(toml, /env_key = "KITE_BRIDGE_KEY"/);
     assert.ok(toml.includes(`model_catalog_json = ${JSON.stringify(r.catalogPath)}`));
-    const cat = JSON.parse(readFileSync(r.catalogPath, "utf8")) as { models: { slug: string; context_window: number; base_instructions: string }[] };
-    assert.equal(cat.models[0]?.slug, "deepseek-chat");
-    assert.equal(cat.models[0]?.context_window, 128_000);
+    const cat = JSON.parse(readFileSync(r.catalogPath, "utf8")) as { models: { slug: string; context_window: number; auto_compact_token_limit: number; input_modalities: string[]; base_instructions: string }[] };
+    assert.deepEqual(cat.models.map((m) => m.slug), ["deepseek-flash", "deepseek-v4-pro"]);
+    assert.equal(cat.models[0]?.context_window, 1_000_000);
+    assert.equal(cat.models[0]?.auto_compact_token_limit, 694_000, "1M − 256K 输出预留 − 5% 余量");
+    assert.deepEqual(cat.models[0]?.input_modalities, ["text", "image"], "flash 带视觉");
+    assert.deepEqual(cat.models[1]?.input_modalities, ["text"], "v4-pro 不支持视觉");
     assert.ok((cat.models[0]?.base_instructions.length ?? 0) > 1000);
 
-    assert.throws(() => writeCodexHome({ dir: path.join(os.homedir(), ".codex"), bridgeBaseUrl: "x", model: "deepseek-chat", models: DEEPSEEK_MODELS }), /~\/\.codex/);
+    assert.throws(() => writeCodexHome({ dir: path.join(os.homedir(), ".codex"), bridgeBaseUrl: "x", model: "deepseek-flash", models: DEEPSEEK_MODELS }), /~\/\.codex/);
     assert.throws(() => writeCodexHome({ dir: path.join(root, "h2"), bridgeBaseUrl: "x", model: "nope", models: DEEPSEEK_MODELS }), /不在 models/);
 
     // 有 codex 二进制时，让 codex 自己解析一遍模型目录（字段不全会直接报错）
@@ -61,8 +64,10 @@ test("writeCodexHome：config.toml 指向桥、模型目录声明上下文窗口
     if (bin) {
       const out = spawnSync(bin, ["debug", "models"], { env: { ...process.env, CODEX_HOME: r.dir }, encoding: "utf8", timeout: 30_000 });
       assert.equal(out.status, 0, out.stderr);
-      const parsed = JSON.parse(out.stdout) as { models: { slug: string; context_window: number }[] };
-      assert.ok(parsed.models.some((m) => m.slug === "deepseek-chat" && m.context_window === 128_000));
+      const parsed = JSON.parse(out.stdout) as { models: { slug: string; context_window: number; auto_compact_token_limit?: number }[] };
+      const flash = parsed.models.find((m) => m.slug === "deepseek-flash");
+      assert.equal(flash?.context_window, 1_000_000);
+      assert.equal(flash?.auto_compact_token_limit, 694_000, "codex 认这个字段");
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -112,3 +117,10 @@ test("JSON-RPC 客户端：请求/响应、通知、服务端请求默认拒绝�
   await assert.rejects(pending, /关闭/);
 });
 
+
+test("autoCompactLimitFor：1M 留 256K 输出 + 5% 余量；128K 留 min(32K, 窗口/4) 输出 + 10% 余量；输入 + 输出预留 ≤ 窗口", async () => {
+  const { autoCompactLimitFor } = await import("../src/home.ts");
+  assert.equal(autoCompactLimitFor(1_000_000), 694_000);
+  assert.equal(autoCompactLimitFor(128_000), 128_000 - 32_000 - 12_800);
+  for (const w of [32_000, 128_000, 200_000, 1_000_000]) assert.ok(autoCompactLimitFor(w) + (w >= 512_000 ? Math.min(256_000, w / 2) : Math.min(32_768, w / 4)) < w);
+});

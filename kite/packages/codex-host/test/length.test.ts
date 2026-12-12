@@ -17,7 +17,7 @@ let codexAvailable = true;
 try { locateCodex(); } catch { codexAvailable = false; }
 const skip = codexAvailable ? false : "本机没有 codex 二进制，跳过";
 
-for (const model of ["deepseek-flash", "deepseek-reasoner"]) {
+for (const model of ["deepseek-flash", "deepseek-v4-pro"]) {
   test(`长思考（9000 字）不再让 Codex 报 max_output_tokens 停下：${model}`, { skip, timeout: 120_000 }, async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), "kite-len-"));
     const cwd = path.join(root, "repo");

@@ -220,10 +220,10 @@ test("下载校验：压缩包 sha256 不对 / 解出的文件 sha256 不对 / 4
   } finally { await srv.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
-test("写死的官方 release：Windows x64 指向 openai/codex 0.175.0 的 app-server 与 ripgrep，sha256 是 64 位 hex", () => {
+test("写死的官方 release：Windows x64 指向 openai/codex 0.177.3 的 app-server 与 ripgrep，sha256 是 64 位 hex", () => {
   const r = CODEX_RELEASES["win32-x64"]!;
-  assert.equal(r.version, "0.175.0");
-  assert.match(r.appServer.url, /^https:\/\/github\.com\/openai\/codex\/releases\/download\/rust-v0\.175\.0\/codex-app-server-x86_64-pc-windows-msvc\.exe\.zip$/);
+  assert.equal(r.version, "0.177.3");
+  assert.match(r.appServer.url, /^https:\/\/github\.com\/openai\/codex\/releases\/download\/rust-v0\.177\.3\/codex-app-server-x86_64-pc-windows-msvc\.exe\.zip$/);
   assert.match(r.rg!.url, /^https:\/\/github\.com\/BurntSushi\/ripgrep\/releases\/download\//);
   for (const h of [r.appServer.sha256, r.appServer.entrySha256!, r.rg!.sha256]) assert.match(h, /^[0-9a-f]{64}$/);
   assert.ok(r.appServer.size < 150 * 1024 * 1024, "压缩后小于 150MB 才随包带");

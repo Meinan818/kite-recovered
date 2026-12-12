@@ -5,7 +5,7 @@
  *   我们 → codex：请求（带 id）与通知（initialized）
  *   codex → 我们：响应（id 对上）、通知（item/*、turn/* …）、服务端请求（审批等，要回复）
  *
- * 类型来自 `codex app-server generate-ts` 生成的 ./protocol（codex 0.175.0）。
+ * 类型来自 `codex app-server generate-ts` 生成的 ./protocol（codex 0.177.3）。
  * 升级 codex 时重新生成：npm run gen-protocol -w @kite/codex-host
  */
 import { EventEmitter } from "node:events";

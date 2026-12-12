@@ -36,6 +36,8 @@ interface KiteBridge {
       Promise<{ ok: true; models: string[]; elapsedMs: number; url: string } | { ok: false; error: string; code?: string }>;
     updateProvider(input: { provider: string; preset?: string; kind?: string; baseUrl?: string; models?: string[]; makeDefault?: boolean; defaultModel?: string }):
       Promise<({ ok: true; provider: string; model: string; default?: string } & MutResult) | { ok: false; error: string }>;
+    /** 一键自检（旧版主进程没有这个方法时退回只拉模型列表） */
+    checkConnection?(input: { provider: string; model: string }): Promise<{ ok: true; result: SelfCheck } | { ok: false; error: string }>;
     removeProvider(provider: string): Promise<({ ok: true; provider: string; default?: string; warning: string } & MutResult) | { ok: false; error: string }>;
     setDefaultModel(provider: string, model: string): Promise<({ ok: true; default: string } & MutResult) | { ok: false; error: string }>;
   };
@@ -87,7 +89,7 @@ export function ProviderManager({ onDone }: { onDone?: () => void }) {
   const [busy, setBusy] = useState("");
   const [err, setErr] = useState("");
   const [ok, setOk] = useState("");
-  const [testMsg, setTestMsg] = useState<Record<string, { ok: boolean; text: string }>>({});
+  const [testMsg, setTestMsg] = useState<Record<string, { ok: boolean; text: string; steps?: SelfCheck["steps"] }>>({});
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [defaultPick, setDefaultPick] = useState<Record<string, string>>({});
   const firstLoad = useRef(true);
@@ -247,6 +249,12 @@ export function ProviderManager({ onDone }: { onDone?: () => void }) {
     if (!window.kite?.setup.fetchModels) return;
     setBusy(`test:${p.id}`);
     try {
+      const model = defaultPick[p.id] ?? p.defaultModel ?? p.models[0];
+      if (window.kite.setup.checkConnection && model) {
+        const c = await window.kite.setup.checkConnection({ provider: p.id, model });
+        setTestMsg((prev) => ({ ...prev, [p.id]: c.ok ? selfCheckMsg(c.result) : { ok: false, text: c.error } }));
+        return;
+      }
       const r = await window.kite.setup.fetchModels({ provider: p.id });
       setTestMsg((prev) => ({
         ...prev,
@@ -319,9 +327,16 @@ export function ProviderManager({ onDone }: { onDone?: () => void }) {
                   <span className="kp-url" title={p.baseUrl}>{p.baseUrl ?? p.kind}{p.hasKey ? "" : " · 缺 key"}</span>
                 </div>
                 <div className="kp-models">{p.models.join(" / ") || "还没有模型，点编辑拉取或手动补"}</div>
-                {testMsg[p.id] && <div className={"kset-msg " + (testMsg[p.id]!.ok ? "ok" : "err")}>{testMsg[p.id]!.text}</div>}
+                {testMsg[p.id] && (
+                  <div className={"kset-msg " + (testMsg[p.id]!.ok ? "ok" : "err")}>
+                    {testMsg[p.id]!.text}
+                    {testMsg[p.id]!.steps?.map((s) => (
+                      <div key={s.id} className="kcheck-step">{s.ok ? (s.skipped ? "–" : "✓") : "✗"} {s.title}：{s.text}</div>
+                    ))}
+                  </div>
+                )}
                 <div className="kp-acts">
-                  <Btn disabled={busy === `test:${p.id}`} onClick={() => void testProvider(p)}>{busy === `test:${p.id}` ? "测试中…" : "测试连接"}</Btn>
+                  <Btn disabled={busy === `test:${p.id}`} onClick={() => void testProvider(p)}>{busy === `test:${p.id}` ? "检查中…（约半分钟）" : "检查连接"}</Btn>
                   <Btn onClick={() => openEdit(p)}>编辑</Btn>
                   {p.models.length > 0 && (
                     <>
@@ -411,4 +426,15 @@ export function ProviderManager({ onDone }: { onDone?: () => void }) {
       )}
     </div>
   );
+}
+
+/** 一键自检结果（主进程 runSelfCheck 返回） */
+export interface SelfCheck {
+  ok: boolean; model: string; summary: string;
+  steps: { id: string; title: string; ok: boolean; skipped?: boolean; text: string; ms: number }[];
+}
+
+/** 自检结果 → 设置页显示：一句总结 + 每步一行（✓ 通过 / – 不影响使用 / ✗ 没通过） */
+export function selfCheckMsg(r: SelfCheck): { ok: boolean; text: string; steps: SelfCheck["steps"] } {
+  return { ok: r.ok, text: r.summary, steps: r.steps };
 }

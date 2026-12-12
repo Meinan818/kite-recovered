@@ -35,6 +35,13 @@ export interface ChatRequest {
   effort?: Effort;
   maxTokens?: number;
   signal?: AbortSignal;
+  /** 传输重试的回调与开关（见 retry.ts withRetry） */
+  retry?: {
+    /** 只吐了思考就断流/卡住时，允许先发 reset 事件再整轮重来（调用方要能丢掉半截思考；Codex 桥不开） */
+    allowReset?: boolean;
+    /** 每次自动重试前通知（界面可显示“502，2 秒后重试 1/3”） */
+    onRetry?: (info: { attempt: number; maxRetries: number; delayMs: number; reason: string; reset: boolean }) => void;
+  };
 }
 
 export interface Usage {
@@ -50,7 +57,9 @@ export type StreamEvent =
   | { type: "reasoning"; text: string }
   | { type: "tool_call"; call: ToolCall }
   | { type: "usage"; usage: Usage }
-  | { type: "done"; stopReason: "end" | "tool_use" | "max_tokens" | "other" };
+  | { type: "done"; stopReason: "end" | "tool_use" | "max_tokens" | "other" }
+  /** 传输重试：之前收到的半截思考作废（只在 retry.allowReset 时出现） */
+  | { type: "reset" };
 
 export interface Provider {
   readonly id: string;
@@ -73,9 +82,12 @@ export interface ProviderConfig {
 export class ProviderError extends Error {
   readonly status: number;
   readonly body: string;
-  constructor(status: number, body: string) {
+  /** 服务端 Retry-After 头点名的等待（ms） */
+  readonly retryAfterMs?: number;
+  constructor(status: number, body: string, retryAfterMs?: number) {
     super(`模型服务返回 ${status}: ${body.slice(0, 300)}`);
     this.status = status;
     this.body = body;
+    if (retryAfterMs !== undefined) this.retryAfterMs = retryAfterMs;
   }
 }

@@ -19,7 +19,7 @@ test("长回合中每一步就防抖存盘：模型第二轮卡住时，已完�
   const provider: Provider = {
     id: "fake",
     async *stream(req) {
-      requests.push(structuredClone({ ...req, signal: undefined }));
+      requests.push(structuredClone({ ...req, signal: undefined, retry: undefined }));
       if (round++ === 0) {
         yield { type: "tool_call", call: { id: "r1", name: "read_file", args: { path: "a.txt" } } };
         yield { type: "done", stopReason: "tool_use" };

@@ -10,6 +10,8 @@ Copyright (c) 2023-2025 The Ratatui Developers
 ---- Kite note ----
 codex-default-instructions.md is the default system prompt of codex-cli 0.175.0
 (the developer message Codex sends for models without built-in metadata), copied
-unmodified on 2026-12-11. Kite declares it as base_instructions in the generated
+unmodified on 2026-12-11. (Kite now bundles codex 0.177.3, whose built-in copy
+of this prompt is the same text plus an extra "Planning" section; Kite keeps the
+0.175.0 text, checked 2026-12-13.) Kite declares it as base_instructions in the generated
 model_catalog_json so DeepSeek models get the same prompt as Codex's fallback.
 Kite is not an official OpenAI release and is not endorsed by OpenAI.

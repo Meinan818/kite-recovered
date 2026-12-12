@@ -341,3 +341,28 @@ test("Codex 位置：设置里的自定义路径优先、持久化回调、HTTP 
     await router.close(); rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("Codex 引擎旧模型名迁移：旧会话/旧配置的 deepseek-chat 发给 codex 前换成 deepseek-flash，模型目录 1M + 自动压缩阈值", { timeout: 30_000 }, async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "kite-migrate-"));
+  const log = path.join(root, "codex-requests.log");
+  const kite = new Kernel({ providers: { deepseek: fake }, checkpoints: false });
+  const router = new EngineRouter({
+    kite, engine: "codex",
+    codexConnect: codexConnector({
+      codexHome: path.join(root, "codex"), providers: () => ({ deepseek: fake }),
+      models: () => [{ provider: "deepseek", model: "deepseek-reasoner" }],
+      contextWindow: () => 1_000_000, bin: FAKE, env: { ...process.env, FAKE_CODEX_STEP_MS: "2", FAKE_CODEX_LOG: log },
+    }),
+  });
+  try {
+    await router.handle({ type: "session.create", cwd: process.cwd(), model: { provider: "deepseek", model: "deepseek-chat" }, effort: "high" });
+    const reqs = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { method?: string; params?: { model?: string } });
+    const start = reqs.find((r) => r.method === "thread/start");
+    assert.equal(start?.params?.model, "deepseek-flash");
+    assert.ok(!reqs.some((r) => /deepseek-(chat|reasoner)/.test(JSON.stringify(r))), "一个旧名都不发给 codex");
+    const cat = JSON.parse(readFileSync(path.join(root, "codex", "deepseek", "kite-models.json"), "utf8")) as { models: { slug: string; context_window: number; auto_compact_token_limit: number }[] };
+    assert.deepEqual(cat.models.map((m) => m.slug), ["deepseek-flash"]);
+    assert.equal(cat.models[0]!.context_window, 1_000_000);
+    assert.equal(cat.models[0]!.auto_compact_token_limit, 694_000);
+  } finally { await router.close(); rmSync(root, { recursive: true, force: true }); }
+});

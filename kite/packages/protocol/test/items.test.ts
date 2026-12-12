@@ -52,3 +52,10 @@ test("中断时还开着的步骤记为失败", () => {
   assert.equal((out[0] as Extract<ItemNotification, { method: "item/completed" }>).params.item.status, "failed");
   assert.equal((out[1] as Extract<ItemNotification, { method: "turn/completed" }>).params.status, "interrupted");
 });
+
+test("DeepSeek 退役模型名迁移：chat/reasoner/v4-flash/v4-flash-vision-exp → deepseek-flash；现行名不动", async () => {
+  const { migrateModelId } = await import("../src/index.ts");
+  for (const m of ["deepseek-chat", "deepseek-reasoner", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp"]) assert.equal(migrateModelId(m), "deepseek-flash");
+  assert.equal(migrateModelId("deepseek-v4-pro"), "deepseek-v4-pro");
+  assert.equal(migrateModelId("gpt-5"), "gpt-5");
+});

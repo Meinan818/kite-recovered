@@ -20,7 +20,7 @@
 import { randomUUID } from "node:crypto";
 import { resolve as resolvePath } from "node:path";
 import { historyTurnsOf, titleOf, cleanSessionTitle, latestThoughtTitle, type Listener, type SessionSnapshot } from "@kite/core";
-import { normalizeEffort, normalizeSandboxMode, type Command, type Effort, type FileChange, type KiteEvent, type ModelRef, type PermissionMode, type SandboxMode, type StepKind } from "@kite/protocol";
+import { migrateModelId, normalizeEffort, normalizeSandboxMode, type Command, type Effort, type FileChange, type KiteEvent, type ModelRef, type PermissionMode, type SandboxMode, type StepKind } from "@kite/protocol";
 import type { ChatMessage } from "@kite/providers";
 
 /** 去掉 Base 字段的事件草稿 */
@@ -193,7 +193,7 @@ export class CodexKernel {
         if (p) { s.approvals.delete(cmd.approvalId); p.resolve(cmd.allow, !!cmd.always); }
         return;
       }
-      case "session.setModel": s.model = cmd.model; this.emitSettings(s); return;
+      case "session.setModel": s.model = migrateRef(cmd.model); this.emitSettings(s); return;
       case "session.setEffort": s.effort = normalizeEffort(cmd.effort); this.emitSettings(s); return;
       case "session.setPermission": s.permission = cmd.mode; this.emitSettings(s); return;
       case "sandbox.set": s.sandboxMode = normalizeSandboxMode(cmd.mode); this.emit(s, { type: "sandbox.updated", mode: s.sandboxMode }); this.emitSettings(s); return;
@@ -206,6 +206,7 @@ export class CodexKernel {
   }
 
   private async create(cwd: string, model: ModelRef, effort: Effort): Promise<{ sessionId: string }> {
+    model = migrateRef(model);
     const conn = await this.connection(model);
     const permission: PermissionMode = "ask", sandboxMode: SandboxMode = "workspace-write";
     const r = await conn.rpc.request("thread/start", { cwd, model: model.model, approvalPolicy: approvalPolicyOf(permission), sandbox: sandboxOf(sandboxMode) });
@@ -470,7 +471,7 @@ export class CodexKernel {
   /** 恢复存盘的 Codex 会话：只恢复本地状态和历史回放，不拉起进程；第一次发消息时 thread/resume */
   restore(snap: SessionSnapshot): { sessionId: string; existed?: boolean } {
     if (this.sessions.has(snap.id)) return { sessionId: snap.id, existed: true };
-    const s = this.newSession(snap.id, snap.cwd, snap.model, normalizeEffort(snap.effort));
+    const s = this.newSession(snap.id, snap.cwd, migrateRef(snap.model), normalizeEffort(snap.effort));
     s.permission = snap.permission; s.sandboxMode = normalizeSandboxMode(snap.sandboxMode);
     s.messages = structuredClone(snap.messages);
     if (snap.title) s.title = snap.title;
@@ -554,3 +555,6 @@ export function codexErrorText(raw: unknown): string {
 }
 
 export function errText(e: unknown): string { return e instanceof Error ? e.message : String(e); }
+
+/** 旧会话/旧配置里的 DeepSeek 退役模型名（deepseek-chat/reasoner/v4-flash…）迁到现行名，免得发给已停用的接口（同自研内核 kernel.ts） */
+export const migrateRef = (m: ModelRef): ModelRef => m.provider.startsWith("deepseek") ? { ...m, model: migrateModelId(m.model) } : m;

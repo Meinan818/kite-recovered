@@ -4598,6 +4598,7 @@ button.item.on:hover { background: var(--s2); color: var(--t1); }
 .kset-msg { margin-top: 8px; padding: 6px 10px; border-radius: 8px; background: var(--s2); font-size: 12.5px; line-height: 19px; color: var(--t2); overflow-wrap: anywhere; }
 .kset-msg.err { color: var(--t1); box-shadow: inset 2px 0 var(--accent); }
 .kset-msg.warn { color: var(--t1); box-shadow: inset 2px 0 var(--accent); }
+.kcheck-step { margin-top: 3px; color: var(--t2); }
 .kset-msg.ok { color: var(--t2); box-shadow: inset 2px 0 var(--t3); }
 /* 快捷键表 */
 .kset-card.keys { padding: 4px 0; }

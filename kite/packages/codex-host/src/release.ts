@@ -7,7 +7,7 @@
  * 升级 Codex 时：改 CODEX_VERSION、换下面的 url / sha256 / size，并重新生成 src/protocol（gen-protocol）。
  */
 
-export const CODEX_VERSION = "0.175.0";
+export const CODEX_VERSION = "0.177.3";
 
 export interface ReleaseAsset {
   /** 下载地址（GitHub release） */
@@ -47,10 +47,10 @@ export const CODEX_RELEASES: Record<string, CodexRelease> = {
     triple: "x86_64-pc-windows-msvc",
     appServer: {
       url: `${GH}/codex-app-server-x86_64-pc-windows-msvc.exe.zip`,
-      sha256: "252642ea9bed7e833aedc151d514974f4c0efe67254fc7e92084351e79302f93",
-      size: 95_943_108,
+      sha256: "f2b14217748b53c8aa616f6484ff0db76d51ba82ea0b49be38d2853367210abc",
+      size: 97_979_209,
       entry: "codex-app-server-x86_64-pc-windows-msvc.exe",
-      entrySha256: "340319fbcc0c9046762ac8d58730ae25242ab6631f45391630fb17e61950c1b5",
+      entrySha256: "7bc4993bc79d276ad999606c8a7320b36b80be2ad36acbd846a28c9838d2df73",
       out: "codex-app-server.exe",
     },
     rg: {

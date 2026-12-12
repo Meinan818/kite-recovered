@@ -29,7 +29,7 @@ function scripted(rounds: StreamEvent[][], onRound?: (i: number) => void) {
   const provider: Provider & { requests: ChatRequest[] } = {
     id: "fake", requests,
     async *stream(req) {
-      requests.push(structuredClone({ ...req, signal: undefined }));
+      requests.push(structuredClone({ ...req, signal: undefined, retry: undefined }));
       onRound?.(i);
       for (const e of rounds[i++] ?? [text("好"), done()]) yield e;
     },

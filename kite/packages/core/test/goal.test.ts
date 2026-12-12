@@ -14,7 +14,7 @@ function scripted(rounds: StreamEvent[][], onRound?: (i: number) => void) {
   const provider: Provider & { requests: ChatRequest[] } = {
     id: "fake", requests,
     async *stream(req) {
-      requests.push(structuredClone({ ...req, signal: undefined }));
+      requests.push(structuredClone({ ...req, signal: undefined, retry: undefined }));
       onRound?.(i);
       for (const e of rounds[i++] ?? [{ type: "text", text: "(脚本用完)" }, { type: "done", stopReason: "end" }]) {
         if (req.signal?.aborted) throw new DOMException("aborted", "AbortError");

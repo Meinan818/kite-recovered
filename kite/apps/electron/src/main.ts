@@ -14,7 +14,7 @@ import path from "node:path";
 import { ensureService, startLocalService, discoverIn, type ServiceHandle } from "./service.ts";
 import { loadSecretsIntoEnv, saveApiKey, removeApiKey, setupStatus, updateProvider, removeProvider, setDefaultModel, resolveFetchTarget,
   type Cipher, type SaveKeyInput, type UpdateProviderInput } from "./settings.ts";
-import { listModels, ModelListError } from "@kite/providers";
+import { createProvider, listModels, ModelListError, runSelfCheck } from "@kite/providers";
 import { discoverSkillsSafe } from "@kite/cli/src/mcp.ts";
 import { loadWindowState, saveWindowState, fitToDisplays, MIN_SIZE, type WindowState } from "./window-state.ts";
 import { APP_ORIGIN, APP_SCHEME, IPC, MIME, folderFromArgv, pickMaterial, proxyHeaders, proxyTarget, rendererUrl, staticFile, type WindowAction } from "./shell.ts";
@@ -327,6 +327,18 @@ function registerIpc(): void {
       return { ok: false, error: err instanceof Error ? err.message : String(err),
         ...(err instanceof ModelListError ? { code: err.code } : {}) };
     }
+  });
+  // 一键自检（设置里的“检查连接”）：/models 验 key → 思考+工具一轮 → 缓存五连测；结果是给人看的句子，key 不回传
+  ipcMain.handle(IPC.checkConnection, async (e, input: unknown) => {
+    if (!trusted(e)) throw new Error("forbidden");
+    try {
+      const t = resolveFetchTarget({ configFile: CONFIG, env: secretEnv }, input);
+      const model = (input as { model?: unknown } | null)?.model;
+      if (typeof model !== "string" || !model.trim() || model.length > 200) throw new Error("请先给这个服务选一个模型再检查连接");
+      const r = await runSelfCheck({ config: { id: t.provider ?? "check", kind: t.kind, baseUrl: t.baseUrl, apiKey: t.apiKey }, model: model.trim(), create: createProvider });
+      log(`检查连接 ${t.provider ?? t.baseUrl} / ${model}：${r.ok ? "通过" : r.summary}`);
+      return { ok: true, result: r };
+    } catch (err) { return { ok: false, error: err instanceof Error ? err.message : String(err) }; }
   });
   ipcMain.handle(IPC.updateProvider, async (e, input: UpdateProviderInput) => {
     if (!trusted(e)) throw new Error("forbidden");

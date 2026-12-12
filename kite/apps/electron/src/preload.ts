@@ -36,6 +36,10 @@ const api = {
     fetchModels: (input: FetchModelsInput): Promise<
       { ok: true; models: string[]; elapsedMs: number; url: string } | { ok: false; error: string; code?: string }> =>
       ipcRenderer.invoke(IPC.fetchModels, input),
+    /** 一键自检：/models 验 key → 思考+工具一轮 → 缓存五连测（主进程发请求，key 不回显） */
+    checkConnection: (input: { provider: string; model: string }): Promise<
+      { ok: true; result: { ok: boolean; model: string; summary: string; steps: { id: string; title: string; ok: boolean; skipped?: boolean; text: string; ms: number }[] } } | { ok: false; error: string }> =>
+      ipcRenderer.invoke(IPC.checkConnection, input),
     /** 改已有服务（模型/地址/默认），不动已存 key；成功后主进程重启内核并重开设置页 */
     updateProvider: (input: UpdateProviderInput): Promise<
       { ok: true; provider: string; model: string; default?: string; reloaded: boolean; warning?: string } | { ok: false; error: string }> =>

@@ -35,7 +35,7 @@ jobs:
           cache: npm
           cache-dependency-path: kite/package-lock.json
       - run: npm ci
-      # 随包的 Codex 内核（openai/codex 0.175.0 官方 Windows x64 app-server + ripgrep）：
+      # 随包的 Codex 内核（openai/codex 0.177.3 官方 Windows x64 app-server + ripgrep）：
       # 版本与 sha256 写死在 packages/codex-host/src/release.ts，下载后逐字节校验，对不上就失败、不出包。
       - uses: actions/cache@v4
         with:

@@ -26,7 +26,7 @@ function scripted(rounds: StreamEvent[][], failAt?: Set<number>, emptyAt?: Set<n
     id: "fake", requests,
     async *stream(req) {
       const n = i++;
-      requests.push(structuredClone({ ...req, signal: undefined }));
+      requests.push(structuredClone({ ...req, signal: undefined, retry: undefined }));
       if (failAt?.has(n)) throw new Error("boom 502");
       if (emptyAt?.has(n)) { yield done(); return; }
       for (const e of rounds[n] ?? [text("好"), done()]) yield e;

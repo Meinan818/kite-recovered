@@ -12,7 +12,7 @@ test("缺 tool_call id 时内核补 id；错误工具结果带失败标记，历
   const provider: Provider = {
     id: "fake",
     async *stream(req) {
-      requests.push(structuredClone({ ...req, signal: undefined }));
+      requests.push(structuredClone({ ...req, signal: undefined, retry: undefined }));
       if (round++ === 0) {
         yield { type: "tool_call", call: { id: "", name: "boom", args: {} } };
         yield { type: "done", stopReason: "tool_use" };

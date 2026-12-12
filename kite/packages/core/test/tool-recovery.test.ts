@@ -121,7 +121,7 @@ function scripted(rounds: StreamEvent[][]): Provider & { requests: ChatRequest[]
   return {
     id: "fake", requests,
     async *stream(req) {
-      requests.push(structuredClone({ ...req, signal: undefined }));
+      requests.push(structuredClone({ ...req, signal: undefined, retry: undefined }));
       for (const e of rounds[i++] ?? [{ type: "text", text: "(脚本用完)" }, { type: "done", stopReason: "end" }]) yield e;
     },
   };

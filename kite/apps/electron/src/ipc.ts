@@ -5,6 +5,7 @@ export const IPC = {
   saveApiKey: "kite:save-api-key",
   removeApiKey: "kite:remove-api-key",
   fetchModels: "kite:fetch-models",
+  checkConnection: "kite:check-connection",
   updateProvider: "kite:update-provider",
   removeProvider: "kite:remove-provider",
   setDefaultModel: "kite:set-default-model",

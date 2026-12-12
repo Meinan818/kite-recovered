@@ -6,10 +6,14 @@ import type { Provider, ProviderConfig, ProviderKind } from "./types.ts";
 import { openAIChat } from "./openai-chat.ts";
 import { anthropic } from "./anthropic.ts";
 import { openAIResponses } from "./openai-responses.ts";
+import { withRetry } from "./retry.ts";
 
 export * from "./types.ts";
 export * from "./models.ts";
 export { readSse } from "./sse.ts";
+export { runSelfCheck, humanizeError, cachePrefix, type CheckStep, type SelfCheckResult, type SelfCheckOptions } from "./selfcheck.ts";
+export { withRetry, classifyError, StreamTimeoutError, StreamWatchdog, streamTimeouts, computeFirstByteTimeoutMs, jitteredBackoff, nextDelayMs, parseRetryAfterMs, THINKING_STALL_TIMEOUT_MS } from "./retry.ts";
+export { DEEPSEEK_WINDOW, DEEPSEEK_OUTPUT_RESERVE, DEEPSEEK_MAX_OUTPUT, capOutputReserve, safetyMarginFor, defaultMaxTokens, isOfficialDeepSeek, estimateInputTokens, clampToWindow } from "./openai-chat.ts";
 
 const FACTORIES: Record<ProviderKind, (cfg: ProviderConfig) => Provider> = {
   "openai-chat": openAIChat,
@@ -20,7 +24,8 @@ const FACTORIES: Record<ProviderKind, (cfg: ProviderConfig) => Provider> = {
 export function createProvider(cfg: ProviderConfig): Provider {
   const f = FACTORIES[cfg.kind];
   if (!f) throw new Error(`不认识的接口格式: ${cfg.kind}`);
-  return f(cfg);
+  // 传输重试（429/5xx/断流/首字超时/思考卡住）对三种格式一视同仁
+  return withRetry(f(cfg));
 }
 
 /** 内置预设：用户只填 key、拉模型列表勾选就能用。中转站用自定义 baseUrl。与 PROVIDER_PRESETS 一致（单测把关）。 */

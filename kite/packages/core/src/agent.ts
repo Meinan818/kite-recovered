@@ -275,7 +275,18 @@ async function modelRound(deps: TurnDeps, turnId: string, signal: AbortSignal) {
 
   for await (const ev of provider.stream({
     model: s.model.model, messages, tools: specs, effort: s.effort, signal,
+    // 传输重试（providers/retry.ts）：429/5xx/断流/思考卡住自动退避重来；只吐了思考就断时允许 reset 丢掉半截思考
+    retry: {
+      allowReset: true,
+      onRetry: (i) => emit({ type: "notice", level: "info", text: `${i.reason}，${Math.max(1, Math.round(i.delayMs / 1000))} 秒后自动重试（${i.attempt}/${i.maxRetries}）` }),
+    },
   })) {
+    if (ev.type === "reset") {
+      // 半截思考作废（重来时模型会重新想）：思考步骤保留，标题提示在重试
+      reasoning = "";
+      if (thinkId) { lastTitle = "连接中断，重新思考"; emit({ type: "step.title", stepId: thinkId, title: lastTitle }); }
+      continue;
+    }
     if (ev.type === "reasoning") {
       if (!thinkId) {
         thinkId = newId("step"); thinkStart = Date.now();

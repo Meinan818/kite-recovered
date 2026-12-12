@@ -151,11 +151,14 @@ test("openai-responses：input 转换、function_call、用量", async () => {
   assert.equal(req.body.max_output_tokens, 65_536);
 });
 
-test("服务报错时抛出带状态码的 ProviderError（比如 502）", async () => {
+test("服务报错时抛出带状态码的 ProviderError（比如 502）；502 先自动重试 3 次", async () => {
+  process.env["KITE_RETRY_DELAY_SCALE"] = "0";
   const s = await mockServer(() => ({ status: 502, text: "upstream request failed" }));
   const p = createProvider({ id: "x", kind: "openai-chat", baseUrl: s.url, apiKey: "k" });
-  await assert.rejects(collect(p.stream({ model: "m", messages: [{ role: "user", content: "hi" }] })), (e: unknown) => e instanceof ProviderError && e.status === 502);
-  await s.close();
+  try {
+    await assert.rejects(collect(p.stream({ model: "m", messages: [{ role: "user", content: "hi" }] })), (e: unknown) => e instanceof ProviderError && e.status === 502);
+    assert.equal(s.requests.length, 4, "首发 + 重试 3 次");
+  } finally { delete process.env["KITE_RETRY_DELAY_SCALE"]; await s.close(); }
 });
 
 test("SSE 解析：跨分片、CRLF、注释心跳、多行 data", async () => {
@@ -210,13 +213,12 @@ test("思考强度：中转站只发 reasoning_effort，off 不发；anthropic o
   assert.equal(r.requests[1]!.body.reasoning.effort, "xhigh");
 });
 
-test("默认输出预算：思考 64K（max 档 128K）；DeepSeek 官方不思考 32K；其余不思考 8K", async () => {
+test("默认输出预算：DeepSeek 官方 min(256K, 窗口/2) 且输入+输出≤窗口；中转站思考 64K（max 档 128K）、不思考 8K", async () => {
   const { defaultMaxTokens } = await import("../src/openai-chat.ts");
   const ds = "https://api.deepseek.com";
-  assert.equal(defaultMaxTokens("deepseek-flash", ds, undefined), 65_536); // 官方思考默认开
-  assert.equal(defaultMaxTokens("deepseek-flash", ds, "max"), 131_072);
-  assert.equal(defaultMaxTokens("deepseek-flash", ds, "off"), 32_768);
-  assert.equal(defaultMaxTokens("deepseek-chat", ds, undefined), 32_768); // 旧名不思考
+  for (const e of [undefined, "off", "high", "max"] as const) assert.equal(defaultMaxTokens("deepseek-flash", ds, e), 256_000);
+  assert.equal(defaultMaxTokens("deepseek-v4-pro", ds, "high", 700_000), 1_000_000 - 700_000 - 50_000, "大输入时收进窗口（余量 5%）");
+  assert.equal(defaultMaxTokens("deepseek-v4-pro", ds, "high", 2_000_000), 1024, "输入超窗也不发 0");
   assert.equal(defaultMaxTokens("relay-model", "https://relay.example/v1", undefined), 8192);
   assert.equal(defaultMaxTokens("relay-model", "https://relay.example/v1", "high"), 65_536);
   assert.equal(defaultMaxTokens("deepseek-reasoner", "https://relay.example/v1", undefined), 65_536);

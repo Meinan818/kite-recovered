@@ -21,7 +21,7 @@ export interface KiteModelSpec {
   displayName?: string;
   /** 上下文窗口（token） */
   contextWindow: number;
-  /** 到多少 token 自动压缩；不填由 Codex 按窗口的 95% 估算 */
+  /** 到多少 token 自动压缩；不填按 autoCompactLimitFor(窗口) 写（给输出留足预算） */
   autoCompactTokenLimit?: number;
   /** 是否支持图片输入（DeepSeek chat 不支持） */
   images?: boolean;
@@ -31,11 +31,27 @@ export interface KiteModelSpec {
   defaultEffort?: "low" | "medium" | "high";
 }
 
-/** Kite 内置的模型声明（窗口数值来自 DeepSeek 官方文档，换模型时在调用方覆盖即可） */
+/**
+ * Kite 内置的模型声明（DeepSeek 官方文档 Models & Pricing，2026-12：deepseek-flash = V4.1-Flash，带视觉；
+ * deepseek-v4-pro 不支持视觉；两者窗口 1M、单次输出上限 384K）。旧名 chat/reasoner/v4-flash 已退役，
+ * 由 server 端 migrateModelId 迁到 deepseek-flash 再发给 Codex。
+ */
 export const DEEPSEEK_MODELS: KiteModelSpec[] = [
-  { slug: "deepseek-chat", displayName: "DeepSeek Chat", contextWindow: 128_000, images: false },
-  { slug: "deepseek-reasoner", displayName: "DeepSeek Reasoner", contextWindow: 128_000, images: false },
+  { slug: "deepseek-flash", displayName: "DeepSeek Flash", contextWindow: 1_000_000, images: true },
+  { slug: "deepseek-v4-pro", displayName: "DeepSeek V4 Pro", contextWindow: 1_000_000, images: false },
 ];
+
+/**
+ * 自动压缩阈值 = 窗口 − 输出预留 − 安全余量（天枢 request-budget.ts inputBudgetFor 的同一笔账，Apache-2.0，
+ * MODIFIED by Kite 2026-12-13：小窗口预留改成 min(32K, 窗口/4)，免得 128K 模型 5 万出头就压缩）。
+ * 不写的话 Codex 按窗口 95% 才压缩，快满窗时“输入 + max_tokens”会超出窗口，上游直接 400。
+ * 1M 窗口：1_000_000 − 256_000 − 50_000 = 694_000。
+ */
+export function autoCompactLimitFor(contextWindow: number): number {
+  const reserve = contextWindow >= 512_000 ? Math.min(256_000, Math.floor(contextWindow / 2)) : Math.min(32_768, Math.floor(contextWindow / 4));
+  const margin = Math.max(Math.min(16_384, Math.ceil(contextWindow * 0.1)), Math.ceil(contextWindow * 0.05));
+  return Math.max(1, contextWindow - reserve - margin);
+}
 
 export interface CodexHomeOptions {
   /** CODEX_HOME 目录（绝对路径） */
@@ -104,7 +120,7 @@ export function toCatalogEntry(m: KiteModelSpec, priority: number): Record<strin
     display_name: m.displayName ?? m.slug,
     description: `Kite 经本地桥接入的 ${m.displayName ?? m.slug}`,
     context_window: m.contextWindow,
-    ...(m.autoCompactTokenLimit ? { auto_compact_token_limit: m.autoCompactTokenLimit } : {}),
+    auto_compact_token_limit: m.autoCompactTokenLimit ?? autoCompactLimitFor(m.contextWindow),
     default_reasoning_level: m.defaultEffort ?? "high",
     supported_reasoning_levels: [
       { effort: "low", description: "少思考，快速回答" },

@@ -3,6 +3,7 @@
  * 三家接口都是 SSE，只是 data 里的 JSON 长得不一样。
  */
 import { ProviderError } from "./types.ts";
+import { parseRetryAfterMs } from "./retry.ts";
 
 export interface SseMessage { event?: string; data: string }
 
@@ -42,7 +43,7 @@ export async function postStream(url: string, headers: Record<string, string>, b
     body: JSON.stringify(body),
     signal,
   });
-  if (!res.ok || !res.body) throw new ProviderError(res.status, await res.text().catch(() => ""));
+  if (!res.ok || !res.body) throw new ProviderError(res.status, await res.text().catch(() => ""), parseRetryAfterMs(res.headers.get("retry-after")));
   return readSse(res.body);
 }
 

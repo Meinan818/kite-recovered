@@ -14,7 +14,7 @@ function scripted(rounds: StreamEvent[][]): Provider & { requests: ChatRequest[]
   return {
     id: "fake", requests,
     async *stream(req) {
-      requests.push(structuredClone({ ...req, signal: undefined }));
+      requests.push(structuredClone({ ...req, signal: undefined, retry: undefined }));
       for (const e of rounds[i++] ?? [{ type: "text", text: "(脚本用完)" }, { type: "done", stopReason: "end" }]) {
         if (req.signal?.aborted) throw new DOMException("aborted", "AbortError");
         yield e;
@@ -272,4 +272,23 @@ test("2026-12 真机回归：正文/思考写满单次输出上限（length）�
   const all = u.events.filter((e: any) => e.type === "answer.delta").map((e: any) => e.text).join("");
   assert.match(all, /单次输出上限/);
   assert.equal((u.events.at(-1) as any).reason, "done");
+});
+
+test("传输重试 reset：半截思考作废，历史里只留重来后的思考；请求声明 allowReset，重试时发 notice", async () => {
+  const t = await setup([
+    [{ type: "reasoning", text: "半截想" }, { type: "reset" }, { type: "reasoning", text: "重新想好了" }, call("c1", "read_file", { path: "nope.txt" }), done("tool_use")],
+    [{ type: "text", text: "好" }, done("end")],
+  ]);
+  // 拦一下真实请求，确认内核给 provider 传了 retry 选项，并模拟一次重试通知
+  const orig = t.provider.stream.bind(t.provider);
+  let sawAllowReset = false;
+  t.provider.stream = (req) => { sawAllowReset ||= req.retry?.allowReset === true; req.retry?.onRetry?.({ attempt: 1, maxRetries: 3, delayMs: 2100, reason: "服务端出错（502）", reset: false }); return orig(req); };
+  await t.kernel.handle({ type: "session.setPermission", sessionId: t.sessionId, mode: "full-auto" });
+  await t.kernel.handle({ type: "message.send", sessionId: t.sessionId, text: "读一下" });
+  await t.kernel.idle(t.sessionId);
+  assert.equal(sawAllowReset, true);
+  const asst = t.provider.requests[1]!.messages.find((m) => m.role === "assistant") as any;
+  assert.equal(asst.reasoning, "重新想好了");
+  assert.ok(t.events.some((e) => e.type === "step.title" && e.title === "连接中断，重新思考"));
+  assert.ok(t.events.some((e) => e.type === "notice" && /502）.*2 秒后自动重试（1\/3）/.test(e.text)));
 });

@@ -12,7 +12,7 @@
 import path from "node:path";
 import { missingProviderText } from "@kite/core";
 import type { Provider } from "@kite/providers";
-import type { ModelRef } from "@kite/protocol";
+import { migrateModelId, type ModelRef } from "@kite/protocol";
 import type { CodexConnect, CodexConnection, CodexRpc } from "./codex-kernel.ts";
 
 /** @kite/codex-host 里用到的部分（结构类型） */
@@ -21,7 +21,7 @@ interface CodexHostModule {
     codexHome: string;
     provider?: Provider;
     model: string;
-    models: { slug: string; displayName?: string; contextWindow: number; images?: boolean }[];
+    models: { slug: string; displayName?: string; contextWindow: number; images?: boolean; autoCompactTokenLimit?: number }[];
     approvalPolicy?: "untrusted" | "on-request" | "never";
     locate?: CodexLocateOptions;
     env?: NodeJS.ProcessEnv;
@@ -30,6 +30,7 @@ interface CodexHostModule {
   locateCodex(o: CodexLocateOptions): { bin: string; source: CodexSourceId };
   CODEX_SOURCE_LABEL: Record<CodexSourceId, string>;
   CODEX_VERSION: string;
+  DEEPSEEK_MODELS: { slug: string; displayName?: string; contextWindow: number; images?: boolean }[];
 }
 
 type CodexSourceId = "custom" | "env" | "resources" | "download" | "node_modules" | "path";
@@ -83,17 +84,23 @@ export async function probeCodex(o: CodexConnectOptions): Promise<CodexProbe | C
 }
 
 export function codexConnector(o: CodexConnectOptions): CodexConnect {
-  return async (ref: ModelRef): Promise<CodexConnection> => {
+  return async (raw: ModelRef): Promise<CodexConnection> => {
+    // 派发前迁移退役模型名：旧会话存的 deepseek-chat/reasoner 不会被原样发给已停用的接口
+    const ref = migrateCodexRef(raw);
     const provider = o.providers()[ref.provider];
     // 没有这个服务，或服务还没填 key（o.models() 只列有 key 的）：不白拉一个 codex 进程
     if (!provider || !o.models().some((m) => m.provider === ref.provider)) throw new NeedsKeyError(ref.provider);
     const mod = await loadHost();
-    const slugs = [...new Set([ref.model, ...o.models().filter((m) => m.provider === ref.provider).map((m) => m.model)])];
+    const slugs = [...new Set([ref.model, ...o.models().filter((m) => m.provider === ref.provider).map((m) => migrateCodexRef(m).model)])];
     const host = await mod.startCodexHost({
       codexHome: path.join(o.codexHome, safeDir(ref.provider)),
       provider,
       model: ref.model,
-      models: slugs.map((slug) => ({ slug, contextWindow: o.contextWindow?.(slug) ?? 128_000 })),
+      // 已知 DeepSeek 模型带上显示名/视觉能力；窗口优先用调用方给的（自研内核同一张表），自动压缩阈值由 codex-host 按窗口算
+      models: slugs.map((slug) => {
+        const known = mod.DEEPSEEK_MODELS?.find((m) => m.slug === slug);
+        return { ...(known ?? {}), slug, contextWindow: o.contextWindow?.(slug) ?? known?.contextWindow ?? 128_000 };
+      }),
       approvalPolicy: "untrusted",
       locate: locateOpts(o),
       ...(o.env ? { env: o.env } : {}),
@@ -104,3 +111,6 @@ export function codexConnector(o: CodexConnectOptions): CodexConnect {
 }
 
 const safeDir = (s: string) => s.replace(/[^A-Za-z0-9_.-]/g, "_") || "default";
+
+/** DeepSeek 服务的退役模型名迁到现行名（服务名以 deepseek 开头才动，中转站原样） */
+export const migrateCodexRef = (m: ModelRef): ModelRef => m.provider.startsWith("deepseek") ? { ...m, model: migrateModelId(m.model) } : m;

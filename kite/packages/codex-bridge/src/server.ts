@@ -10,7 +10,7 @@
  */
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { createProvider, type Provider, type ProviderConfig } from "@kite/providers";
+import { createProvider, defaultMaxTokens, estimateInputTokens, type Provider, type ProviderConfig } from "@kite/providers";
 import { effortOf, toChat, type SystemMode } from "./convert.ts";
 import { mapError } from "./errors.ts";
 import type { ResponsesRequest } from "./responses-types.ts";
@@ -88,7 +88,7 @@ export async function startBridge(opts: BridgeOptions): Promise<BridgeHandle> {
       inflight.add(ac);
       // 客户端（Codex）断开就中止上游
       res.on("close", () => ac.abort());
-      void handleResponses(body, res, { provider, systemMode, upstreamModel: opts.upstreamModel, log, signal: ac.signal })
+      void handleResponses(body, res, { provider, systemMode, upstreamModel: opts.upstreamModel, upstreamBaseUrl: opts.upstream?.baseUrl, log, signal: ac.signal })
         .finally(() => inflight.delete(ac));
     });
   });
@@ -116,6 +116,8 @@ interface HandleCtx {
   provider: Provider;
   systemMode: SystemMode;
   upstreamModel: string | undefined;
+  /** 上游地址（算默认输出预算用：官方 DeepSeek 默认 256K） */
+  upstreamBaseUrl?: string | undefined;
   log: ((line: string) => void) | undefined;
   signal: AbortSignal;
 }
@@ -226,7 +228,9 @@ export async function streamWithRecovery(req: ResponsesRequest, messages: ChatMe
       continuing = true;
       msgs = [...messages, { role: "assistant", content: carried, ...(carriedReasoning ? { reasoning: carriedReasoning } : {}) }, { role: "user", content: CONTINUE_PROMPT }];
     } else {
-      maxTokens = Math.min(HARD_MAX_TOKENS, (maxTokens ?? 65_536) * 2);
+      // 从这次实际用的预算翻倍（官方 DeepSeek 默认已是 256K，不能退回 64K 再翻倍）；官方地址下 openai-chat 还会再收进窗口
+      const used = maxTokens ?? (ctx.upstreamBaseUrl ? defaultMaxTokens(ctx.upstreamModel ?? model, ctx.upstreamBaseUrl, roundEffort, estimateInputTokens(msgs, tools)) : 65_536);
+      maxTokens = Math.min(HARD_MAX_TOKENS, used * 2);
     }
   }
   if (sawUsage) builder.push({ type: "usage", usage: total });

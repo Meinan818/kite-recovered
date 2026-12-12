@@ -16,9 +16,14 @@ export function normalizeEffort(v: unknown): Effort {
   return v === "off" || v === "low" || v === "high" || v === "max" ? v : "high";
 }
 
-/** DeepSeek 已退役的旧模型名 → 现行官方 ID（chat/reasoner 都归 flash，思考靠强度档） */
+/**
+ * DeepSeek 已退役的旧模型名 → 现行官方 ID（chat/reasoner 都归 flash，思考靠强度档）。
+ * 官方文档（Models & Pricing，2026-12）：现行名 deepseek-flash / deepseek-v4-pro（1M 窗口）；
+ * deepseek-v4-flash、deepseek-v4-flash-vision-exp 仍被接受但已退役，由 V4.1-Flash 承接。
+ */
+export const LEGACY_DEEPSEEK_MODELS = ["deepseek-chat", "deepseek-reasoner", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp"] as const;
 export function migrateModelId(model: string): string {
-  return model === "deepseek-chat" || model === "deepseek-reasoner" || model === "deepseek-v4-flash" ? "deepseek-flash" : model;
+  return (LEGACY_DEEPSEEK_MODELS as readonly string[]).includes(model) ? "deepseek-flash" : model;
 }
 
 /** 权限模式：底栏显示的那个 */
