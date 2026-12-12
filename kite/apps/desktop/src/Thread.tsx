@@ -20,9 +20,10 @@ import { Markdown } from "./Markdown.tsx";
 import { THEME } from "./theme.ts";
 import { parseDiff } from "./diff.ts";
 import { familyOf, groupProcess, rowLabel, sumStats, failedCount, fmtDuration, stepTarget, isQuery, turnSummary, type ProcItem, type Family } from "./process.ts";
-import { useLive, pickLive } from "./live.ts";
+import { useLive, pickLive, liveGet } from "./live.ts";
 import { ProcRail, MorphTitle, ThoughtTail, EffortBars, PixelOrb, RowTimer } from "./Chain.tsx";
 import type { IconName } from "./icons.ts";
+import { FileCard, FileCardList, Counts } from "./DiffCard.tsx";
 
 const REDUCED = (() => {
   try {
@@ -78,6 +79,17 @@ function ShellDetail({ s }: { s: Step }) {
   );
 }
 
+/** 一组编辑步骤对应的文件卡（去重，按第一次改到排序）；找不到改动的步骤（失败 / 还在写）留给详情里的摘要行 */
+function editCards(steps: Step[], changes: FileChange[]): { files: FileChange[]; rest: Step[] } {
+  const files: FileChange[] = [], rest: Step[] = [], seen = new Set<string>();
+  for (const s of steps) {
+    const c = s.done ? changeOf(s, changes) : undefined;
+    if (c) { if (!seen.has(c.path)) { seen.add(c.path); files.push(c); } }
+    else if (s.done) rest.push(s);
+  }
+  return { files, rest };
+}
+
 /** 一步对应的改动：优先步骤自带的 ownChange，否则按文件名在累计改动里找 */
 function changeOf(s: Step, changes: FileChange[]): FileChange | undefined {
   if (s.ownChange) return s.ownChange;
@@ -93,15 +105,7 @@ function RowDetail({ family, steps, changes }: { family: Family; steps: Step[]; 
   }
   if (family === "run") return <>{steps.map((s) => <ShellDetail key={s.id} s={s} />)}</>;
   if (family === "edit") {
-    const seen = new Set<string>();
-    const out: ReactNode[] = [];
-    for (const s of steps) {
-      const c = changeOf(s, changes);
-      if (c && !seen.has(c.path)) {
-        seen.add(c.path);
-        out.push(<InlineDiff key={c.path} change={c} />);
-      } else if (!c) out.push(<div key={s.id} className="pline"><Rich text={decodeDisplayText(s.summary || s.title)} /></div>);
-    }
+    const out: ReactNode[] = editCards(steps, changes).rest.map((s) => <div key={s.id} className={"pline" + (s.ok ? "" : " bad")}><Rich text={decodeDisplayText(s.summary || s.title)} /></div>);
     return <>{out}</>;
   }
   // 浏览 / 搜索 / 其他：每步一行摘要
@@ -190,7 +194,10 @@ function ProcRow({ item, ctx }: { item: Extract<ProcItem, { type: "row" }>; ctx:
   const stats = family === "edit" ? sumStats(steps) : undefined;
   const failed = failedCount(steps);
   const open = ctx.open(item.id);
-  const hasDetail = family === "think" ? steps.some((s) => s.thought.trim()) : true;
+  // 改文件：每个文件一张紧凑文件卡（常显，点卡片看 diff），行头本身不再折叠详情
+  const cards = family === "edit" ? editCards(steps, ctx.changes) : undefined;
+  const cardsShown = !!cards && cards.files.length > 0 && !live;
+  const hasDetail = family === "think" ? steps.some((s) => s.thought.trim()) : family === "edit" ? !!cards?.rest.length : true;
   const first = steps[0]!;
   // 已结束的行：右侧这一组用了多久（thinking-v2 的“1.1s”）；思考行的时长已在文案里
   const spentMs = live ? 0 : groupMs(steps);
@@ -209,11 +216,13 @@ function ProcRow({ item, ctx }: { item: Extract<ProcItem, { type: "row" }>; ctx:
         ) : (
           <span className={"pt" + (live && !waiting && !REDUCED ? " breathe" : "")}>
             <span className="v">{verb}</span>
-            {obj && <> <span className="o"><Rich text={obj} /></span></>}
+            {/* 下面有文件卡时：文件名和 +/− 都在卡上，行头只留动词（多个文件带个数），不重复 */}
+            {obj && !cardsShown && <> <span className="o"><Rich text={obj} /></span></>}
+            {cardsShown && cards!.files.length > 1 && <> <span className="o">{cards!.files.length} 个文件</span></>}
           </span>
         )}
         {thinkLive && <EffortBars level={ctx.effort} paused={REDUCED} />}
-        {stats && (
+        {stats && !cardsShown && (
           <span className="nn">
             <span className="n add">+{stats.added}</span> <span className="n del">−{stats.removed}</span>
           </span>
@@ -227,6 +236,7 @@ function ProcRow({ item, ctx }: { item: Extract<ProcItem, { type: "row" }>; ctx:
       {thinkLive && !open && <LiveThought s={last} />}
       {family === "run" && live && !waiting && !open && <TermTail s={last} />}
       {family === "browse" && !open && shot && <ShotCard shot={shot} onOpen={ctx.onBrowser} />}
+      {cardsShown && <div className="pcards">{cards.files.map((c) => <FileCard key={c.path} change={c} />)}</div>}
       {open && hasDetail && (
         <div className="pdet">
           <RowDetail family={family} steps={steps} changes={ctx.changes} />
@@ -267,32 +277,34 @@ function PlanRow({ plan, id, ctx, finished }: { plan: Plan; id: string; ctx: Row
   );
 }
 
-/* ---------------- 回合结束后的改动条 ---------------- */
-function ResultBar({ files, onRevert, onView, onCommit }: { files: FileChange[]; onRevert: () => void; onView: () => void; onCommit: () => void }) {
+/* ---------------- 回合结束后的改动卡（Codex：已编辑 N 个文件 +a −b · 撤销 · 审阅；下面每个文件一张卡，超过 3 个折叠） ---------------- */
+function ResultBar({ files, onRevert, onView }: { files: FileChange[]; onRevert: () => void; onView: () => void }) {
   const { added: add, removed: del } = diffTotals(files);
   return (
-    <div className="rbar kin-rise">
-      <div className="rhd">
-        <span className="ttl">{files.length} 个文件已修改</span>
-        <span className="n add">+{add}</span>
-        <span className="n del">−{del}</span>
-        <span className="grow" />
-        <button className="b" onClick={onRevert}><Icon name="undo" size={12} />撤销</button>
-        <button className="b" onClick={onView}><Icon name="eye" size={12} />查看</button>
-        <button className="b pri" onClick={onCommit}><Icon name="commit" size={13} color={THEME.ink} />提交</button>
+    <div className="rbar kd-rbar kin-rise">
+      <div className="kd-rhd">
+        <Icon name="diff" size={14} color="currentColor" />
+        <span className="ttl">已编辑 {files.length} 个文件</span>
+        <Counts added={add} removed={del} />
+        <span className="kd-grow" />
+        <button className="kd-btn ghost" onClick={onRevert} title="撤销这些改动"><Icon name="undo" size={12} color="currentColor" />撤销</button>
+        <button className="kd-btn" onClick={onView} title="在右栏审阅（Ctrl+Shift+G）"><Icon name="eye" size={12} color="currentColor" />审阅</button>
       </div>
-      <div className="rfiles">
-        {files.map((f, i) => (
-          <span key={f.path} className="rf kin-fade" onClick={onView} style={{ animationDelay: `${150 + i * 70}ms` } as CSSProperties}>
-            <Icon name="file" size={12} />
-            <span className="fn">{basename(f.path)}</span>
-            <span className="fd">{dirname(f.path)}</span>
-            <span className="n add">+{f.added}</span>
-            {f.removed > 0 && <span className="n del">−{f.removed}</span>}
-          </span>
-        ))}
-      </div>
+      <FileCardList files={files} max={3} />
     </div>
+  );
+}
+
+/** 回答下面一排淡灰小按钮：复制回答 */
+function CopyAnswer({ turnId, text }: { turnId: string; text: string }) {
+  const [ok, setOk] = useState(false);
+  // 回答正文可能只在快通道里（live.ts），点的时候取两者里更全的那份
+  const full = () => pickLive(text, liveGet("a:" + turnId));
+  if (!full().trim()) return null;
+  return (
+    <button className="turnact" title="复制回答" onClick={() => { void navigator.clipboard?.writeText(full()).then(() => { setOk(true); setTimeout(() => setOk(false), 1400); }, () => {}); }}>
+      <Icon name={ok ? "checkLine" : "copy"} size={13} color="currentColor" />{ok && <span>已复制</span>}
+    </button>
   );
 }
 
@@ -376,6 +388,7 @@ function TurnViewInner({
     <div className="turn">
       {turn.user && (
         <div className={"umsg" + (live ? " kin-umsg" : "")}>
+          {turn.images && turn.images.length > 0 && <div className="uimgs">{turn.images.map((src, i) => <img key={i} src={src} alt="" draggable={false} />)}</div>}
           {turn.user}
         </div>
       )}
@@ -406,13 +419,13 @@ function TurnViewInner({
       <LiveAnswer turnId={turn.id} text={turn.answer} done={done} />
       {turn.reason === "interrupted" && <div className="stopped"><Icon name="stop" size={12} />已停止</div>}
       {turn.reason === "error" && <div className="stopped err"><Icon name="warning" size={12} color={THEME.accent} />出错了{turn.error ? `：${turn.error}` : ""}</div>}
-      {done && onFork && turnIndex !== undefined && (
+      {done && <div className="turnacts"><CopyAnswer turnId={turn.id} text={turn.answer} />{onFork && turnIndex !== undefined && (
         <button className="turnfork" onClick={() => onFork(turnIndex)} title="从此回合分叉一个新会话：历史截到这一回合，原会话保留不动，文件不回滚">
           ⋯
         </button>
-      )}
+      )}</div>}
       {done && latest && changes.length > 0 && turn.finishedAt !== undefined && (
-        <ResultBar files={changes} onRevert={onRevert} onView={onView} onCommit={onCommit} />
+        <ResultBar files={changes} onRevert={onRevert} onView={onView} />
       )}
     </div>
   );

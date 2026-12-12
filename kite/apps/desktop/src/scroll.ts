@@ -122,6 +122,11 @@ const mergeKey = (e: KiteEvent): string | undefined => {
  * （seq 取最后一条，reducer 的去重/顺序语义不变；usage 只留最新一条）。
  * 不相邻或不同目标的不合并，事件顺序原样保留。
  */
+/** 两个合批器的事件合在一起、按 seq 排好再合并：慢通道（思考 / 回答 delta）和快通道（usage / 终端输出）谁先刷都不会让小 seq 的事件被 reducer 当成重复丢掉 */
+export function mergeBySeq(a: TimedEvent[], b: TimedEvent[]): TimedEvent[] {
+  return mergeDeltaBatch([...a, ...b].sort((x, y) => x.e.seq - y.e.seq));
+}
+
 export function mergeDeltaBatch(items: TimedEvent[]): TimedEvent[] {
   const out: TimedEvent[] = [];
   for (const item of items) {
@@ -172,6 +177,13 @@ export class FrameBatcher<T> {
       this.scheduled = false;
       this.flushNow();
     });
+  }
+
+  /** 取走攒着的（不调用 flush）：两个合批器互相按 seq 合并时用 */
+  take(): T[] {
+    const items = this.queue;
+    this.queue = [];
+    return items;
   }
 
   flushNow(): void {

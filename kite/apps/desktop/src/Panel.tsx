@@ -8,16 +8,17 @@ import type { CheckpointInfo, FileChange } from "@kite/protocol";
 import type { Stamped } from "./store.ts";
 import { now } from "./clock.ts";
 import { Elapsed } from "./Elapsed.tsx";
-import { parseDiff, pairWords, splitDiffRows, changedNewLines } from "./diff.ts";
+import { changedNewLines } from "./diff.ts";
 import type { VerifyState } from "./sidebar.ts";
-import { Icon, Canvas, DiffBlocks, basename } from "./ui.tsx";
+import { Icon, Canvas, basename } from "./ui.tsx";
 import { drawGrid } from "./pixels.ts";
 import { CRAB } from "@kite/assets";
 import { CRAB_MAP, THEME } from "./theme.ts";
 import type { IconName } from "./icons.ts";
+import { ReviewView, type ReviewProps } from "./Review.tsx";
 
 export type TabIx = 0 | 1 | 2 | 3 | 4 | 5;
-const TABS: [IconName, string][] = [["folder", "文件"], ["globe", "浏览器"], ["diff", "改动"], ["term", "终端"], ["plus", "首页"], ["branch", "并行"]];
+const TABS: [IconName, string][] = [["folder", "文件"], ["globe", "浏览器"], ["diff", "审阅"], ["term", "终端"], ["plus", "首页"], ["branch", "并行"]];
 
 export interface PanelProps {
   t: number; tab: TabIx; tabAt: number; onTab: (i: TabIx) => void;
@@ -51,6 +52,8 @@ export interface PanelProps {
   verify?: VerifyState;
   autoVerify?: boolean;
   onToggleAutoVerify?: () => void;
+  /** 审阅面板（审阅标签）：范围切换、逐文件撤销 / 保留、行内批注 */
+  review?: Omit<ReviewProps, "checkpoints" | "onRewind" | "verifyLine" | "onOpenFile">;
 }
 
 /** 文件树：从路径列表建出带缩进引导线的树；改过的文件标 M / 新文件标 A */
@@ -253,53 +256,12 @@ function VerifyLine({ verify }: Pick<PanelProps, "verify">) {
   return <div className={"vline " + verify.status}>{label}</div>;
 }
 
-function ChangesView({ changes, changesAt, t, onRevert, onCommit, checkpoints, onRewind, onOpenFile, verify }: Pick<PanelProps, "changes" | "changesAt" | "t" | "onRevert" | "onCommit" | "checkpoints" | "onRewind" | "onOpenFile" | "verify">) {
-  const [closed, setClosed] = useState<Set<string>>(new Set());
-  const [split, setSplit] = useState(false);
-  const fresh = now() - changesAt < 1.5;
-  if (!changes.length) return <div className="changes"><Checkpoints checkpoints={checkpoints} onRewind={onRewind} /><Empty icon="diff" title="还没有改动" sub="Kite 改文件后，每一处差异都会在这里逐行出现" /></div>;
-  const add = changes.reduce((a, f) => a + f.added, 0), del = changes.reduce((a, f) => a + f.removed, 0);
+function ReviewTab(p: PanelProps) {
+  if (!p.review) return <div className="changes"><Empty icon="diff" title="还没有改动" sub="agent 改文件后，每一处差异都会在这里逐行出现" /></div>;
   return (
-    <div className="changes">
-      <Checkpoints checkpoints={checkpoints} onRewind={onRewind} />
-      <div className="vhd"><span className="t1">{changes.length} 个文件</span><span className="n add">+{add}</span><span className="n del">−{del}</span><span className="grow" />
-        <button className={"b sm" + (!split ? " pri" : "")} onClick={() => setSplit(false)}>统一</button>
-        <button className={"b sm" + (split ? " pri" : "")} onClick={() => setSplit(true)}>并排</button>
-        <button className="b sm" onClick={() => onRevert()}><Icon name="undo" size={11} />全部撤销</button><button className="b sm pri" onClick={onCommit}>提交</button></div>
-      <VerifyLine verify={verify} />
-      {changes.map((c, fi) => {
-        const open = !closed.has(c.path);
-        let row = 0;
-        return (
-          <div key={c.path} className="dfile">
-            <div className="dhead" onClick={() => setClosed((s) => { const n = new Set(s); if (n.has(c.path)) n.delete(c.path); else n.add(c.path); return n; })}>
-              <Icon name="caretD" size={10} color={THEME.icon} style={{ transform: open ? "none" : "rotate(-90deg)", transition: "transform .2s cubic-bezier(.2,.9,.3,1.2)" }} />
-              <Icon name="file" size={13} /><span className="p clickable" title={`在文件标签打开 ${c.path}`} onClick={(e) => { e.stopPropagation(); onOpenFile?.(c.path); }}>{c.path}</span>
-              <span className="s"><span className="add">+{c.added}</span> <span className="del">−{c.removed}</span><DiffBlocks added={c.added} removed={c.removed} />
-              <button className="b sm" title={`只撤销 ${c.path}`} onClick={(e) => { e.stopPropagation(); onRevert(c.path); }}>撤销</button></span>
-            </div>
-            {open && split && <div className="code">
-              {splitDiffRows(parseDiff(c.diff)).map((r, i) => r.hunk !== undefined
-                ? <div key={i} className="ln h"><i>⋯</i><b />{/@@[^@]*@@\s*(.*)/.exec(r.hunk)?.[1] || r.hunk.replace(/^@@ | @@.*$/g, "")}</div>
-                : <div key={i} className="ln split">
-                    <span className={"half" + (r.left?.kind === "del" ? " d" : "")}><i>{r.left?.oldNo ?? ""}</i><span>{r.left?.text ?? ""}</span></span>
-                    <span className={"half" + (r.right?.kind === "add" ? " a" : "")}><i>{r.right?.newNo ?? ""}</i><span>{r.right?.text ?? ""}</span></span>
-                  </div>)}
-            </div>}
-            {open && !split && <div className="code">
-              {(() => { const lines = parseDiff(c.diff), words = pairWords(lines); return lines.map((l, i) => {
-                if (l.kind === "hunk") { const fn = /@@[^@]*@@\s*(.*)/.exec(l.text)?.[1]; return <div key={i} className="ln h"><i>⋯</i><b />{fn || l.text.replace(/^@@ | @@.*$/g, "")}</div>; }
-                const ch = l.kind !== "ctx"; const st = fi * 0.15 + (ch ? row++ : row) * 0.05;
-                const anim = ch && fresh; // 刚改完：改动行依次滑入（CSS，带延迟）；之后打开就直接显示
-                return <div key={i} className={"ln " + (l.kind === "add" ? "a" : l.kind === "del" ? "d" : "") + (anim ? " kin-slide" : "")} style={anim ? { animationDelay: `${Math.min(1200, Math.round(st * 1000))}ms` } : undefined}>
-                  <i>{l.kind === "del" ? l.oldNo : l.newNo}</i><b>{l.kind === "add" ? "+" : l.kind === "del" ? "−" : ""}</b>
-                  {words.has(i) ? <span>{words.get(i)!.map(([w, ch], j) => ch ? <em key={j}>{w}</em> : <span key={j}>{w}</span>)}</span> : (l.text || " ")}
-                </div>;
-              }); })()}
-            </div>}
-          </div>
-        );
-      })}
+    <div className="changes kr-wrap">
+      <Checkpoints checkpoints={p.checkpoints} onRewind={p.onRewind} />
+      <ReviewView {...p.review} onOpenFile={p.onOpenFile} verifyLine={<VerifyLine verify={p.verify} />} />
     </div>
   );
 }
@@ -413,7 +375,7 @@ function PanelInner(p: PanelProps) {
         <div className="view kin-up" key={p.tab}>
           {p.tab === 0 && <FilesView {...p} />}
           {p.tab === 1 && p.showBrowser && <BrowserView {...p} />}
-          {p.tab === 2 && <ChangesView {...p} />}
+          {p.tab === 2 && <ReviewTab {...p} />}
           {p.tab === 3 && <TermView {...p} />}
           {p.tab === 4 && <HomeView {...p} />}
           {p.tab === 5 && <WorktreeView {...p} />}

@@ -30,6 +30,7 @@ export const SHORTCUTS: { id: string; keys: string[]; label: string; group: stri
   { id: "k-settings", keys: ["Ctrl", ","], label: "打开设置", group: "常用" },
   { id: "k-left", keys: ["Ctrl", "B"], label: "收起 / 展开左栏", group: "常用" },
   { id: "k-right", keys: ["Ctrl", "J"], label: "收起 / 展开右栏", group: "常用" },
+  { id: "k-review", keys: ["Ctrl", "Shift", "G"], label: "打开审阅面板（改动 diff、批注）", group: "常用" },
   { id: "k-send", keys: ["Enter"], label: "发送（可在 通用 里改成 Ctrl+Enter）", group: "输入框" },
   { id: "k-newline", keys: ["Shift", "Enter"], label: "换行", group: "输入框" },
   { id: "k-queue", keys: ["Alt", "Enter"], label: "运行中：另一种发法（插话 ↔ 排队）", group: "输入框" },

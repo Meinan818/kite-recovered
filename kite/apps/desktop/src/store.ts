@@ -39,6 +39,8 @@ export interface Turn {
   answerParts: Stamped[];
   plan?: Plan;
   userAt?: number; answerAt?: number; answerLastAt?: number; finishedAt?: number; reason?: "done" | "interrupted" | "error";
+  /** 用户这条消息附的图（缩略图 data URL，只在本机界面显示） */
+  images?: string[];
   /** turn.finished 的 error 原文（界面要显示，不许丢） */
   error?: string;
   /** 用户刚发出、内核还没确认开回合的乐观回合；被内核拒绝时据此标记出错，不残留假回合 */
@@ -50,6 +52,8 @@ export interface State {
   lastSeq: number; cwd: string;
   /** 会话标题（内核 session.updated/forked 带；分叉会话带分叉标注，旧内核不带则缺席） */
   title?: string; model?: ModelRef; modelAt: number; effort: Effort; permission: PermissionMode;
+  /** 跑这个会话的引擎（session.updated 带；缺席 = kite）：审阅面板据此提示 Codex 不支持的操作 */
+  engine?: "codex" | "kite";
   /** 会话模式（旧内核不发 mode 时按 normal）；planProposed=已有待批准计划，亮批准按钮 */
   mode: SessionMode; planProposed: boolean;
   /** 沙箱档位（与审批档独立；默认 workspace-write） */
@@ -96,7 +100,7 @@ export function usageLine(label: string, t: UsageTotals): string {
 
 export type Action =
   | { type: "event"; e: KiteEvent; t?: number }
-  | { type: "user"; text: string; t?: number }
+  | { type: "user"; text: string; t?: number; images?: string[] }
   /** 原地新建会话：清空对话状态，但保留当前 cwd / 模型 / 权限偏好 */
   | { type: "reset"; cwd?: string; model?: State["model"]; effort?: State["effort"]; permission?: State["permission"] }
   /** 用户在审批面板上做了选择（乐观更新：先收起面板，指令同时发给内核） */
@@ -154,7 +158,7 @@ export function reduce(s: State, a: Action): State {
     };
   }
   const t = ("t" in a ? a.t : undefined) ?? 0;
-  if (a.type === "user") return { ...s, turns: [...s.turns, { ...newTurn("u" + s.turns.length, t, a.text), pending: true }] };
+  if (a.type === "user") return { ...s, turns: [...s.turns, { ...newTurn("u" + s.turns.length, t, a.text), pending: true, ...(a.images?.length ? { images: a.images } : {}) }] };
   if (a.type === "skills") return { ...s, skills: a.skills };
   if (a.type === "approval.reply") {
     if (!s.approval) return s;
@@ -177,7 +181,8 @@ export function reduce(s: State, a: Action): State {
       return { ...s, cwd: e.cwd, ...(typeof raw.title === "string" && raw.title ? { title: raw.title } : {}), model: e.model, modelAt: changed && s.model ? t : s.modelAt, effort: normalizeEffort(e.effort), permission: e.permission, mode, planProposed: mode === "plan" ? s.planProposed : false,
         ...(raw.sandboxMode !== undefined || raw.sandbox !== undefined ? { sandbox: normalizeSandboxMode(raw.sandboxMode ?? raw.sandbox) } : {}),
         ...(raw.goal !== undefined ? { goal: normalizeGoal(raw.goal) } : {}),
-        ...(raw.queued !== undefined ? { queued: normalizeQueued(raw.queued) } : {}) };
+        ...(raw.queued !== undefined ? { queued: normalizeQueued(raw.queued) } : {}),
+        engine: raw.engine === "codex" ? "codex" : "kite" };
     }
     case "session.history": {
       // 恢复旧会话的历史回放：只在还没有回合时灌（重连补发靠 seq 去重，这里再防重复恢复翻倍）。

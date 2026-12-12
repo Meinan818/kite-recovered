@@ -14,6 +14,8 @@ import { ItemMapper, type Command, type KiteEvent } from "@kite/protocol";
 import { createWorktree, discardWorktree, listWorktrees, mergeWorktree } from "@kite/tools";
 import { listTree, readWorkspaceFile, detectVerifyCommand, TermManager } from "./workspace.ts";
 import { EngineRouter, normalizeEngine, type ServerKernel } from "./engines.ts";
+import { reviewDiff, revertFile, isReviewScope } from "./review.ts";
+import { randomUUID } from "node:crypto";
 
 export interface ServerOptions {
   /** Kite 自研 Kernel，或按设置选引擎的 EngineRouter（后者额外开 /api/engine） */
@@ -55,10 +57,10 @@ function safeEq(a: string, b: string): boolean {
   return x.length === y.length && timingSafeEqual(x, y);
 }
 
-function readBody(req: http.IncomingMessage): Promise<string> {
+function readBody(req: http.IncomingMessage, max = MAX_BODY): Promise<string> {
   return new Promise((resolve, reject) => {
     let n = 0; const parts: Buffer[] = [];
-    req.on("data", (c: Buffer) => { n += c.length; if (n > MAX_BODY) { reject(new Error("body too large")); req.destroy(); } else parts.push(c); });
+    req.on("data", (c: Buffer) => { n += c.length; if (n > max) { reject(new Error("body too large")); req.destroy(); } else parts.push(c); });
     req.on("end", () => resolve(Buffer.concat(parts).toString("utf8")));
     req.on("error", reject);
   });
@@ -303,6 +305,38 @@ export function createServer(opts: ServerOptions): http.Server {
         if (typeof body.text !== "string") return json(400, { error: "text required" });
         try { terms.input(body.id, body.text); return json(200, { ok: true }); }
         catch (e) { return json(400, { error: e instanceof Error ? e.message : String(e) }); }
+      }
+      // 审阅面板（git 视角，和引擎无关）：未提交 / 与主分支 的逐文件 diff；逐文件还原到比较基准
+      if (req.method === "GET" && url.pathname === "/api/review") {
+        const cwd = path.resolve(url.searchParams.get("cwd") ?? process.cwd());
+        const scope = url.searchParams.get("scope") ?? "uncommitted";
+        if (!dirAllowed(kernel, cwd)) return json(403, { error: "目录不在允许范围内" });
+        if (!isReviewScope(scope)) return json(400, { error: "scope 只能是 uncommitted / branch" });
+        try { return json(200, await reviewDiff(cwd, scope)); }
+        catch (e) { return json(400, { error: e instanceof Error ? e.message : String(e) }); }
+      }
+      if (req.method === "POST" && url.pathname === "/api/review/revert") {
+        const body = JSON.parse(await readBody(req)) as { cwd?: unknown; path?: unknown; scope?: unknown };
+        const cwd = path.resolve(typeof body.cwd === "string" ? body.cwd : process.cwd());
+        if (!dirAllowed(kernel, cwd)) return json(403, { error: "目录不在允许范围内" });
+        if (typeof body.path !== "string" || !body.path) return json(400, { error: "path required" });
+        if (!isReviewScope(body.scope)) return json(400, { error: "scope 只能是 uncommitted / branch" });
+        try { return json(200, { ok: true, did: await revertFile(cwd, body.path, body.scope) }); }
+        catch (e) { return json(400, { error: e instanceof Error ? e.message : String(e) }); }
+      }
+      // 输入框贴图 / 拖图：存到临时目录，返回绝对路径，随 message.send 的 attachments 发（两个引擎都认本地图片路径）
+      if (req.method === "POST" && url.pathname === "/api/attach") {
+        const body = JSON.parse(await readBody(req, 8 * 1024 * 1024)) as { name?: unknown; data?: unknown };
+        const ext = (typeof body.name === "string" ? /\.(png|jpe?g|gif|webp)$/i.exec(body.name)?.[1] : "")?.toLowerCase();
+        if (!ext) return json(400, { error: "只支持 png / jpg / gif / webp 图片" });
+        if (typeof body.data !== "string" || !body.data) return json(400, { error: "data required" });
+        const buf = Buffer.from(body.data, "base64");
+        if (buf.length > 5 * 1024 * 1024) return json(413, { error: "图片超过 5MB" });
+        const dir = path.join(os.tmpdir(), "kite-attach");
+        fs.mkdirSync(dir, { recursive: true });
+        const file = path.join(dir, `${randomUUID()}.${ext === "jpeg" ? "jpg" : ext}`);
+        fs.writeFileSync(file, buf);
+        return json(200, { path: file, size: buf.length });
       }
       if (req.method === "GET" && url.pathname === "/api/worktrees") {
         const cwd = path.resolve(url.searchParams.get("cwd") ?? process.cwd());

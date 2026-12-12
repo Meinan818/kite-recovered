@@ -18,6 +18,7 @@
  * 这里只按结构用 request / onAnyNotification / setServerRequestHandler / on("close")。
  */
 import { randomUUID } from "node:crypto";
+import { resolve as resolvePath } from "node:path";
 import { historyTurnsOf, titleOf, cleanSessionTitle, type Listener, type SessionSnapshot } from "@kite/core";
 import { normalizeEffort, normalizeSandboxMode, type Command, type Effort, type FileChange, type KiteEvent, type ModelRef, type PermissionMode, type SandboxMode, type StepKind } from "@kite/protocol";
 import type { ChatMessage } from "@kite/providers";
@@ -178,7 +179,7 @@ export class CodexKernel {
     if (cmd.type === "session.create") return this.create(cmd.cwd, cmd.model, normalizeEffort(cmd.effort));
     const s = this.need(cmd.sessionId);
     switch (cmd.type) {
-      case "message.send": this.send(s, cmd.text); return;
+      case "message.send": this.send(s, cmd.text, cmd.attachments); return;
       case "session.steer":
         if (!s.running) { this.send(s, cmd.text); return; }
         // codex：对进行中的回合再 turn/start = 把输入插进当前回合（steer）
@@ -246,7 +247,7 @@ export class CodexKernel {
     return { conn, threadId };
   }
 
-  private send(s: CSession, text: string) {
+  private send(s: CSession, text: string, attachments?: string[]) {
     if (s.running) { this.emit(s, { type: "notice", level: "error", text: "上一个任务还在进行，先等它结束或中断" }); return; }
     const turnId = `turn_${randomUUID()}`;
     s.turnId = turnId; s.codexTurnId = undefined; s.interruptWanted = false; s.answer = "";
@@ -258,7 +259,8 @@ export class CodexKernel {
       try {
         const { conn, threadId } = await this.ensureThread(s);
         const r = await conn.rpc.request("turn/start", {
-          threadId, input: [{ type: "text", text, text_elements: [] }],
+          // 附图：Codex app-server 认 localImage（本地绝对路径）
+          threadId, input: [{ type: "text", text, text_elements: [] }, ...(attachments ?? []).map((p) => ({ type: "localImage", path: resolvePath(s.cwd, p) }))],
           model: s.model.model, effort: codexEffortOf(s.effort), approvalPolicy: approvalPolicyOf(s.permission),
         });
         if (r?.turn?.id) s.codexTurnId ??= r.turn.id;

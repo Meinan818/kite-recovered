@@ -104,8 +104,12 @@ export function rowLabel(family: Family, steps: Step[], opts: { live: boolean; w
   if (family === "edit") {
     if (opts.waiting) return { verb: "等你批准编辑", obj: code(short(stepTarget(last))) };
     if (opts.live) return { verb: "正在编辑", obj: code(short(stepTarget(last))) };
-    const files = new Set(steps.map((s) => stepTarget(s) || s.id));
-    return files.size === 1 ? { verb: "编辑了", obj: code(short(stepTarget(last))) } : { verb: "编辑了", obj: `${files.size} 个文件` };
+    // 改动里带的真实路径优先（apply_patch 的标题是“正在应用补丁”，抽不出文件名）
+    const target = (s: Step) => s.ownChange?.path || stepTarget(s);
+    const files = new Set(steps.map((s) => target(s) || s.id));
+    const one = last.ownChange;
+    const verb = files.size === 1 && one && one.added === 0 && /^@@ -\d+(?:,\d+)? \+0,0 @@/m.test(one.diff) ? "删除了" : files.size === 1 && one && one.removed === 0 && /^@@ -0,0 /m.test(one.diff) ? "新建了" : "编辑了";
+    return files.size === 1 ? { verb, obj: code(short(target(last))) } : { verb: "编辑了", obj: `${files.size} 个文件` };
   }
   if (family === "browse") return { verb: opts.live ? "正在打开网页" : "打开了网页", obj: code(short(stepTarget(last), 56)) };
   if (family === "think") {

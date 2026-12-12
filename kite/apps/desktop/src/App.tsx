@@ -23,6 +23,7 @@ import { Icon, Canvas, Rich, prettyModel, PERMISSION_LABEL, basename } from "./u
 import { Elapsed } from "./Elapsed.tsx";
 import { drawMeter, drawMini, drawLogo, drawCursor, drawVial } from "./pixels.ts";
 import { TurnList, InlineDiff } from "./Thread.tsx";
+import { Counts } from "./DiffCard.tsx";
 import { APPROVAL_OPTIONS } from "./process.ts";
 import { Panel, type TabIx } from "./Panel.tsx";
 import { AUTOVERIFY_KEY, parseAutoVerify, shouldAutoVerify, verifySignature, looksLikeTestRun, type VerifyState } from "./sidebar.ts";
@@ -38,8 +39,10 @@ import { Menu, Dialog, usePresence, type MenuEntry } from "./Menu.tsx";
 import { Toasts } from "./Toast.tsx";
 import { openSessionUrl, switchProjectUrl, stripSetupParam, sessionCreateCommand, forkSessionBody, pickModel as chooseModel, urlModel, parseLastModel } from "./nav.ts";
 import { ACCESS_INFO, ACCESS_ORDER, accessOf, type Access } from "./access.ts";
+import { turnFiles, composeReview, type ReviewComment } from "./review.ts";
+import { readImageFiles, type Attachment } from "./attach.ts";
 import { decideSend, normalizeSkills, withSkillsAppendix, GOAL_STATUS_LABEL } from "./extras.ts";
-import { BOTTOM_THRESHOLD, FrameBatcher, distanceToBottom, isBatchable, isProgrammaticScroll, lerpSettled, lerpStalled, lerpStep, mergeDeltaBatch, nextFollow, type TimedEvent } from "./scroll.ts";
+import { BOTTOM_THRESHOLD, FrameBatcher, distanceToBottom, isBatchable, mergeBySeq, isProgrammaticScroll, lerpSettled, lerpStalled, lerpStep, nextFollow, type TimedEvent } from "./scroll.ts";
 import { petAgentOf, petPulses, parsePrefs, serializePrefs, effectiveMotion, PREFS_KEY, DEFAULT_PREFS, type PetPrefs } from "./pets.ts";
 import { MINI_NAME, OUTFITS, OUTFIT_NAME, type MiniPersona } from "@kite/assets";
 import type { PetMenuInfo } from "./PetStage.tsx";
@@ -102,6 +105,13 @@ export function App() {
   const skillsInjected = useRef(false);
   const freshSession = useRef(false);
   const [checkpoints, setCheckpoints] = useState<CheckpointInfo[]>([]);
+  /** 审阅面板里攒的行内批注（换会话清空）；输入框附的图 */
+  const [comments, setComments] = useState<ReviewComment[]>([]);
+  const commentSeq = useRef(0);
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [dragOver, setDragOver] = useState(false);
+  const fileIn = useRef<HTMLInputElement>(null);
+  const attachRef = useRef(attachments); attachRef.current = attachments;
   /** 整页设置（Ctrl+,）：分区 + 要跳到的那一行。桌面版首次启动 / 存完 key 重载时带 ?setup=1 → 直接开到“模型与引擎” */
   const [settings, setSettings] = useState<{ open: boolean; section: SectionId; focus?: string }>(() => ({ open: !DEMO && !!window.kite && params.get("setup") === "1", section: "models" }));
   /** 界面偏好：发送键、运行中发消息、引擎、首页光晕、默认模型（存 localStorage kite.ui） */
@@ -264,7 +274,8 @@ export function App() {
       // 低配机（CPU 4× 降速）上整树渲染一次 ~12ms，20 次/秒会和动画、桌宠抢帧（2026-12-11 第 2 步实测）
       // 合批点踩 125ms 节拍（beat.ts），和动画同一帧更新；至少攒 ~100ms
       (cb) => setTimeout(() => requestAnimationFrame(cb), Math.max(0, untilBeat(performance.now() + 100) + 100 - 8)),
-      (items) => { for (const x of mergeDeltaBatch(items)) dispatch({ type: "event", e: x.e, t: x.at }); },
+      // 和慢通道攒着的思考 / 回答 delta 按 seq 合起来发：以前各刷各的，usage 先进 reducer 后，seq 更小的回答 delta 被当成重复丢掉（kite-5 修：回答正文只剩快通道）
+      (items) => { for (const x of mergeBySeq(items, slowBatcher.current?.take() ?? [])) dispatch({ type: "event", e: x.e, t: x.at }); },
     );
   }
 
@@ -273,7 +284,7 @@ export function App() {
   if (!slowBatcher.current) {
     slowBatcher.current = new FrameBatcher<TimedEvent>(
       (cb) => setTimeout(() => requestAnimationFrame(cb), Math.max(0, untilBeat(performance.now() + 900) + 900 - 8)),
-      (items) => { batcher.current!.flushNow(); for (const x of mergeDeltaBatch(items)) dispatch({ type: "event", e: x.e, t: x.at }); },
+      (items) => { for (const x of mergeBySeq(items, batcher.current!.take())) dispatch({ type: "event", e: x.e, t: x.at }); },
     );
   }
   // 快通道里的回答变长了：贴底跟随中就跟上（整树没重渲染，App 的 layout effect 不会跑）
@@ -293,6 +304,15 @@ export function App() {
   /* ---------- 右栏闭环：文件查看 / 用户终端 / autoVerify ---------- */
   const apiBase = () => params.get("server") ?? "http://127.0.0.1:4317";
   const apiQ = (sep = "?") => { const tk = params.get("token"); return tk ? `${sep}token=${encodeURIComponent(tk)}` : ""; };
+  /** 带服务地址和令牌的 fetch（审阅面板 / 附图用） */
+  const apiFetch = (path: string, init?: RequestInit) => fetch(`${apiBase()}${path}${apiQ(path.includes("?") ? "&" : "?")}`, init);
+  const addAttachments = async (files: Iterable<File>) => {
+    const { ok, skipped } = await readImageFiles(files, attachRef.current.length);
+    if (ok.length) setAttachments((l) => [...l, ...ok].slice(0, 6));
+    if (skipped) toast(skipped, true);
+  };
+  const openReview = () => { act(); openSide("right"); setTab(2, now(), true); force(); };
+  const openReviewRef = useRef(openReview); openReviewRef.current = openReview;
   const refreshTree = () => {
     if (DEMO || !sRef.current.cwd) return;
     fetch(`${apiBase()}/api/tree?path=${encodeURIComponent(sRef.current.cwd)}${apiQ("&")}`)
@@ -556,7 +576,7 @@ export function App() {
     if (u.scrollRaf) { cancelAnimationFrame(u.scrollRaf); u.scrollRaf = 0; }
     const clear = () => {
       dispatch({ type: "reset", cwd: sRef.current.cwd, model: sRef.current.model, effort: sRef.current.effort, permission: sRef.current.permission });
-      setText(""); setFileView(undefined); setCheckpoints([]); setVerify({ status: "idle" }); setSkillsOpen(false); setOpenError("");
+      setText(""); setComments([]); setAttachments([]); setFileView(undefined); setCheckpoints([]); setVerify({ status: "idle" }); setSkillsOpen(false); setOpenError("");
       u.queue = []; u.demo = undefined; u.folds.clear(); u.expanded.clear();
       u.tab = 4; u.tabAt = -9; u.manualTab = false; u.stick = true;
     };
@@ -665,11 +685,13 @@ export function App() {
     return undefined;
   };
   const sendText = (raw: string, opts: { queue?: boolean } = {}) => {
-    const msg = raw.trim(); if (!msg) return;
+    const atts = attachRef.current;
+    const msg = raw.trim() || (atts.length ? "看一下这张图" : ""); if (!msg) return;
     const blocked = sendBlock();
     if (blocked) { toast(blocked, true); return; } // 文字留在输入框里，不上屏
     const decision = decideSend({ busy: sRef.current.busy, queue: opts.queue });
     act();
+    if (decision !== "send" && atts.length) { toast("附图要等这一回合结束再发（图片留在输入框里）"); return; }
     if (decision !== "send") {
       // 忙时：回车=改向（当前回合下一步采纳，不打断）；Alt+回车/点排队=排到回合结束后
       setText("");
@@ -683,7 +705,7 @@ export function App() {
       return;
     }
     const at = now();
-    setText(""); dispatch({ type: "user", text: msg, t: at }); followBottom(); // 自己发的消息：滚回底部并恢复跟随
+    setText(""); setAttachments([]); dispatch({ type: "user", text: msg, t: at, images: atts.map((a) => a.url) }); followBottom(); // 自己发的消息：滚回底部并恢复跟随
     if (DEMO) { if (!sRef.current.busy) { u.demo = demoScript(); enqueue(u.demo.before, at); } }
     else {
       // 新会话第一条：前面拼技能清单增量（不进系统提示词，冻结前缀不变）；屏幕上只显示原话
@@ -692,7 +714,15 @@ export function App() {
         outgoing = withSkillsAppendix(msg, sRef.current.skills);
         skillsInjected.current = true;
       }
-      send({ type: "message.send", sessionId: sid.current, text: outgoing });
+      if (!atts.length) send({ type: "message.send", sessionId: sid.current, text: outgoing });
+      else {
+        // 附图：先传到服务端临时目录拿本地路径，再随消息发（两个引擎都按本地图片读）
+        const sessionId = sid.current;
+        void Promise.all(atts.map((a) => apiFetch("/api/attach", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: a.name, data: a.url.slice(a.url.indexOf(",") + 1) }) })
+          .then(async (r) => { const j = (await r.json()) as { path?: string; error?: string }; if (!r.ok || !j.path) throw new Error(j.error ?? `HTTP ${r.status}`); return j.path; })))
+          .then((paths) => send({ type: "message.send", sessionId, text: outgoing, attachments: paths }))
+          .catch((e) => { toast(`图片没传上去，只发了文字：${e instanceof Error ? e.message : e}`, true); send({ type: "message.send", sessionId, text: outgoing }); });
+      }
     }
   };
   /* ---------- Goal / 沙箱 / 技能入口 ---------- */
@@ -918,6 +948,7 @@ export function App() {
       if (u.pal.open) return; // 面板自己的输入框处理按键
       if (mod && key === "b") { e.preventDefault(); toggleSide("left", true); return; }
       if (mod && key === "j") { e.preventDefault(); toggleSide("right", true); return; }
+      if (mod && e.shiftKey && key === "g") { e.preventDefault(); openReviewRef.current(); return; }
       if (mod && key === "n") { e.preventDefault(); newChat(); return; }
       if (mod && e.key === ",") { e.preventDefault(); openSettings(); return; }
       if (u.menu.open) {
@@ -1041,6 +1072,17 @@ export function App() {
   const modelIn = s.modelAt > 0 ? clamp(sp(t - s.modelAt, "ui")) : 1; // 选中后模型名上滑替换（ui 弹簧）
   const ctxPct = s.usage ? (s.usage.used / s.usage.limit) * 100 : 0;
   const { added: addSum, removed: delSum } = diffTotals(s.changes);
+  // 审阅面板“本轮”：最后一个回合改过的文件（取累计改动里的最新那份）
+  const turnChanges = useMemo(() => turnFiles(last, s.changes), [last, s.changes]);
+  const reviewProps = {
+    cwd: s.cwd, demo: DEMO, engine: s.engine, changes: s.changes, turnChanges, changesAt: s.changesAt, api: apiFetch,
+    onRevertTurn: revert, onCommit: commit, toast,
+    comments,
+    onAddComment: (c: Omit<ReviewComment, "id">) => setComments((l) => [...l, { ...c, id: "c" + ++commentSeq.current }]),
+    onRemoveComment: (id: string) => setComments((l) => l.filter((x) => x.id !== id)),
+    onClearComments: () => setComments([]),
+    onSendComments: () => { const m = composeReview(comments); if (!m) return; if (sendBlock()) { toast(sendBlock()!, true); return; } setComments([]); sendText(m); },
+  };
   const pressS = (side: Side) => { const p = prog(t, u.press[side], 0.18); return `scale(${p > 0 && p < 1 ? 1 - 0.12 * Math.sin(p * Math.PI) : 1})`; };
   const runStep = last?.steps.find((x) => !x.done && x.kind === "run");
   const lastRun = [...(last?.steps ?? [])].reverse().find((x) => x.kind === "run" && x.done);
@@ -1147,7 +1189,7 @@ export function App() {
     { id: "c-compact", group: "命令", title: "压缩上下文", sub: "手动 /compact", icon: "file", run: () => { if (DEMO) toast("演示模式不能压缩"); else send({ type: "session.compact", sessionId: sid.current }); } },
     { id: "c-pets", group: "命令", title: "桌宠设置", sub: "设置 → 外观与桌宠", icon: "palette", run: () => openSettings("appearance", "pets") },
     { id: "c-theme", group: "命令", title: u.theme.name === "dark" ? "切到浅色主题" : "切到深色主题", icon: u.theme.name === "dark" ? "sun" : "moon", run: () => setTimeout(flipTheme, 200) },
-    { id: "c-diff", group: "命令", title: "查看改动", sub: s.changes.length ? `${s.changes.length} 个文件` : undefined, icon: "diff", run: () => { openSide("right"); setTab(2, now(), true); } },
+    { id: "c-diff", group: "命令", title: "审阅改动", sub: s.changes.length ? `${s.changes.length} 个文件` : undefined, icon: "diff", kbd: ["Ctrl", "Shift", "G"], run: openReview },
     { id: "c-term", group: "命令", title: "打开终端", icon: "term", run: () => { openSide("right"); setTab(3, now(), true); } },
     { id: "c-browser", group: "命令", title: "浏览器（实时网页）", sub: DEMO ? "演示截图" : "让 Kite 打开网页/验证 UI", icon: "globe", run: () => { openSide("right"); setTab(1, now(), true); } },
     { id: "c-worktree", group: "命令", title: "并行任务（Worktree）", icon: "branch", run: () => { openSide("right"); setTab(5, now(), true); } },
@@ -1175,6 +1217,7 @@ export function App() {
           {busy && <span className="status run"><i className="kpulse" />{s.approval ? "等你批准" : "运行中"} <b><Elapsed from={last?.userAt ?? now()} /></b></span>}
           {!busy && done && last?.finishedAt !== undefined && now() - last.finishedAt < 4 && <span key={last.id} className="status ok kfade-late"><Icon name="checkCircle" size={12} color={THEME.t3} />完成 · {(last.finishedAt - (last.userAt ?? 0)).toFixed(1)}s</span>}
           <span className="grow" />
+          {s.changes.length > 0 && <button className={"tchg" + (u.tab === 2 && R > RW0 / 2 ? " on" : "")} onClick={openReview} title={`审阅 ${s.changes.length} 个文件的改动（Ctrl+Shift+G）`}><Icon name="diff" size={13} color="currentColor" /><Counts added={addSum} removed={delSum} /></button>}
           <button className={"ib" + (R > RW0 / 2 ? " on" : "")} style={{ transform: pressS("right") }} onClick={() => toggleSide("right", false)} title="右栏 Ctrl+J"><Icon name="sideR" color="currentColor" /></button>
           {window.kite?.window && <>
             <span style={{ width: 10, flex: "none" }} />
@@ -1369,13 +1412,27 @@ export function App() {
                   </div>
                 </div>
               )}
-              <div className="comp" ref={compRef}>
+              <div className={"comp" + (dragOver ? " dropping" : "")} ref={compRef}
+                onDragOver={(e) => { if (Array.from(e.dataTransfer.types).includes("Files")) { e.preventDefault(); if (!dragOver) setDragOver(true); } }}
+                onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false); }}
+                onDrop={(e) => { if (!e.dataTransfer.files.length) return; e.preventDefault(); setDragOver(false); void addAttachments(e.dataTransfer.files); }}>
                 {/* 上下文试管：输入框左侧内沿一根细液面（替代上下文环） */}
                 <span className="vial" title={s.usage ? `上下文 ${Math.round(ctxPct)}% · ${s.usage.used.toLocaleString()} / ${s.usage.limit.toLocaleString()} tok · 到 80% 自动压缩` : "上下文 0%"}>
                   <Canvas w={14} h={Math.max(24, u.compH - 20)} draw={(x) => drawVial(x, 14, Math.max(24, u.compH - 20), t, ctxPct / 100, busy)} deps={ctxPct > 0 ? [t, ctxPct, busy] : NO_DEPS} />
                 </span>
                 <div className="cin">
+                {attachments.length > 0 && (
+                  <div className="atts">
+                    {attachments.map((a, i) => (
+                      <span key={i} className="att" title={a.name}>
+                        <img src={a.url} alt="" draggable={false} />
+                        <button className="attx" aria-label="去掉这张图" onClick={() => setAttachments((l) => l.filter((_, j) => j !== i))}><Icon name="xLine" size={9} color="currentColor" /></button>
+                      </span>
+                    ))}
+                  </div>
+                )}
                 <textarea ref={ta} className="ph" value={text} placeholder={ph} rows={1}
+                  onPaste={(e) => { const fs = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith("image/")); if (fs.length) { e.preventDefault(); void addAttachments(fs); } }}
                   onChange={(e) => { setText(e.target.value); act(); }}
                   onKeyDown={(e) => {
                     if (isComposingKey(e.nativeEvent)) return;
@@ -1387,11 +1444,14 @@ export function App() {
                     if (e.key === "Tab" && !text && !u.pop.open) { e.preventDefault(); e.stopPropagation(); openPop(); }
                   }} />
                 <div className="row">
+                  <button className="pill attach" title="附图（也可以直接粘贴、拖进来）" aria-label="附图" onClick={() => fileIn.current?.click()}><Icon name="image" size={13} color="currentColor" /></button>
+                  <input ref={fileIn} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={(e) => { if (e.target.files) void addAttachments(e.target.files); e.target.value = ""; }} />
                   <button className={"pill" + (ms > 0.01 ? " hot" : "")} onClick={() => (u.menu.open ? closeMenu() : openMenu())}>
                     <Icon name="model" size={13} />
                     <span style={{ opacity: modelIn, display: "inline-block", transform: `translateY(${(1 - modelIn) * 4}px)` }}>{model}</span>
                   </button>
                   <button className={"pill" + (ps > 0.01 ? " hot" : "")} onClick={() => (u.pop.open ? closePop() : openPop())}><Canvas w={18} h={12} draw={(x) => drawMini(x, lv)} deps={[lv]} />{LEVELS[li]![0]}</button>
+                  {comments.length > 0 && <button className="pill kd-cchip" onClick={openReview} title="审阅面板里攒的批注：点开查看，再一起发给 Kite"><Icon name="chatText" size={12} color="currentColor" />{comments.length} 条批注</button>}
                   {s.changes.length > 0 && <span className="pill ctx"><Icon name="at" size={12} />{basename(s.changes[0]!.path)}{s.changes.length > 1 && <span className="mute"> +{s.changes.length - 1}</span>}</span>}
                   {busy && text.trim() && <>
                     <button className="pill" onClick={() => sendText(text, { queue: true })} title={"排队：当前回合结束后作为新回合发送" + (uiPrefs.busySend === "queue" ? "（回车）" : "（Alt+回车）")}>排队</button>
@@ -1466,7 +1526,7 @@ export function App() {
               checkpoints={checkpoints} onRewind={rewind}
               fileView={fileView} onOpenFile={openFile} onCloseFile={() => setFileView(undefined)}
               userTerm={userTerm} onRunCommand={(c) => runUserCommand(c)} onStopCommand={stopUserCommand} onTermInput={sendUserTermInput}
-              verify={verify} autoVerify={autoVerify} onToggleAutoVerify={toggleAutoVerify} />
+              verify={verify} autoVerify={autoVerify} onToggleAutoVerify={toggleAutoVerify} review={reviewProps} />
           </div>
         </div>
 
