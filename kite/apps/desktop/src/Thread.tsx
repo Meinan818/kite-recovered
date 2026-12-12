@@ -278,7 +278,9 @@ function PlanRow({ plan, id, ctx, finished }: { plan: Plan; id: string; ctx: Row
 }
 
 /* ---------------- 回合结束后的改动卡（Codex：已编辑 N 个文件 +a −b · 撤销 · 审阅；下面每个文件一张卡，超过 3 个折叠） ---------------- */
-function ResultBar({ files, onRevert, onView }: { files: FileChange[]; onRevert: () => void; onView: () => void }) {
+/** 按回合撤销在 Codex 引擎下不支持：按钮灰掉，下面一行说明（和审阅面板“本轮”同一句话） */
+export const CODEX_NO_REVERT = "Codex 引擎不支持按回合撤销。要还原，在审阅面板切到“未提交”用 git 逐个文件还原。";
+function ResultBar({ files, onRevert, onView, noRevert }: { files: FileChange[]; onRevert: () => void; onView: () => void; noRevert?: boolean }) {
   const { added: add, removed: del } = diffTotals(files);
   return (
     <div className="rbar kd-rbar kin-rise">
@@ -287,9 +289,10 @@ function ResultBar({ files, onRevert, onView }: { files: FileChange[]; onRevert:
         <span className="ttl">已编辑 {files.length} 个文件</span>
         <Counts added={add} removed={del} />
         <span className="kd-grow" />
-        <button className="kd-btn ghost" onClick={onRevert} title="撤销这些改动"><Icon name="undo" size={12} color="currentColor" />撤销</button>
+        <button className="kd-btn ghost" disabled={noRevert} onClick={noRevert ? undefined : onRevert} title={noRevert ? "Codex 引擎不支持按回合撤销" : "撤销这些改动"}><Icon name="undo" size={12} color="currentColor" />撤销</button>
         <button className="kd-btn" onClick={onView} title="在右栏审阅（Ctrl+Shift+G）"><Icon name="eye" size={12} color="currentColor" />审阅</button>
       </div>
+      {noRevert && <div className="kr-hint kd-rhint"><Icon name="info" size={12} color="currentColor" />{CODEX_NO_REVERT}</div>}
       <FileCardList files={files} max={3} />
     </div>
   );
@@ -343,6 +346,7 @@ function TurnViewInner({
   turnIndex,
   effort = 2,
   onBrowser,
+  noRevert,
 }: {
   turn: Turn;
   latest: boolean;
@@ -352,6 +356,8 @@ function TurnViewInner({
   ui: TurnUI;
   waiting?: boolean;
   onRevert: () => void;
+  /** Codex 引擎：回合末“撤销”灰掉 + 说明 */
+  noRevert?: boolean;
   onView: () => void;
   onCommit: () => void;
   /** 从此回合分叉新会话（原会话不动）；turnIndex 是回合序号（0 起） */
@@ -425,7 +431,7 @@ function TurnViewInner({
         </button>
       )}</div>}
       {done && latest && changes.length > 0 && turn.finishedAt !== undefined && (
-        <ResultBar files={changes} onRevert={onRevert} onView={onView} />
+        <ResultBar files={changes} onRevert={onRevert} onView={onView} noRevert={noRevert} />
       )}
     </div>
   );
@@ -451,12 +457,14 @@ export interface TurnListProps {
   onFork: (turnIndex: number) => void;
   onBrowser?: () => void;
   effort: number;
+  /** Codex 引擎：回合末“撤销”灰掉 + 说明 */
+  noRevert?: boolean;
 }
 /**
  * 回合列表单独 memo：App 每次渲染（动画窗口里逐帧、桌宠/输入框状态变化）不再把几千个回合元素重新 map 一遍，
  * 只有回合数据、窗口大小、最新回合要用的改动/审批/思考强度变了才重算。
  */
-export const TurnList = memo(function TurnList({ turns, limit, onMore, changes, changesAt, browser, waiting, ui, onRevert, onView, onCommit, onFork, onBrowser, effort }: TurnListProps) {
+export const TurnList = memo(function TurnList({ turns, limit, onMore, changes, changesAt, browser, waiting, ui, onRevert, onView, onCommit, onFork, onBrowser, effort, noRevert }: TurnListProps) {
   const win = visibleWindow(turns.length, limit, false);
   return (
     <>
@@ -468,7 +476,7 @@ export const TurnList = memo(function TurnList({ turns, limit, onMore, changes, 
           <TurnView key={turn.id} turn={turn} latest={latest}
             changes={latest ? changes : NO_CHANGES} changesAt={changesAt} browser={latest ? browser : undefined} waiting={latest && waiting}
             ui={ui}
-            onRevert={onRevert} onView={onView} onCommit={onCommit} onFork={onFork} onBrowser={onBrowser} turnIndex={i} effort={latest ? effort : 2} />
+            onRevert={onRevert} onView={onView} onCommit={onCommit} onFork={onFork} onBrowser={onBrowser} turnIndex={i} effort={latest ? effort : 2} noRevert={latest && noRevert} />
         );
       })}
     </>

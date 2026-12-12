@@ -143,6 +143,19 @@ function ReviewViewInner(p: ReviewProps) {
   };
   const hooks: CommentHooks = useMemo(() => ({ comments: p.comments, onAdd: p.onAddComment, onRemove: p.onRemoveComment }), [p.comments, p.onAddComment, p.onRemoveComment]);
   const warm = useWarm(files.length);
+  // 只画滚到附近（上下 600px 内）的文件 diff：面板刚打开时只有首屏那一两个文件要画，滚过去再补；画过的不再卸掉（批注草稿要留着）
+  const listRef = useRef<HTMLDivElement>(null);
+  const [near, setNear] = useState<Set<string>>(() => new Set());
+  useEffect(() => {
+    const box = listRef.current; if (!box || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver((es) => {
+      const add = es.filter((e) => e.isIntersecting).map((e) => (e.target as HTMLElement).dataset.p!).filter(Boolean);
+      if (add.length) setNear((s0) => (add.every((x) => s0.has(x)) ? s0 : new Set([...s0, ...add])));
+    }, { root: box.closest(".view"), rootMargin: "600px 0px" });
+    box.querySelectorAll<HTMLElement>(".kr-file").forEach((el) => io.observe(el));
+    return () => io.disconnect();
+  }, [files]);
+  const canDraw = (path: string, fi: number) => fi < warm && (near.has(path) || typeof IntersectionObserver === "undefined");
   const keptN = files.filter(isKept).length;
 
   return (
@@ -176,7 +189,7 @@ function ReviewViewInner(p: ReviewProps) {
       {scope === "branch" && g?.baseLabel && !g.error && <div className="kr-hint dim">比较基准：{g.baseLabel} 分叉点{g.note ? ` · ${g.note}` : ""}</div>}
       {scope === "uncommitted" && g?.note && <div className="kr-hint dim">{g.note}</div>}
 
-      <div className="kr-list">
+      <div className="kr-list" ref={listRef}>
         {g?.error && scope !== "turn" ? (
           <div className="kr-empty"><Icon name="warning" size={16} color="currentColor" /><b>读不了 git 改动</b><span>{g.error}</span></div>
         ) : g?.loading && !g.files.length && scope !== "turn" ? (
@@ -191,7 +204,7 @@ function ReviewViewInner(p: ReviewProps) {
         ) : files.map((f, fi) => {
           const open = isOpen(f.path), k = isKept(f), st = statusOf(f), dir = dirname(f.path);
           return (
-            <div key={f.path} className={"kr-file" + (open ? " open" : "") + (k ? " kept" : "")}>
+            <div key={f.path} data-p={f.path} className={"kr-file" + (open ? " open" : "") + (k ? " kept" : "")}>
               <div className="kr-fh" onClick={() => flip(f.path)} role="button" aria-expanded={open}>
                 <span className={"kd-chev" + (open ? " on" : "")}><Icon name="caretR" size={10} color="currentColor" /></span>
                 <StatusMark status={st} />
@@ -210,7 +223,7 @@ function ReviewViewInner(p: ReviewProps) {
                   </button>
                 </span>
               </div>
-              {open && (fi < warm ? <DiffBody diff={f.diff} path={f.path} split={split} limit={240} hooks={hooks} binary={f.binary} truncated={f.truncated} />
+              {open && (canDraw(f.path, fi) ? <DiffBody diff={f.diff} path={f.path} split={split} limit={240} hooks={hooks} binary={f.binary} truncated={f.truncated} />
                 : <div className="kd-body kd-wait" style={{ height: Math.min(240, f.added + f.removed + 4) * 20 }} />)}
             </div>
           );

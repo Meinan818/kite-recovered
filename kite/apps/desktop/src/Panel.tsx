@@ -355,6 +355,12 @@ function PanelInner(p: PanelProps) {
     const ro = new ResizeObserver(measure); ro.observe(box);
     return () => { clearTimeout(tm); ro.disconnect(); };
   }, [p.tab, openTabs.size, p.showBrowser]);
+  // 滚动中（含惯性）关掉 diff 行的悬停：指针压在面板上滚大 diff 时，每帧换悬停行会重画“+”按钮、重算合成层，掉到 30 帧
+  const scrollT = useRef(0);
+  const onViewScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget; if (!el.classList.contains("scrolling")) el.classList.add("scrolling");
+    clearTimeout(scrollT.current); scrollT.current = window.setTimeout(() => el.classList.remove("scrolling"), 160);
+  };
   const cur = geo[p.tab];
   const badge = [0, p.browsing ? -1 : 0, p.changes.length, p.running ? -1 : 0, 0, 0];
   return (
@@ -372,7 +378,7 @@ function PanelInner(p: PanelProps) {
         ))}
       </div>
       <div className="views">
-        <div className="view kin-up" key={p.tab}>
+        <div className="view kin-up" key={p.tab} onScroll={onViewScroll}>
           {p.tab === 0 && <FilesView {...p} />}
           {p.tab === 1 && p.showBrowser && <BrowserView {...p} />}
           {p.tab === 2 && <ReviewTab {...p} />}

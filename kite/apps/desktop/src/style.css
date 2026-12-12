@@ -4892,3 +4892,33 @@ html.kite-electron .kset-nav .kset-back { -webkit-app-region: no-drag; }
   .kd-body, .kd-cbox, .kr-foot, .att { animation: none; }
   .kd-chev, .kd-add { transition: none; }
 }
+
+/* ---------- 右栏开合（第 5 步）：栏宽一次到位，面板只用 transform + opacity 滑入/滑出，不逐帧重排 ---------- */
+.panelwrap > .pslide { height: 100%; opacity: 0; transform: translateX(30px); transition: opacity 0.2s linear, transform 0.22s var(--ease-out); }
+.panelwrap.ron > .pslide { opacity: 1; transform: none; transition: opacity 0.22s linear, transform 0.3s var(--ease-out); }
+/* 快捷键键帽提示：CSS 关键帧（只动 transform / opacity） */
+#keys { opacity: 0; transform: translateX(-50%); }
+#keys.go { animation: kkeys 1.15s linear both; }
+#keys.go .cap { animation: kcap 0.16s steps(1, end) both; }
+@keyframes kkeys {
+  0% { opacity: 0; transform: translateX(-50%) translateY(-12px) scale(0.9); }
+  16% { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
+  74% { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
+  100% { opacity: 0; transform: translateX(-50%) translateY(-6px) scale(1); }
+}
+@keyframes kcap { 0% { transform: translateY(2px); border-color: #e0825f99; } 100% { transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .panelwrap > .pslide, .panelwrap.ron > .pslide { transition: none; }
+}
+/* 审阅面板滚动中：diff 正文不吃指针（悬停“+”不跟着逐帧换），停下 160ms 后恢复 */
+.panel .view.scrolling .kd-body { pointer-events: none; }
+/* ---------- 底部区域（第 5 步）：输入框下面和上方桌宠站位铺实底，正文滚到这里就被盖住，不再和桌宠 / 输入框 / 底栏叠字 ----------
+   站位 48px（桌宠站在输入框上沿）；“回到底部”出现时实底再往上让出 40px 给胶囊，胶囊不压正文也不压桌宠 */
+.dock.floor::before {
+  content: ""; position: absolute; z-index: -1; pointer-events: none;
+  left: -24px; right: -24px; bottom: -16px;
+  top: calc(-48px - var(--plift, 0px) - var(--bbz, 0px));
+  background: var(--bg);
+}
+.dock.floor.bb { --bbz: 40px; }
+.back-bottom { bottom: calc(var(--dockH, 150px) + 16px + 54px); }

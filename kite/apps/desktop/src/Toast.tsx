@@ -33,6 +33,9 @@ function ToastView({ t, onClose }: { t: ToastItem; onClose: (id: number) => void
   );
 }
 
+/** 输入框上沿给桌宠留的站位高度（和 style.css .dock.floor::before 的 48px 一致） */
+const PET_ZONE = 48;
+
 export function Toasts({ items, onClose, right = 16 }: { items: ToastItem[]; onClose: (id: number) => void; right?: number }) {
   const box = useRef<HTMLDivElement>(null);
   const last = useRef(new Map<string, number>());
@@ -60,7 +63,11 @@ export function Toasts({ items, onClose, right = 16 }: { items: ToastItem[]; onC
       const lowEdge = Math.max(r?.bottom ?? 0, footB);
       const hitX = !!r && r.width > 0 && r.right > innerWidth - W;
       const hitY = !!r && innerHeight - 16 - stackH < lowEdge;
-      setBottom(hitX && hitY ? Math.round(innerHeight - r!.top + 12) : 16);
+      // 抬到桌宠站位（输入框上沿 48px，审批卡在时再加卡高）之上，不压桌宠和“回到底部”
+      const dock = document.querySelector(".dock") as HTMLElement | null;
+      // “回到底部”胶囊在时（.dock.bb）再让出胶囊那条 40px
+      const lift = dock ? (parseFloat(getComputedStyle(dock).getPropertyValue("--plift")) || 0) + (dock.classList.contains("bb") ? 40 : 0) : 0;
+      setBottom(hitX && hitY ? Math.round(innerHeight - r!.top + 12 + PET_ZONE + lift) : 16);
     };
     fit();
     if (!items.length) return;

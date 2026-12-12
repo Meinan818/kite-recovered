@@ -22,7 +22,7 @@ import { Spring, eo, lerp, prog, spr, clamp, approvalPhase } from "./anim.ts";
 import { Icon, Canvas, Rich, prettyModel, PERMISSION_LABEL, basename } from "./ui.tsx";
 import { Elapsed } from "./Elapsed.tsx";
 import { drawMeter, drawMini, drawLogo, drawCursor, drawVial } from "./pixels.ts";
-import { TurnList, InlineDiff } from "./Thread.tsx";
+import { TurnList, InlineDiff, CODEX_NO_REVERT } from "./Thread.tsx";
 import { Counts } from "./DiffCard.tsx";
 import { APPROVAL_OPTIONS } from "./process.ts";
 import { Panel, type TabIx } from "./Panel.tsx";
@@ -54,6 +54,8 @@ const LEVELS: [string, string][] = [["关", "不思考，最快最省钱"], ["�
 /** Canvas 的“画面不随渲染变”的 deps（只在尺寸变时重画） */
 const NO_DEPS: readonly unknown[] = [];
 const SLEEP_IDLE = 45; // 无操作多少秒后小猫睡着
+const MOD_KEYS = new Set(["Control", "Shift", "Meta", "Alt"]);
+const R_OUT_MS = 220; // 右栏收起：面板滑出用时（和 style.css .pslide 的过渡一致），之后栏宽一次收成 0
 /** 分叉会话的历史标题里带“（分叉·第N回合）”，列表里只显示原题，避免满屏分叉。 */
 const cleanTitle = (t: string) => t.replace(/（分叉(?:·第\d+回合)?）/g, "").trim();
 const sp = (dt: number, k: keyof typeof SPRING) => spr(dt, SPRING[k][0], SPRING[k][1]);
@@ -72,6 +74,8 @@ interface UI {
   theme: { name: ThemeName; at: number; sweep?: { at: number; dur: number; anim?: Animation; done?: boolean } };
   apK: number;
   scareAt?: number; walk?: [number, number]; sleepAt?: number; lastAct: number;
+  /** 右栏收起的时刻（面板滑出期间栏宽保持） */
+  rCloseAt?: number; rCloseT?: number; lastCw?: number;
   drag?: { side: Side; x0: number; w0: number };
   hover?: { side: Side; at: number }; leave?: { side: Side; at: number };
   reset?: { side: Side; at: number };
@@ -227,7 +231,8 @@ export function App() {
   };
   const onNight = useRef((n: number) => { document.documentElement.style.setProperty("--pet-night", String(n)); }).current;
   const save = () => { if (!DEMO) localStorage.setItem("kite.layout", JSON.stringify(u.layout)); };
-  const act = () => { u.lastAct = now(); u.sleepAt = undefined; kick(1200); };
+  const touch = () => { u.lastAct = now(); u.sleepAt = undefined; };
+  const act = () => { touch(); kick(1200); };
   const toast = (text: string, err = false) => { const id = ++toastSeq.current; setToasts((l) => pushToast(l, { id, text, err })); };
   const setTab = (i: TabIx, at = now(), manual = false) => { if (u.tab !== i) { u.tab = i; u.tabAt = at; } if (manual) u.manualTab = true; };
 
@@ -311,7 +316,7 @@ export function App() {
     if (ok.length) setAttachments((l) => [...l, ...ok].slice(0, 6));
     if (skipped) toast(skipped, true);
   };
-  const openReview = () => { act(); openSide("right"); setTab(2, now(), true); force(); };
+  const openReview = () => { touch(); openSide("right"); setTab(2, now(), true); force(); };
   const openReviewRef = useRef(openReview); openReviewRef.current = openReview;
   const refreshTree = () => {
     if (DEMO || !sRef.current.cwd) return;
@@ -448,7 +453,7 @@ export function App() {
       return;
     }
     // 用户操作开一小段动画窗口：按下、键盘（keydown 在快捷键里调 act）；悬停只在有浮层/拖栏时才需要
-    const dn = () => kick(1200);
+    const dn = (e: PointerEvent) => { if ((e.target as Element | null)?.closest?.("[data-calm]")) { touch(); return; } kick(1200); };
     const mv = () => { if (u.drag || u.hover || u.menu.open || u.pal.open) kick(300); };
     addEventListener("pointerdown", dn, true); addEventListener("pointermove", mv, { passive: true });
     // 滚轮不再开动画窗口（第 4 步）：以前每格滚轮都让整个 App 逐帧重渲染 1.2 秒，长对话里滚动时主线程打满；
@@ -844,7 +849,10 @@ export function App() {
 
   /* ---------- 栏：收起 / 展开 / 拖宽 / 双击复原 ---------- */
   const toggleSide = (side: Side, viaKey: boolean) => {
-    const at = now(); act();
+    const at = now();
+    // 右栏：宽度一次到位，面板滑入/滑出是纯 CSS transform+opacity 过渡，不开逐帧重渲染窗口；
+    // 收起时先让面板滑出（220ms），再把栏宽一次收成 0
+    if (side === "right") touch(); else act();
     const L = u.layout;
     u.layout = side === "left" ? { ...L, leftOpen: !L.leftOpen } : { ...L, rightOpen: !L.rightOpen };
     const sp2 = side === "left" ? u.L : u.R, open = side === "left" ? u.layout.leftOpen : u.layout.rightOpen;
@@ -852,6 +860,7 @@ export function App() {
     u.press[side] = at;
     if (viaKey) u.key = { at, k: side === "left" ? "B" : "J", label: (open ? "展开" : "收起") + (side === "left" ? "左栏" : "右栏") };
     if (!u.layout.leftOpen && !u.layout.rightOpen) u.walk = [at + 0.8, at + 2.6]; // 地方变宽，螃蟹出去溜达一圈
+    if (side === "right") { u.rCloseAt = open ? undefined : at; if (!open) { clearTimeout(u.rCloseT); u.rCloseT = window.setTimeout(() => force(), R_OUT_MS + 20); } }
     save(); force();
   };
   const openSide = (side: Side) => { if (!(side === "left" ? u.layout.leftOpen : u.layout.rightOpen)) toggleSide(side, false); };
@@ -938,7 +947,10 @@ export function App() {
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       if (isComposingKey(e)) return; // 输入法组词中：回车是选词，不发送/不批准/不确认
-      act();
+      // Ctrl+J / Ctrl+Shift+G 开合右栏：动画全在 CSS 里，不开逐帧重渲染窗口
+      // 单按修饰键（按组合键时先到的 Ctrl / Shift）也不开：它们自己不触发任何动画
+      const calm = MOD_KEYS.has(e.key) || ((e.ctrlKey || e.metaKey) && !u.pal.open && (e.key.toLowerCase() === "j" || (e.shiftKey && e.key.toLowerCase() === "g")));
+      if (calm) touch(); else act();
       // 浮层栈（菜单 / 对话框）优先：Esc 只关最上面一层，绝不落到审批卡上变成“拒绝”；
       // 浮层开着时背后的快捷键（Ctrl+N、1/2/3、回车批准……）一律不动作
       if (routeKey(e.key, layers) === "layer") { if (e.key === "Escape") e.preventDefault(); return; }
@@ -1028,6 +1040,9 @@ export function App() {
       if (Math.abs(el.scrollTop - top) > 0.5) el.scrollTop = top;
       u.progTop = el.scrollTop; u.prevTop = el.scrollTop;
     }
+    // 栏开合让对话区一次变宽/变窄：贴底时直接落到底（是重排不是新内容，不做逐帧 lerp，开合那几帧不加活）
+    if (u.stick && u.lastCw !== undefined && u.lastCw !== cw) { stopScrollAnim(); el.scrollTop = el.scrollHeight; u.progTop = el.scrollTop; }
+    u.lastCw = cw;
     u.distBottom = distanceToBottom(el);
     if (u.stick) kickScroll();
   });
@@ -1037,10 +1052,12 @@ export function App() {
   if (sw?.anim && !sw.done) { const p0 = prog(t, sw.at, sw.dur); if (p0 >= 1) sw.anim.finish(); else sw.anim.currentTime = eio(clamp(p0)) * sw.dur * 1000; }
   const swP = sw && !sw.done ? clamp(prog(t, sw.at, sw.dur)) : -1; // 光带进度（-1 = 没在扫）
   if (u.pop.open && t > u.pop.last + (u.pop.changed ? 0.8 : 3.2)) { u.pop.open = false; u.pop.closeAt = u.pop.last + (u.pop.changed ? 0.8 : 3.2); }
-  const L = Math.max(0, u.L.at(t)), R = Math.max(0, u.R.at(t));
+  // 右栏宽度不再逐帧插值：开 = 目标宽度一次到位；收 = 面板滑出后（R_OUT_MS）一次收成 0
+  const rClosing = !u.layout.rightOpen && u.rCloseAt !== undefined && (t - u.rCloseAt) * 1000 < R_OUT_MS;
+  const L = Math.max(0, u.L.at(t)), R = u.layout.rightOpen || rClosing ? u.layout.right : 0;
   const WIN_W = u.winW, LW0 = u.layout.left, RW0 = u.layout.right;
   const mid = WIN_W - L - R - (R > 1 ? 10 : 0), cw = Math.min(mid - 56, Math.max(600, Math.min(780, mid - 160)));
-  const lk = clamp(L / Math.max(1, LW0)), rk = clamp(R / Math.max(1, RW0));
+  const lk = clamp(L / Math.max(1, LW0));
   const last = s.turns[s.turns.length - 1];
   const firstAt = s.turns[0]?.userAt ?? Infinity;
   const sent = t >= firstAt;
@@ -1094,7 +1111,6 @@ export function App() {
   const lastRun = [...(last?.steps ?? [])].reverse().find((x) => x.kind === "run" && x.done);
   const browsing = !!last?.steps.some((x) => !x.done && x.kind === "browse");
   // 小家伙的惯性：输入框跟着栏移动，它们慢半拍
-  const center = (L - R) / 2, lagC = (Math.max(0, u.L.at(t, SPRING.lazy[0], SPRING.lazy[1])) - Math.max(0, u.R.at(t, SPRING.lazy[0], SPRING.lazy[1]))) / 2;
 
   // 标题栏运行状态
 
@@ -1142,9 +1158,9 @@ export function App() {
 
   // 快捷键键帽提示
   const K = u.key;
-  let keysStyle: React.CSSProperties = { opacity: 0 };
+  let keysStyle: React.CSSProperties = REC ? { opacity: 0 } : {};
   let capDown = false;
-  if (K && t < K.at + 1.15) {
+  if (REC && K && t < K.at + 1.15) {
     const sIn = spr(t - K.at + 0.12, 16, 0.6), out = prog(t, K.at + 0.85, 0.3);
     keysStyle = { opacity: Math.min(1, sIn) * (1 - out), transform: `translateX(-50%) translateY(${(1 - sIn) * -12 - out * 6}px) scale(${lerp(0.9, 1, sIn)})` };
     capDown = t < K.at + 0.16;
@@ -1203,7 +1219,7 @@ export function App() {
     { id: "c-access", group: "命令", title: "切换权限（下一档）", sub: ACCESS_INFO[access].label, icon: "shield", run: cycleAccess },
     { id: "c-skills", group: "命令", title: "技能列表", sub: s.skills.length ? `${s.skills.length} 个` : undefined, icon: "file", run: () => void toggleSkills() },
     { id: "c-commit", group: "命令", title: "提交改动", icon: "commit", run: commit },
-    { id: "c-undo", group: "命令", title: "撤销全部改动", icon: "undo", run: () => revert() },
+    { id: "c-undo", group: "命令", title: "撤销全部改动", icon: "undo", run: () => (s.engine === "codex" ? toast(CODEX_NO_REVERT, true) : revert()) },
     { id: "s-cur", group: "会话", title, sub: busy ? "运行中" : "当前", icon: "clock", run: () => ta.current?.focus() },
     ...sessions.map((x: { id?: string; name: string; meta: string }) => ({ id: "s-" + (x.id ?? x.name), group: "会话" as const, title: x.name, sub: x.meta, icon: "clock" as const, run: () => { if (x.id) openSession(x.id); else toast(`「${x.name}」是演示数据，不能打开`); } })),
     ...Array.from(new Set([...s.changes.map((c) => c.path), ...tree.filter((p) => !p.endsWith("/"))])).map((p) => ({
@@ -1223,8 +1239,8 @@ export function App() {
           {busy && <span className="status run"><i className="kpulse" />{s.approval ? "等你批准" : "运行中"} <b><Elapsed from={last?.userAt ?? now()} /></b></span>}
           {!busy && done && last?.finishedAt !== undefined && now() - last.finishedAt < 4 && <span key={last.id} className="status ok kfade-late"><Icon name="checkCircle" size={12} color={THEME.t3} />完成 · {(last.finishedAt - (last.userAt ?? 0)).toFixed(1)}s</span>}
           <span className="grow" />
-          {s.changes.length > 0 && <button className={"tchg" + (u.tab === 2 && R > RW0 / 2 ? " on" : "")} onClick={openReview} title={`审阅 ${s.changes.length} 个文件的改动（Ctrl+Shift+G）`}><Icon name="diff" size={13} color="currentColor" /><Counts added={addSum} removed={delSum} /></button>}
-          <button className={"ib" + (R > RW0 / 2 ? " on" : "")} style={{ transform: pressS("right") }} onClick={() => toggleSide("right", false)} title="右栏 Ctrl+J"><Icon name="sideR" color="currentColor" /></button>
+          {s.changes.length > 0 && <button data-calm className={"tchg" + (u.tab === 2 && R > RW0 / 2 ? " on" : "")} onClick={openReview} title={`审阅 ${s.changes.length} 个文件的改动（Ctrl+Shift+G）`}><Icon name="diff" size={13} color="currentColor" /><Counts added={addSum} removed={delSum} /></button>}
+          <button data-calm className={"ib" + (R > RW0 / 2 ? " on" : "")} onClick={() => toggleSide("right", false)} title="右栏 Ctrl+J"><Icon name="sideR" color="currentColor" /></button>
           {window.kite?.window && <>
             <span style={{ width: 10, flex: "none" }} />
             <button className="ib" data-kite-window onClick={() => window.kite!.window!.minimize()} title="最小化"><Icon name="minusLine" size={12} color="currentColor" /></button>
@@ -1323,7 +1339,7 @@ export function App() {
               {/* 长会话窗口化 + 分页：只渲染最近 turnLimit 个回合，往上翻一页页加（perf.ts）；列表单独 memo */}
               <TurnList turns={s.turns} limit={turnLimit} onMore={onMoreTurns}
                 changes={s.changes} changesAt={s.changesAt} browser={s.browser} waiting={!!s.approval} ui={turnUiRef.current!}
-                onRevert={stableRevert} onView={stableView} onCommit={stableCommit} onFork={stableFork} onBrowser={stableCbs.current!.browser} effort={li} />
+                onRevert={stableRevert} onView={stableView} onCommit={stableCommit} onFork={stableFork} onBrowser={stableCbs.current!.browser} effort={li} noRevert={s.engine === "codex"} />
             </div>
           </div>
 
@@ -1335,7 +1351,7 @@ export function App() {
           )}
 
           {/* 输入区：玻璃外壳里上面是审批面板（从上沿长出来），下面是输入框 */}
-          <div className="dock" ref={dockRef} style={{ transform: `translateX(-50%) translateY(${dockY}px)`, ["--plift" as string]: apDock.lift.toFixed(1) + "px" }}>
+          <div className={"dock" + (sent ? " floor" : "") + (u.bbShown && sent ? " bb" : "")} ref={dockRef} style={{ transform: `translateX(-50%) translateY(${dockY}px)`, ["--plift" as string]: apDock.lift.toFixed(1) + "px" }}>
             <PetStage onPetMenu={petMenuCb} season={uiPrefs.season} width={Math.round(cw)} lowPower={petLowPower(s.busy, totalSteps(s.turns))} fade={sent} agent={petAgentOf(s)} errors={pulses.errors} done={pulses.done} settings={petSettings} light={u.theme.name === "light"} rec={REC ? t : undefined} onNight={onNight} />
 
             {/* 思考强度浮层（实底） */}
@@ -1521,8 +1537,8 @@ export function App() {
         </main>
 
         {/* ---------- 右栏：悬浮内嵌玻璃面板 ---------- */}
-        <div className="panelwrap" style={{ opacity: Math.min(1, rk * 1.3) }}>
-          <div style={{ width: Math.max(RW0, R), height: "100%", transform: `translateX(${(1 - rk) * 30}px)` }}>
+        <div className={"panelwrap" + (u.layout.rightOpen ? " ron" : "")}>
+          <div className="pslide" style={{ width: RW0 }}>
             <Panel hidden={R < 0.5 && !u.layout.rightOpen} t={t} tab={u.tab} tabAt={u.tabAt} onTab={(i) => { act(); setTab(i, now(), true); }}
               cwd={s.cwd} demo={DEMO}
               tree={tree} changes={s.changes} changesAt={s.changesAt} browser={s.browser} browsing={browsing}
@@ -1555,7 +1571,7 @@ export function App() {
         const x = lerp(W + sk + 100, -sk - 100, e), rot = (Math.atan2(2 * sk, H) * 180) / Math.PI, bo = swP > 0 && swP < 1 ? Math.sin(swP * Math.PI) : 0;
         return <div id="bandw"><div id="band" style={{ left: x - 110, height: H + 200, opacity: bo, transform: `rotate(${rot}deg)` }} /><div id="bandline" style={{ left: x - 1, height: H + 200, opacity: bo * 0.9, transform: `rotate(${rot}deg)` }} /></div>;
       })()}
-      <div id="keys" style={keysStyle}>
+      <div id="keys" key={K?.at ?? 0} className={!REC && K ? "go" : undefined} style={keysStyle}>
         {(["Ctrl", K?.k ?? "B"] as const).map((c, i) => <span key={i} className={"cap" + (capDown ? " dn" : "")}>{c}</span>)}<span>{K?.label}</span>
       </div>
       <div id="wtag" style={{ opacity: wtagV, transform: REC ? `translate(${u.cur.x}px,${u.cur.y - 6}px)` : `translate(${WIN_INSET.side + splitX}px,${WIN_INSET.top + 52}px) ${glowSide === "right" ? "translateX(-100%) translateX(-8px)" : "translateX(8px)"}` }}>{wtagText}</div>
