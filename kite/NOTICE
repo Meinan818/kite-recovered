@@ -88,6 +88,9 @@ own header.
        echo rules and the "must be passed back" one-shot retry (from
        src/context/request-budget.ts, src/api/openai-client.ts,
        error-classifier.ts)
+     - packages/providers/src/reasoning-repetition.ts — short-phrase
+       reasoning-loop detector (128 lines, <=3 phrases, >=95%) and its
+       drop-and-retry-once correction (from src/api/reasoning-repetition.ts)
      - packages/codex-host/src/home.ts — autoCompactLimitFor uses the same
        window − output reserve − safety margin arithmetic
    Written by Kite after Tianshu's design, with Tianshu's parameters

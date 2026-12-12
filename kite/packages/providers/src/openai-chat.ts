@@ -14,6 +14,7 @@
 import { normalizeEffort, ProviderError, type ChatMessage, type ChatRequest, type Provider, type ProviderConfig, type StreamEvent, type ToolSpec } from "./types.ts";
 import { joinUrl, parseArgs, postStream } from "./sse.ts";
 import { StreamWatchdog, streamTimeouts } from "./retry.ts";
+import { ReasoningRepetitionGuard } from "./reasoning-repetition.ts";
 
 /** OpenAI chat 默认输出预算（不思考时）：不传时很多模型只给 4K，写大文件/长 diff 很容易半截截断 */
 export const OPENAI_CHAT_DEFAULT_MAX_TOKENS = 8192;
@@ -194,6 +195,8 @@ export function openAIChat(cfg: ProviderConfig): Provider {
         }
 
         const pending = new Map<number, Pending>();
+        // 思考复读保护（天枢移植）：命中会抛 ReasoningRepetitionError，由 withRetry 丢掉这段思考、加纠正后重来一次
+        const repGuard = new ReasoningRepetitionGuard();
         let finish: string | undefined;
         for await (const msg of sse) {
           if (msg.data === "[DONE]") break;
@@ -211,7 +214,7 @@ export function openAIChat(cfg: ProviderConfig): Provider {
           const reasoningText = typeof d.reasoning_content === "string" ? d.reasoning_content
             : typeof d.reasoning === "string" ? d.reasoning : "";
           wd.touch(d.content || d.tool_calls?.length || d.function_call ? "acting" : reasoningText ? "thinking" : undefined);
-          if (reasoningText) yield { type: "reasoning", text: reasoningText };
+          if (reasoningText) { repGuard.push(reasoningText); yield { type: "reasoning", text: reasoningText }; }
           if (d.content) yield { type: "text", text: d.content };
           // 老接口/部分中转仍发 function_call（不是 tool_calls）：按 index -1 收进同一套 pending
           if (d.function_call) {

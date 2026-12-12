@@ -12,6 +12,7 @@
  * 新增 Provider 级包装 withRetry（还没吐任何内容前透明重试；只吐了思考时，调用方允许才发 reset 后重来）；
  * 看门狗改成 Kite 的 StreamWatchdog（按阶段 start/thinking/acting 选超时），错误文案改中文。
  */
+import { ReasoningRepetitionError, REASONING_REPETITION_CORRECTION } from "./reasoning-repetition.ts";
 import { ProviderError, type ChatRequest, type Provider, type StreamEvent } from "./types.ts";
 
 // ---------------------------------------------------------------------------
@@ -244,10 +245,12 @@ export function withRetry(inner: Provider): Provider {
   const wrapped: Provider & { [RETRY_WRAPPED]: true } = {
     id: inner.id,
     async *stream(req: ChatRequest): AsyncIterable<StreamEvent> {
+      // 思考复读：第一次命中 → 丢掉那段思考，请求末尾追加纠正指令重来一次（不进历史、不等待）；第二次命中才报错
+      let curReq = req, corrected = false;
       for (let attempt = 0; ; attempt++) {
         let any = false, visible = false;
         try {
-          for await (const ev of inner.stream(req)) {
+          for await (const ev of inner.stream(curReq)) {
             if (ev.type === "text" || ev.type === "tool_call") visible = true;
             if (ev.type !== "usage") any = true;
             yield ev;
@@ -255,6 +258,15 @@ export function withRetry(inner: Provider): Provider {
           return;
         } catch (e) {
           if (req.signal?.aborted) throw e;
+          if (e instanceof ReasoningRepetitionError) {
+            // 已有正文/工具调用、调用方不能丢思考（Codex 桥）、或已纠正过一次 → 终态报错
+            if (visible || corrected || !req.retry?.allowReset) throw e;
+            corrected = true;
+            curReq = { ...req, messages: [...req.messages, { role: "user", content: REASONING_REPETITION_CORRECTION }] };
+            req.retry?.onRetry?.({ attempt: attempt + 1, maxRetries: 1, delayMs: 0, reason: "思考陷入复读，换个思路重来", reset: any });
+            if (any) yield { type: "reset" };
+            continue;
+          }
           const c = classifyError(e);
           if (!c.retryable || attempt + 1 > c.maxRetries || visible) throw e;
           if (any && !req.retry?.allowReset) throw e;
