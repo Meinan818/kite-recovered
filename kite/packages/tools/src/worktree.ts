@@ -41,6 +41,16 @@ function realish(p: string): string {
 }
 const notGit = (cwd: string) => `不是 git 仓库，worktree 不可用：${cwd}（先 git init 并至少提交一次）`;
 
+/**
+ * git 报出的路径（Windows 上是长名 + 正斜杠）换成调用方的写法：在仓库根底下的按 root 拼回去，
+ * 这样 listWorktrees 的路径和 createWorktree 返回的、调用方手里的路径能直接比较。
+ */
+function callerSpelling(p: string, root: string): string {
+  const rp = realish(p), rr = realish(root);
+  const rel = path.relative(rr, rp);
+  return rel && (rel.startsWith("..") || path.isAbsolute(rel)) ? path.resolve(p) : path.join(root, rel);
+}
+
 /** 把 .kite/worktrees/ 写进 .git/info/exclude，避免污染 git status（不改 .gitignore） */
 async function excludeWorktrees(root: string) {
   const r = await git(root, ["rev-parse", "--git-path", "info/exclude"]);
@@ -86,7 +96,7 @@ export async function listWorktrees(cwd: string): Promise<WorktreeInfo[]> {
   let cur: WorktreeInfo | undefined;
   for (const line of r.out.split(/\r?\n/)) {
     if (!line.trim()) { if (cur) out.push(cur); cur = undefined; continue; }
-    if (line.startsWith("worktree ")) { if (cur) out.push(cur); cur = { path: line.slice(9) }; continue; }
+    if (line.startsWith("worktree ")) { if (cur) out.push(cur); cur = { path: callerSpelling(line.slice(9), root) }; continue; }
     if (!cur) continue;
     if (line.startsWith("HEAD ")) cur.head = line.slice(5);
     else if (line.startsWith("branch ")) cur.branch = line.slice(7).replace(/^refs\/heads\//, "");

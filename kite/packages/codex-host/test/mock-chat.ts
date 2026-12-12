@@ -59,7 +59,9 @@ export async function startMockChat(): Promise<{ baseUrl: string; requests: Chat
       }
       const pick = tools.find((t) => ["exec_command", "shell", "shell_command", "local_shell"].includes(t.name)) ?? tools[0];
       const props = pick?.parameters?.properties ?? {};
-      const args = "cmd" in props ? { cmd: "ls -la" } : { command: props["command"]?.type === "array" ? ["bash", "-lc", "ls -la"] : "ls -la" };
+      // Windows 上 codex 用 PowerShell 跑命令：ls 是 Get-ChildItem 的别名、不认 -la（退出码 1）；dir 在 PowerShell/cmd 都能用
+      const ls = process.platform === "win32" ? "dir" : "ls -la";
+      const args = "cmd" in props ? { cmd: ls } : { command: props["command"]?.type === "array" ? (process.platform === "win32" ? ["cmd", "/c", "dir"] : ["bash", "-lc", ls]) : ls };
       send({ reasoning_content: "用户想知道目录里有什么，我先执行 ls。" });
       const a = JSON.stringify(args);
       send({ tool_calls: [{ index: 0, id: "call_ls", type: "function", function: { name: pick?.name ?? "shell", arguments: "" } }] });
