@@ -4,6 +4,7 @@
  * 不关心网络、界面，所以能用假模型完整测试。
  */
 import type { ImagePart, Provider, ChatMessage, ToolCall, Usage } from "@kite/providers";
+import { ProviderError, humanizeError } from "@kite/providers";
 import type { ToolRegistry, Tool } from "@kite/tools";
 import { resolveInside, clipMiddle } from "@kite/tools";
 import type { KiteEvent, PermissionMode, StepKind } from "@kite/protocol";
@@ -118,12 +119,15 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
     // 防死循环靠停滞检测——同工具同错连发、同参数原地打转、截断连发，
     // 真卡住才停并说清卡在哪。轮次只留 1000 轮极高安全帽兜底。
     let lastCallKey = "", sameCall = 0, lastErrorKey = "", sameError = 0, truncatedStreak = 0, recoveryStreak = 0, cutoffStreak = 0;
+    // 本回合正文是否已发过（跨轮）：工具前的过渡句和最终回答之间补段落分隔，前端按回合拼接时不再粘成一句
+    const answerState: AnswerState = { emitted: false, glue: false };
     const maxRounds = deps.maxRounds ?? DEFAULT_MAX_ROUNDS;
     for (let round = 0; round < maxRounds; round++) {
       // 工具执行期间被中断（例如正在 wait_agent）：不再进下一轮模型调用
       if (abort.signal.aborted) throw new DOMException("interrupted", "AbortError");
       injectSteer(s); // Steer：下一轮模型调用前注入改向，不串回合（只追加历史）
-      const result = await modelRound(deps, turnId, abort.signal);
+      const result = await modelRound(deps, turnId, abort.signal, answerState);
+      answerState.glue = false;
       // 有些中转站/模型不发 tool_call id（或只发空串）。没有 id 就没法把工具结果
       // 和调用对上，下一轮请求会被 OpenAI/DeepSeek 直接拒。这里统一补一个稳定 id。
       for (const call of result.toolCalls) if (!call.id) call.id = newId("call");
@@ -147,6 +151,7 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
       if (result.cutoff) {
         if (++cutoffStreak <= MAX_CUTOFF_CONTINUES) {
           s.messages.push({ role: "user", content: CUTOFF_CONTINUE });
+          answerState.glue = true; // 续写是接着半句写，不加分隔
           continue;
         }
         emit({ type: "answer.delta", turnId, text: CUTOFF_NOTE });
@@ -214,7 +219,8 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
       emit({ type: "turn.finished", turnId, reason: "interrupted" });
       return { kind: "interrupted", ...stats };
     }
-    const error = e instanceof Error ? e.message : String(e);
+    // 服务商错误翻成人话（额度用完/429/401 等），别把原始 JSON 甩给用户
+    const error = e instanceof ProviderError ? humanizeError(e) : e instanceof Error ? e.message : String(e);
     emit({ type: "turn.finished", turnId, reason: "error", error });
     return { kind: "error", error, ...stats };
   } finally {
@@ -248,7 +254,10 @@ function correctionText(reason: string): string {
 }
 
 /** 一轮模型调用：把流式结果翻译成 think 步骤 + answer.delta + usage */
-async function modelRound(deps: TurnDeps, turnId: string, signal: AbortSignal) {
+/** 回合内正文状态：emitted=本回合已发过正文；glue=下一轮是截断续写（紧接着上文，不加分隔） */
+export interface AnswerState { emitted: boolean; glue: boolean }
+
+async function modelRound(deps: TurnDeps, turnId: string, signal: AbortSignal, answer: AnswerState = { emitted: false, glue: false }) {
   const { session: s, provider, registry, emit, newId } = deps;
   // 系统提示词首轮拼好后冻结（见 Session.promptCache）：字节稳定，提示词缓存才命中得了
   if (!s.promptCache) {
@@ -265,6 +274,13 @@ async function modelRound(deps: TurnDeps, turnId: string, signal: AbortSignal) {
   let usage: Usage | undefined;
   let stopReason: string | undefined;
   let thinkId: string | undefined, thinkStart = 0, lastTitle = "";
+  let roundEmitted = false;
+  const emitAnswer = (piece: string) => {
+    if (!piece) return;
+    if (!roundEmitted && answer.emitted && !answer.glue && !/^\s*\n/.test(piece)) emit({ type: "answer.delta", turnId, text: "\n\n" });
+    roundEmitted = true; answer.emitted = true;
+    emit({ type: "answer.delta", turnId, text: piece });
+  };
 
   const closeThink = () => {
     if (!thinkId) return;
@@ -306,7 +322,7 @@ async function modelRound(deps: TurnDeps, turnId: string, signal: AbortSignal) {
       // 闸门：疑似文本形态工具调用（DSML 等标记）从标记处扣住不发界面，
       // 轮末恢复解析后只发剥壳散文；正常散文零延迟（见 tool-recovery.ts）
       const flush = flushableLength(text, specs);
-      if (flush > emittedText) { emit({ type: "answer.delta", turnId, text: text.slice(emittedText, flush) }); emittedText = flush; }
+      if (flush > emittedText) { emitAnswer(text.slice(emittedText, flush)); emittedText = flush; }
     } else if (ev.type === "tool_call") {
       closeThink();
       toolCalls.push(ev.call);
@@ -378,7 +394,7 @@ async function modelRound(deps: TurnDeps, turnId: string, signal: AbortSignal) {
     }
   }
   // 闸门扣住的尾巴现在发：恢复成功发剥壳散文，没恢复原样发（前缀已发部分不重复）
-  if (text.length > emittedText) emit({ type: "answer.delta", turnId, text: text.slice(emittedText) });
+  if (text.length > emittedText) emitAnswer(text.slice(emittedText));
   // 有工具调用但流以截断/异常方式结束（max_tokens、没等到 done、未知原因）：参数不可信，
   // 恢复出来的文本调用同样不执行（走截断纠错重发），不绕过既有防护
   const truncated = toolCalls.length > 0 && stopReason !== "tool_use" && stopReason !== "end";

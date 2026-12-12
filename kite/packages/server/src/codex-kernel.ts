@@ -545,7 +545,8 @@ export function codexErrorText(raw: unknown): string {
     [/max_output_tokens|max_tokens|output.*(limit|too long)/i, "模型这次要写的内容太长，超过了单次输出上限，停在了半路。回复“继续”我会接着做，或者把任务拆小一点"],
     [/context[_ ]window|context[_ ]length|ran out of room/i, "对话太长，装不进模型的上下文了。开个新对话，或者输入 /compact 压缩一下再继续"],
     [/content_filter/i, "模型服务的内容审核拦下了这次回复，换个说法再试一次"],
-    [/insufficient|quota|余额|payment/i, "模型服务的余额或额度不足，充值后再试"],
+    // 免费模型每日次数用完也走这里（桥把 free-models-per-day 映射成 insufficient_quota，Codex 显示 Quota exceeded）
+    [/insufficient|quota|余额|payment|usage.?limit/i, "模型服务的余额、额度或每日次数用完了：等额度重置、充值，或换一个模型再试"],
     [/rate.?limit|429|too many requests/i, "请求太频繁，模型服务限流了，稍等一会儿再发"],
     [/401|403|unauthori[sz]ed|invalid.*api.?key|authentication/i, "API key 不对或没有权限，去设置里检查一下模型服务的 key"],
     [/stream disconnected|error sending request|connection|timed? ?out|network|502|503|504/i, "和模型服务的连接断了，网络恢复后再发一次"],

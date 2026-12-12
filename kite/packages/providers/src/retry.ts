@@ -90,6 +90,17 @@ function causeText(e: unknown): string {
 }
 
 /**
+ * 429 里的“额度/次数用完”（不是一时太频繁）：等几秒重试没用，只会白等一分多钟再报错。
+ * 2026-12-13 dogfood 实测 OpenRouter 免费模型：`Rate limit exceeded: free-models-per-day`（X-RateLimit-Remaining: 0，次日才重置）；
+ * OpenAI 的 insufficient_quota、各家“余额不足/额度用完”同理。
+ */
+export const QUOTA_EXHAUSTED_RE = /per[-_ ]?day|daily (?:limit|quota)|insufficient[_ ]?(?:quota|balance|credits?)|exceeded your current quota|quota exceeded|out of credits|余额不足|额度(?:已)?用(?:完|尽)|每日(?:次数|额度)/i;
+
+export function isQuotaExhausted(e: unknown): boolean {
+  return e instanceof ProviderError && (e.status === 429 || e.status === 402 || e.status === 403) && QUOTA_EXHAUSTED_RE.test(e.body);
+}
+
+/**
  * 错误 → 重试策略（天枢 classifyByStatus / classifyByPattern 的子集）：
  * 429 五次（起步 2s）；503/529 三次（3s）；500/502/504 三次（2s）；408 三次；
  * 网络断开/流中断三次（2s）；首字/读超时、思考卡住三次（3s）；其余（含 400/401/403/404）不重试。
@@ -103,6 +114,7 @@ export function classifyError(e: unknown): Classified {
   if (e instanceof ProviderError) {
     const s = e.status;
     const server = e.retryAfterMs !== undefined ? { serverDelayMs: e.retryAfterMs } : {};
+    if (isQuotaExhausted(e)) return { category: "fatal", retryable: false, maxRetries: 0, baseDelayMs: 0, label: `额度/次数已用完（${s}）` };
     if (s === 429) return { category: "rate_limit", retryable: true, maxRetries: 5, baseDelayMs: 2000, label: "请求太频繁（429）", ...server };
     if (s === 503 || s === 529) return { category: "overloaded", retryable: true, maxRetries: 3, baseDelayMs: 3000, label: `服务繁忙（${s}）`, ...server };
     if (s === 500 || s === 502 || s === 504) return { category: "server_error", retryable: true, maxRetries: 3, baseDelayMs: 2000, label: `服务端出错（${s}）`, ...server };

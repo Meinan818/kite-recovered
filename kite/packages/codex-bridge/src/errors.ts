@@ -7,7 +7,7 @@
  *   insufficient_quota      → 直接报错给用户（余额不足）
  *   其它                    → server_error，按普通错误重试
  */
-import { ProviderError } from "@kite/providers";
+import { ProviderError, isQuotaExhausted, humanizeError } from "@kite/providers";
 
 export interface BridgeError { code: string; message: string; status: number }
 
@@ -18,8 +18,9 @@ export function mapError(e: unknown): BridgeError {
   const message = e instanceof Error ? e.message : String(e);
   const status = e instanceof ProviderError ? e.status : 502;
   const body = e instanceof ProviderError ? e.body : message;
+  // 额度/每日次数用完先于 429 判：报 rate_limit_exceeded 的话 Codex 会一直重试（OpenRouter 免费模型 free-models-per-day 实测）
+  if (status === 402 || QUOTA_RE.test(body) || isQuotaExhausted(e)) return { code: "insufficient_quota", message: isQuotaExhausted(e) ? humanizeError(e) : message, status };
   if (status === 429) return { code: "rate_limit_exceeded", message, status };
-  if (status === 402 || QUOTA_RE.test(body)) return { code: "insufficient_quota", message, status };
   if ((status === 400 || status === 413 || status === 422) && CONTEXT_RE.test(body)) return { code: "context_length_exceeded", message, status };
   return { code: "server_error", message, status: status >= 400 ? status : 502 };
 }

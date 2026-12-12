@@ -12,7 +12,7 @@ export * from "./types.ts";
 export * from "./models.ts";
 export { readSse } from "./sse.ts";
 export { runSelfCheck, humanizeError, cachePrefix, type CheckStep, type SelfCheckResult, type SelfCheckOptions } from "./selfcheck.ts";
-export { withRetry, classifyError, StreamTimeoutError, StreamWatchdog, streamTimeouts, computeFirstByteTimeoutMs, jitteredBackoff, nextDelayMs, parseRetryAfterMs, THINKING_STALL_TIMEOUT_MS } from "./retry.ts";
+export { withRetry, classifyError, isQuotaExhausted, QUOTA_EXHAUSTED_RE, StreamTimeoutError, StreamWatchdog, streamTimeouts, computeFirstByteTimeoutMs, jitteredBackoff, nextDelayMs, parseRetryAfterMs, THINKING_STALL_TIMEOUT_MS } from "./retry.ts";
 export { DEEPSEEK_WINDOW, DEEPSEEK_OUTPUT_RESERVE, DEEPSEEK_MAX_OUTPUT, capOutputReserve, safetyMarginFor, defaultMaxTokens, isOfficialDeepSeek, estimateInputTokens, clampToWindow } from "./openai-chat.ts";
 
 const FACTORIES: Record<ProviderKind, (cfg: ProviderConfig) => Provider> = {

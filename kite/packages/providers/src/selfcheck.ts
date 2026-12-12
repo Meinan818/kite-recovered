@@ -9,7 +9,7 @@
  */
 import { describeHttpStatus, listModels, ModelListError } from "./models.ts";
 import { ProviderError, type ChatMessage, type Provider, type ProviderConfig, type ToolSpec, type Usage } from "./types.ts";
-import { StreamTimeoutError } from "./retry.ts";
+import { StreamTimeoutError, isQuotaExhausted } from "./retry.ts";
 
 export type CheckId = "models" | "tools" | "cache";
 export interface CheckStep { id: CheckId; title: string; ok: boolean; /** 中性：服务不提供这项数据，不算失败 */ skipped?: boolean; text: string; ms: number }
@@ -42,11 +42,22 @@ export function cachePrefix(): string {
 }
 
 /** 任何错误 → 一句人话（不带 key、不带响应体全文） */
+/** 从服务商错误 JSON 里取 error.message 当补充说明（不带 key，截短）；取不到返回空串 */
+function quotaDetail(body: string): string {
+  try {
+    const m = (JSON.parse(body) as { error?: { message?: unknown } })?.error?.message;
+    // 只取第一句（服务商常在后面跟一长串充值链接），再封顶 120 字
+    return typeof m === "string" && m.trim() ? `：${m.trim().split(/(?<=[.。])\s/)[0]!.slice(0, 120)}` : "";
+  } catch { return ""; }
+}
+
 export function humanizeError(e: unknown): string {
   if (e instanceof ModelListError) return e.message;
   if (e instanceof StreamTimeoutError) return `${e.message}，可能是网络慢或服务繁忙，稍后再试`;
   if (e instanceof ProviderError) {
     if (e.status === 402) return "账户余额不足（服务返回 402），请到服务商后台充值";
+    if (isQuotaExhausted(e)) return `这个模型的额度或每日次数已用完（服务返回 ${e.status}${quotaDetail(e.body)}），等额度重置、充值，或换一个模型/服务再试`;
+    if (e.status === 429) return `请求太频繁（服务返回 429），已自动等待重试仍失败，稍等一会儿再试${quotaDetail(e.body)}`;
     if (e.status === 400 && /reasoning_content/i.test(e.body)) return "服务要求回传思考内容，但回传后仍被拒绝（400），请把这条结果反馈给开发者";
     if (e.status === 400) return `请求被拒绝（400）：${e.body.slice(0, 160)}`;
     if (e.status === 422) return `请求参数不被接受（422）：${e.body.slice(0, 160)}`;

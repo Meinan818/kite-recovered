@@ -133,6 +133,12 @@ test("桥：鉴权、404、非流式、上游 400 上下文超长 → context_le
   }
 });
 
+test("dogfood：每日额度用完的 429 映射成 insufficient_quota（Codex 不再反复重试），文案是人话", () => {
+  const e = mapError(new ProviderError(429, JSON.stringify({ error: { message: "Rate limit exceeded: free-models-per-day. Add 10 credits", code: 429 } })));
+  assert.equal(e.code, "insufficient_quota");
+  assert.match(e.message, /每日次数已用完/);
+});
+
 test("mapError：429 / 402 / 其它", () => {
   assert.equal(mapError(new ProviderError(429, "slow down")).code, "rate_limit_exceeded");
   assert.equal(mapError(new ProviderError(402, "Insufficient Balance")).code, "insufficient_quota");

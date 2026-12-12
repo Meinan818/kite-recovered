@@ -245,3 +245,25 @@ test("真 HTTP：mockServer 503 两次后成功（不改 fetch）", async () => 
     assert.equal(s.requests.length, 3);
   } finally { delete process.env["KITE_RETRY_DELAY_SCALE"]; await s.close(); }
 });
+
+// 2026-12-13 dogfood：OpenRouter 免费模型每日 50 次用完后回 429 free-models-per-day，原来按“太频繁”退避重试 5 次白等 74 秒
+const OR_DAILY = JSON.stringify({ error: { message: "Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests per day", code: 429, metadata: { headers: { "X-RateLimit-Limit": "50", "X-RateLimit-Remaining": "0" } } } });
+
+test("dogfood：每日额度用完的 429 不重试，立刻报人话", async () => {
+  const { isQuotaExhausted, humanizeError } = await import("../src/index.ts");
+  const e = new ProviderError(429, OR_DAILY);
+  assert.equal(isQuotaExhausted(e), true);
+  assert.equal(classifyError(e).retryable, false);
+  assert.equal(classifyError(new ProviderError(429, '{"error":{"message":"Rate limit exceeded: too many requests per minute"}}')).retryable, true, "普通的每分钟限流仍重试");
+  assert.equal(isQuotaExhausted(new ProviderError(429, '{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}')), true);
+  const msg = humanizeError(e);
+  assert.match(msg, /每日次数已用完/);
+  assert.match(msg, /free-models-per-day/);
+  assert.doesNotMatch(msg, /\{"error"/, "不甩原始 JSON");
+  let calls = 0;
+  const p = withRetry({ id: "x", async *stream() { calls++; throw e; } });
+  const t0 = Date.now();
+  await assert.rejects(collect(p.stream({ model: "m", messages: [] })), /429/);
+  assert.equal(calls, 1);
+  assert.ok(Date.now() - t0 < 1000);
+});

@@ -292,3 +292,43 @@ test("传输重试 reset：半截思考作废，历史里只留重来后的思�
   assert.ok(t.events.some((e) => e.type === "step.title" && e.title === "连接中断，重新思考"));
   assert.ok(t.events.some((e) => e.type === "notice" && /502）.*2 秒后自动重试（1\/3）/.test(e.text)));
 });
+
+test("2026-12-13 dogfood：工具前的过渡句与最终回答之间补段落分隔，不粘成一句", async () => {
+  const t = await setup([
+    [{ type: "text", text: "我先看看文件。" }, call("c1", "list_dir", { path: "." }), done("tool_use")],
+    [{ type: "text", text: "完成。" }, done("end")],
+  ]);
+  await t.kernel.handle({ type: "message.send", sessionId: t.sessionId, text: "看看" });
+  await t.kernel.idle(t.sessionId);
+  const answer = t.events.filter((e: any) => e.type === "answer.delta").map((e: any) => e.text).join("");
+  assert.equal(answer, "我先看看文件。\n\n完成。");
+  // 历史里各轮原文不带分隔（只影响界面拼接）
+  assert.equal((t.provider.requests[1]!.messages.find((m) => m.role === "assistant") as any).content, "我先看看文件。");
+});
+
+test("2026-12-13 dogfood：本回合第一段正文前不加分隔", async () => {
+  const t = await setup([
+    [call("c1", "list_dir", { path: "." }), done("tool_use")],
+    [{ type: "text", text: "只有一句。" }, done("end")],
+  ]);
+  await t.kernel.handle({ type: "message.send", sessionId: t.sessionId, text: "看看" });
+  await t.kernel.idle(t.sessionId);
+  const answer = t.events.filter((e: any) => e.type === "answer.delta").map((e: any) => e.text).join("");
+  assert.equal(answer, "只有一句。");
+});
+
+test("2026-12-13 dogfood：服务商错误以人话结束回合（不甩原始 JSON）", async () => {
+  const { ProviderError } = await import("@kite/providers");
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "kite-core-"));
+  const body = JSON.stringify({ error: { message: "Rate limit exceeded: free-models-per-day.", code: 429 } });
+  const kernel = new Kernel({ providers: { fake: { id: "fake", async *stream() { throw new ProviderError(429, body); } } } });
+  const events: KiteEvent[] = [];
+  kernel.subscribe((e) => events.push(e));
+  const { sessionId } = (await kernel.handle({ type: "session.create", cwd, model: { provider: "fake", model: "m" }, effort: "high" }))!;
+  await kernel.handle({ type: "message.send", sessionId, text: "hi" });
+  await kernel.idle(sessionId);
+  const fin = events.find((e) => e.type === "turn.finished") as any;
+  assert.equal(fin.reason, "error");
+  assert.match(fin.error, /每日次数已用完/);
+  assert.doesNotMatch(fin.error, /\{"error"/);
+});

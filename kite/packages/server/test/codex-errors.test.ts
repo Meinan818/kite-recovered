@@ -12,3 +12,7 @@ test("Codex 英文错误翻成人话（原文留在括号里）", () => {
   assert.equal(codexErrorText("something odd"), "Codex 出错了：something odd");
   assert.match(codexErrorText(undefined), /没能完成/);
 });
+
+test("2026-12-13 dogfood：Codex 的 Quota exceeded（免费模型每日次数用完）翻成人话", () => {
+  assert.match(codexErrorText("Quota exceeded. Check your plan and billing details."), /每日次数用完/);
+});
