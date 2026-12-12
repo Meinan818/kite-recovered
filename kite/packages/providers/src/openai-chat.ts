@@ -6,8 +6,28 @@
 import { normalizeEffort, ProviderError, type ChatMessage, type ChatRequest, type Provider, type ProviderConfig, type StreamEvent } from "./types.ts";
 import { joinUrl, parseArgs, postStream } from "./sse.ts";
 
-/** OpenAI chat 默认输出预算：不传时很多模型只给 4K，写大文件/长 diff 很容易半截截断 */
+/** OpenAI chat 默认输出预算（不思考时）：不传时很多模型只给 4K，写大文件/长 diff 很容易半截截断 */
 export const OPENAI_CHAT_DEFAULT_MAX_TOKENS = 8192;
+/** 思考模式的默认输出预算：max_tokens 同时算思考原文和正文（DeepSeek 文档：思考模式默认 64K，max 档 128K） */
+export const OPENAI_CHAT_THINKING_MAX_TOKENS = 65_536;
+export const OPENAI_CHAT_THINKING_MAX_TOKENS_MAX = 131_072;
+/** DeepSeek 官方不思考时的默认预算（官方上限 384K；8K 写一个大文件就会截断） */
+export const DEEPSEEK_PLAIN_MAX_TOKENS = 32_768;
+
+/** 不显式指定 effort 时也默认会思考的模型（DeepSeek V4 系思考默认开；OpenAI o 系 / gpt-5；各家 reasoner/thinking 名字） */
+const THINKS_BY_DEFAULT = /^(o\d|gpt-5)|deepseek-(flash|v4|reasoner)|reason|thinking|(^|[-/])r1\b|qwq|qwen3/i;
+
+/**
+ * 默认输出预算。2026-12 真机“Codex 输出过多就停”的根因：思考模式下 max_tokens 也算思考原文，
+ * 旧代码一律 8192，DeepSeek 想 8K 字就被 finish_reason=length 截断，一个正文字 / 工具调用都没出来。
+ * 思考时给 64K（max 档 128K），DeepSeek 官方不思考给 32K，其余不思考仍 8K（不少中转上限就是 8K，超了 400 会自动去掉重试）。
+ */
+export function defaultMaxTokens(model: string, baseUrl: string, effort: ChatRequest["effort"]): number {
+  const official = /(^|\.)api\.deepseek\.com$/i.test(safeHost(baseUrl));
+  const thinking = effort ? normalizeEffort(effort) !== "off" : (official && model !== "deepseek-chat") || THINKS_BY_DEFAULT.test(model);
+  if (thinking) return effort && normalizeEffort(effort) === "max" ? OPENAI_CHAT_THINKING_MAX_TOKENS_MAX : OPENAI_CHAT_THINKING_MAX_TOKENS;
+  return official ? DEEPSEEK_PLAIN_MAX_TOKENS : OPENAI_CHAT_DEFAULT_MAX_TOKENS;
+}
 
 function safeHost(u: string): string { try { return new URL(u).hostname; } catch { return ""; } }
 
@@ -48,7 +68,7 @@ export function openAIChat(cfg: ProviderConfig): Provider {
         stream_options: { include_usage: true },
       };
       if (req.tools?.length) body.tools = req.tools.map((t) => ({ type: "function", function: t }));
-      const maxTokens = req.maxTokens ?? OPENAI_CHAT_DEFAULT_MAX_TOKENS;
+      const maxTokens = req.maxTokens ?? defaultMaxTokens(req.model, cfg.baseUrl, req.effort);
       // 新 OpenAI 推理模型只认 max_completion_tokens；其余兼容接口仍用 max_tokens。
       if (/^(o\d|gpt-5)/i.test(req.model)) body.max_completion_tokens = maxTokens;
       else body.max_tokens = maxTokens;

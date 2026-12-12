@@ -12,13 +12,18 @@ import { systemPrompt, permissionDeltaText, renderAppendixDelta } from "./prompt
 import { compactMessages, compactPolicy, cutIndex, estimateReclaimTokens } from "./compact.ts";
 import { adviseCompaction, warmthOf, CACHE_PRESERVING, type CacheLedgerEntry } from "./cache.ts";
 import { beginUsageTurn, normalizeUsage, recordSessionUsage } from "./usage.ts";
-import { PLAN_TOOL, normalizePlan, thoughtTitle, planBlockReason, markPlanProposed } from "./plan.ts";
+import { PLAN_TOOL, normalizePlan, latestThoughtTitle, planBlockReason, markPlanProposed } from "./plan.ts";
 import { sandboxDecision } from "./sandbox.ts";
 import { STUCK_SAME_CALL, STUCK_SAME_ERROR } from "./goal.ts";
 import { recoverTextToolCalls, repairLooseJson, flushableLength } from "./tool-recovery.ts";
 
 /** 去掉 sessionId/seq/at 的事件草稿（内核发出时补上） */
 export type Draft = KiteEvent extends infer E ? (E extends unknown ? Omit<E, "sessionId" | "seq" | "at"> : never) : never;
+
+/** 输出写满单次上限后自动续写几次 */
+export const MAX_CUTOFF_CONTINUES = 3;
+export const CUTOFF_CONTINUE = "（系统提示：你上一条回复因为单次输出长度上限被截断了。请从断开的地方直接接着写，不要重复已经写过的内容，不要加开场白；如果是思考太长，请直接给出结论或下一步行动。）";
+export const CUTOFF_NOTE = "\n\n（这次要写的内容太长，超过了模型单次输出上限，后面没写完。回复“继续”我会接着写，或者把任务拆小一点。）";
 
 /** 单回合轮次安全帽默认值：极高兜底，正常长任务靠停滞检测判停，不靠轮次墙 */
 export const DEFAULT_MAX_ROUNDS = 1000;
@@ -112,7 +117,7 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
     // 无 40 轮墙（对标 Codex）：普通回合一直跑到做完/用户中断；
     // 防死循环靠停滞检测——同工具同错连发、同参数原地打转、截断连发，
     // 真卡住才停并说清卡在哪。轮次只留 1000 轮极高安全帽兜底。
-    let lastCallKey = "", sameCall = 0, lastErrorKey = "", sameError = 0, truncatedStreak = 0, recoveryStreak = 0;
+    let lastCallKey = "", sameCall = 0, lastErrorKey = "", sameError = 0, truncatedStreak = 0, recoveryStreak = 0, cutoffStreak = 0;
     const maxRounds = deps.maxRounds ?? DEFAULT_MAX_ROUNDS;
     for (let round = 0; round < maxRounds; round++) {
       // 工具执行期间被中断（例如正在 wait_agent）：不再进下一轮模型调用
@@ -138,6 +143,17 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
         }
         continue;
       }
+      // 正文/思考写满单次输出上限：自动续写（同 codex-bridge 的口径），续写 MAX_CUTOFF_CONTINUES 次仍截断就收尾说明
+      if (result.cutoff) {
+        if (++cutoffStreak <= MAX_CUTOFF_CONTINUES) {
+          s.messages.push({ role: "user", content: CUTOFF_CONTINUE });
+          continue;
+        }
+        emit({ type: "answer.delta", turnId, text: CUTOFF_NOTE });
+        emit({ type: "turn.finished", turnId, reason: "done" });
+        return { kind: "done", ...stats };
+      }
+      cutoffStreak = 0;
       truncatedStreak = 0;
       // 文本形态调用恢复失败（DSML 写坏/未知工具等）：不当普通文本结束回合，
       // 发纠错消息让模型重发；连发到上限才停并说清（同截断连发的口径）
@@ -269,9 +285,8 @@ async function modelRound(deps: TurnDeps, turnId: string, signal: AbortSignal) {
       reasoning += ev.text;
       emit({ type: "step.thought.delta", stepId: thinkId, text: ev.text });
       // 每写完一行思考，就把这一行浓缩成新标题：标题跟着思路变（前端做解码切换动画）
-      if (ev.text.includes("\n")) {
-        const lines = reasoning.split("\n").filter((l) => l.trim());
-        const next = thoughtTitle(lines[lines.length - 1] ?? "");
+      if (/[\n。！？]|\. /.test(ev.text)) {
+        const next = latestThoughtTitle(reasoning);
         if (next && next !== lastTitle) { lastTitle = next; emit({ type: "step.title", stepId: thinkId, title: next }); }
       }
     } else if (ev.type === "text") {
@@ -356,7 +371,9 @@ async function modelRound(deps: TurnDeps, turnId: string, signal: AbortSignal) {
   // 有工具调用但流以截断/异常方式结束（max_tokens、没等到 done、未知原因）：参数不可信，
   // 恢复出来的文本调用同样不执行（走截断纠错重发），不绕过既有防护
   const truncated = toolCalls.length > 0 && stopReason !== "tool_use" && stopReason !== "end";
-  return { text, reasoning, toolCalls, truncated, correction: truncated ? undefined : correction };
+  // 没有工具调用但输出写满预算（finish_reason=length）：正文/思考写到一半，回合不能就这么算“做完”
+  const cutoff = !truncated && toolCalls.length === 0 && stopReason === "max_tokens";
+  return { text, reasoning, toolCalls, truncated, cutoff, correction: truncated ? undefined : correction };
 }
 
 /** 一次工具调用的结果摘要（停滞检测/清单门用）：acted=成功 write/exec，changed=有文件改动 */

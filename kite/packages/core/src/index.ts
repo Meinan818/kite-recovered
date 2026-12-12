@@ -26,6 +26,6 @@ export {
   type FrozenSnapshot, type CacheLedgerEntry,
 } from "./cache.ts";
 export { SessionStore, cleanSessionTitle, titleOf, type SessionSnapshot } from "./store.ts";
-export { planTool, normalizePlan, thoughtTitle, PLAN_TOOL, planBlockReason, enterPlan, leavePlan, rejectPlan, markPlanProposed, inheritPlan } from "./plan.ts";
+export { planTool, normalizePlan, thoughtTitle, latestThoughtTitle, PLAN_TOOL, planBlockReason, enterPlan, leavePlan, rejectPlan, markPlanProposed, inheritPlan } from "./plan.ts";
 export { readImages, isImagePath, MAX_IMAGE_BYTES } from "./images.ts";
 export { agentTools, childPrompt, describeAgent, SPAWN_AGENT, WAIT_AGENT, MAX_RUNNING_AGENTS, type AgentRecord, type AgentHost } from "./subagents.ts";

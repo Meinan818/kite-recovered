@@ -33,7 +33,9 @@ export function openAIResponses(cfg: ProviderConfig): Provider {
       const body: Record<string, unknown> = { model: req.model, input, stream: true, store: false };
       if (instructions) body.instructions = instructions;
       if (req.tools?.length) body.tools = req.tools.map((t) => ({ type: "function", ...t }));
-      body.max_output_tokens = req.maxTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
+      // 思考时输出预算也要容下推理（同 openai-chat 的 defaultMaxTokens）：8K 会在想到一半时被截断
+      const thinking = req.effort ? normalizeEffort(req.effort) !== "off" : /^(o\d|gpt-5)|deepseek/i.test(req.model);
+      body.max_output_tokens = req.maxTokens ?? (thinking ? 65_536 : DEFAULT_MAX_OUTPUT_TOKENS);
       if (req.effort) body.reasoning = { effort: EFFORT[normalizeEffort(req.effort)], summary: "auto" };
 
       const sse = await postStream(joinUrl(cfg.baseUrl, "/responses"),

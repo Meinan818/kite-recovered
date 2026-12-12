@@ -66,3 +66,13 @@ test("快通道：有快通道且不短于状态时用快通道", () => {
   assert.equal(pickLive("abc", { text: "abcdef", parts: [], v: 1 }), "abcdef");
   assert.equal(pickLive("abcdef", { text: "abc", parts: [], v: 1 }), "abcdef");
 });
+
+test("思考标题节流：每个标题至少停 1.5 秒，中途来的只换成最新的那个", async () => {
+  const { holdTitle, TITLE_HOLD } = await import("../src/Chain.tsx");
+  assert.equal(TITLE_HOLD, 1.5);
+  assert.deepEqual(holdTitle("读 main.ts", 10, "读 main.ts", 10.2), { text: "读 main.ts", wait: 0 });
+  const r = holdTitle("读 main.ts", 10, "对照测试用例", 10.5);
+  assert.equal(r.text, "读 main.ts");
+  assert.ok(Math.abs(r.wait - 1.0) < 1e-9);
+  assert.deepEqual(holdTitle("读 main.ts", 10, "对照测试用例", 11.6), { text: "对照测试用例", wait: 0 });
+});

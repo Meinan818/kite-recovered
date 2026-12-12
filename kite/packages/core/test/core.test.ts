@@ -247,3 +247,29 @@ test("整改1：改动追踪不跟随指向工作区外的符号链接", async (
   await assert.rejects(tracker.snapshot("link.txt"), /工作目录之外/);
   assert.equal(await fs.readFile(path.join(outside, "s.txt"), "utf8"), "secret");
 });
+
+test("2026-12 真机回归：正文/思考写满单次输出上限（length）→ 自动续写，不当成做完；续写用完才收尾说明", async () => {
+  const t = await setup([
+    [{ type: "reasoning", text: "想了很长" }, { type: "done", stopReason: "max_tokens" }],
+    [{ type: "text", text: "前半段，" }, { type: "done", stopReason: "max_tokens" }],
+    [{ type: "text", text: "后半段。" }, done("end")],
+  ]);
+  await t.kernel.handle({ type: "message.send", sessionId: t.sessionId, text: "写个长说明" });
+  await t.kernel.idle(t.sessionId);
+  assert.equal(t.provider.requests.length, 3);
+  const nudge = t.provider.requests[1]!.messages.at(-1)! as any;
+  assert.equal(nudge.role, "user");
+  assert.match(nudge.content, /截断/);
+  const answer = t.events.filter((e: any) => e.type === "answer.delta").map((e: any) => e.text).join("");
+  assert.equal(answer, "前半段，后半段。");
+  assert.equal((t.events.at(-1) as any).reason, "done");
+
+  const cut = (): StreamEvent[] => [{ type: "text", text: "写" }, { type: "done", stopReason: "max_tokens" }];
+  const u = await setup([cut(), cut(), cut(), cut()]);
+  await u.kernel.handle({ type: "message.send", sessionId: u.sessionId, text: "写" });
+  await u.kernel.idle(u.sessionId);
+  assert.equal(u.provider.requests.length, 4);
+  const all = u.events.filter((e: any) => e.type === "answer.delta").map((e: any) => e.text).join("");
+  assert.match(all, /单次输出上限/);
+  assert.equal((u.events.at(-1) as any).reason, "done");
+});

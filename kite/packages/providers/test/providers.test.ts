@@ -37,7 +37,7 @@ test("openai-chat：思考、文字、分片工具调用、用量（DeepSeek 风
   assert.equal(req.body.reasoning_effort, "high");
   assert.equal(req.body.messages[2].reasoning_content, "先想想再读"); // 历史思考回传
   assert.equal(req.body.thinking, undefined); // 中转/本地地址不发官方 thinking 字段
-  assert.equal(req.body.max_tokens, 8192); // 默认输出预算，防大文件/长 diff 被 4K 截断
+  assert.equal(req.body.max_tokens, 65_536); // 思考时预算要容下思考原文（8K 会想到一半被截断）
 });
 
 test("openai-chat 兼容老 function_call 与 reasoning 字段；缺 id 时保留空串交给内核补", async () => {
@@ -68,9 +68,9 @@ test("OpenAI 新推理模型用 max_completion_tokens，其余用 max_tokens", a
     await collect(p.stream({ model: "gpt-5.2", messages: history }));
     await collect(p.stream({ model: "deepseek-flash", messages: history }));
   } finally { globalThis.fetch = orig; }
-  assert.equal(bodies[0].max_completion_tokens, 8192);
+  assert.equal(bodies[0].max_completion_tokens, 65_536);
   assert.equal(bodies[0].max_tokens, undefined);
-  assert.equal(bodies[1].max_tokens, 8192);
+  assert.equal(bodies[1].max_tokens, 65_536);
   assert.equal(bodies[1].max_completion_tokens, undefined);
 });
 
@@ -88,7 +88,7 @@ test("中转站 400 不认可选字段：去掉 stream_options/reasoning_effort/
   assert.equal(s.requests.length, 2);
   assert.equal(s.requests[0]!.body.stream_options.include_usage, true);
   assert.equal(s.requests[0]!.body.reasoning_effort, "high");
-  assert.equal(s.requests[0]!.body.max_tokens, 8192);
+  assert.equal(s.requests[0]!.body.max_tokens, 65_536);
   assert.equal(s.requests[1]!.body.stream_options, undefined);
   assert.equal(s.requests[1]!.body.reasoning_effort, undefined);
   assert.equal(s.requests[1]!.body.max_tokens, undefined);
@@ -148,7 +148,7 @@ test("openai-responses：input 转换、function_call、用量", async () => {
   assert.equal(req.body.input[1].type, "function_call");
   assert.equal(req.body.input[2].type, "function_call_output");
   assert.equal(req.body.tools[0].name, "read_file");
-  assert.equal(req.body.max_output_tokens, 8192);
+  assert.equal(req.body.max_output_tokens, 65_536);
 });
 
 test("服务报错时抛出带状态码的 ProviderError（比如 502）", async () => {
@@ -208,4 +208,16 @@ test("思考强度：中转站只发 reasoning_effort，off 不发；anthropic o
   await r.close();
   assert.equal(r.requests[0]!.body.reasoning.effort, "none");
   assert.equal(r.requests[1]!.body.reasoning.effort, "xhigh");
+});
+
+test("默认输出预算：思考 64K（max 档 128K）；DeepSeek 官方不思考 32K；其余不思考 8K", async () => {
+  const { defaultMaxTokens } = await import("../src/openai-chat.ts");
+  const ds = "https://api.deepseek.com";
+  assert.equal(defaultMaxTokens("deepseek-flash", ds, undefined), 65_536); // 官方思考默认开
+  assert.equal(defaultMaxTokens("deepseek-flash", ds, "max"), 131_072);
+  assert.equal(defaultMaxTokens("deepseek-flash", ds, "off"), 32_768);
+  assert.equal(defaultMaxTokens("deepseek-chat", ds, undefined), 32_768); // 旧名不思考
+  assert.equal(defaultMaxTokens("relay-model", "https://relay.example/v1", undefined), 8192);
+  assert.equal(defaultMaxTokens("relay-model", "https://relay.example/v1", "high"), 65_536);
+  assert.equal(defaultMaxTokens("deepseek-reasoner", "https://relay.example/v1", undefined), 65_536);
 });

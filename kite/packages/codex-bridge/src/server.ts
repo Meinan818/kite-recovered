@@ -14,6 +14,7 @@ import { createProvider, type Provider, type ProviderConfig } from "@kite/provid
 import { effortOf, toChat, type SystemMode } from "./convert.ts";
 import { mapError } from "./errors.ts";
 import type { ResponsesRequest } from "./responses-types.ts";
+import type { ChatMessage, StreamEvent, ToolSpec, Usage } from "@kite/providers";
 import { ResponseBuilder } from "./stream.ts";
 
 export interface BridgeOptions {
@@ -140,16 +141,7 @@ export async function handleResponses(req: ResponsesRequest, res: http.ServerRes
     builder.start();
   }
   try {
-    const effort = effortOf(req);
-    const upstream = ctx.provider.stream({
-      model: ctx.upstreamModel ?? model,
-      messages,
-      tools,
-      ...(effort ? { effort } : {}),
-      ...(req.max_output_tokens ? { maxTokens: req.max_output_tokens } : {}),
-      signal: ctx.signal,
-    });
-    for await (const ev of upstream) builder.push(ev);
+    await streamWithRecovery(req, messages, tools, builder, ctx, model);
     const final = builder.complete();
     const u = final.usage;
     ctx.log?.(`[bridge] ${builder.id} 完成 items=${final.output.map((o) => o.type).join(",")} in=${u?.input_tokens ?? 0} cached=${u?.input_tokens_details.cached_tokens ?? 0} out=${u?.output_tokens ?? 0}`);
@@ -170,4 +162,73 @@ export async function handleResponses(req: ResponsesRequest, res: http.ServerRes
       res.end(JSON.stringify({ error: { code: err.code, message: err.message, type: err.code } }));
     }
   }
+}
+
+/** 截断后最多补救几次（续写 / 放大预算重来） */
+export const MAX_LENGTH_RECOVERY = 3;
+/** DeepSeek 等的单次输出硬上限（384K） */
+const HARD_MAX_TOKENS = 393_216;
+export const CONTINUE_PROMPT = "（系统提示：你上一条回复因为单次输出长度上限被截断了。请从断开的地方直接接着写，不要重复已经写过的内容，不要加开场白。）";
+export const TRUNCATED_NOTE = "\n\n（这次要写的内容太长，超过了模型单次输出上限，后面没写完。回复“继续”我会接着写，或者把任务拆小一点。）";
+
+/**
+ * 调上游并把结果喂给 builder；上游 finish_reason=length（stopReason=max_tokens）时不再把
+ * response.incomplete 交给 Codex（Codex 0.175 收到就报 “Incomplete response returned, reason: max_output_tokens”
+ * 并直接结束回合，不重试）。改为：
+ *   - 正文写到一半被截断 → 带上已写的正文发续写请求（续写时关思考，正文接在同一条消息后面；半截工具调用丢掉，续写时重发）
+ *   - 还在思考 / 工具调用参数写到一半 → 半截工具调用丢掉（参数不可信，不能执行），预算翻倍重来
+ *   - 补救 MAX_LENGTH_RECOVERY 次仍截断 → 正常结束回合，末尾补一句人话说明，用户可以说“继续”
+ */
+export async function streamWithRecovery(req: ResponsesRequest, messages: ChatMessage[], tools: ToolSpec[], builder: ResponseBuilder, ctx: HandleCtx, model: string): Promise<void> {
+  const effort = effortOf(req);
+  let maxTokens: number | undefined = req.max_output_tokens ?? undefined;
+  let msgs = messages;
+  let carried = "";
+  let carriedReasoning = "";
+  let continuing = false;
+  const total: Usage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0 };
+  let sawUsage = false;
+  for (let attempt = 0; ; attempt++) {
+    const calls: StreamEvent[] = [];
+    let stop: string | undefined;
+    let text = "", reasoning = "";
+    const roundEffort = continuing ? "off" : effort;
+    const upstream = ctx.provider.stream({
+      model: ctx.upstreamModel ?? model,
+      messages: msgs,
+      tools,
+      ...(roundEffort ? { effort: roundEffort } : {}),
+      ...(maxTokens ? { maxTokens } : {}),
+      signal: ctx.signal,
+    });
+    for await (const ev of upstream) {
+      if (ev.type === "tool_call") { calls.push(ev); continue; }
+      if (ev.type === "done") { stop = ev.stopReason; continue; }
+      if (ev.type === "usage") {
+        sawUsage = true;
+        total.inputTokens += ev.usage.inputTokens; total.outputTokens += ev.usage.outputTokens; total.cachedTokens += ev.usage.cachedTokens;
+        continue;
+      }
+      if (ev.type === "text") text += ev.text;
+      if (ev.type === "reasoning") reasoning += ev.text;
+      builder.push(ev);
+    }
+    if (stop !== "max_tokens") {
+      for (const c of calls) builder.push(c);
+      break;
+    }
+    ctx.log?.(`[bridge] ${builder.id} 上游输出被截断（第 ${attempt + 1} 次，max_tokens=${maxTokens ?? "默认"}，正文 ${text.length} 字，思考 ${reasoning.length} 字，半截工具调用 ${calls.length} 个）`);
+    if (attempt >= MAX_LENGTH_RECOVERY) { builder.push({ type: "text", text: TRUNCATED_NOTE }); break; }
+    // 已经有正文流给 Codex 了就只能续写（重来会把正文重复一遍）；半截工具调用一律丢掉，续写时模型会重新发
+    if (text.trim()) {
+      carried += text;
+      carriedReasoning += reasoning;
+      continuing = true;
+      msgs = [...messages, { role: "assistant", content: carried, ...(carriedReasoning ? { reasoning: carriedReasoning } : {}) }, { role: "user", content: CONTINUE_PROMPT }];
+    } else {
+      maxTokens = Math.min(HARD_MAX_TOKENS, (maxTokens ?? 65_536) * 2);
+    }
+  }
+  if (sawUsage) builder.push({ type: "usage", usage: total });
+  builder.push({ type: "done", stopReason: "end" });
 }

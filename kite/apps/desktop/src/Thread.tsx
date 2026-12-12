@@ -11,7 +11,7 @@
  * - 2026-12-11 第 2 步：救回 fusion 的动效（Chain.tsx）——左侧轨道 + 呼吸橙点、会变化的思考标题、两行墨水原文 + 计时、
  *   像素能量条；每行一个 Phosphor Fill 单色图标，详情按图标缩进。失败用橙色小字，不用红。
  */
-import { memo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { memo, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { visibleWindow, diffTotals, MAX_VISIBLE_STEPS } from "./perf.ts";
 import type { FileChange } from "@kite/protocol";
 import { decodeDisplayText, type Step, type Turn, type Plan } from "./store.ts";
@@ -21,7 +21,7 @@ import { THEME } from "./theme.ts";
 import { parseDiff } from "./diff.ts";
 import { familyOf, groupProcess, rowLabel, sumStats, failedCount, fmtDuration, stepTarget, isQuery, turnSummary, type ProcItem, type Family } from "./process.ts";
 import { useLive, pickLive, liveGet } from "./live.ts";
-import { ProcRail, MorphTitle, ThoughtTail, EffortBars, PixelOrb, RowTimer } from "./Chain.tsx";
+import { ProcRail, MorphTitle, EffortBars, PixelOrb, RowTimer, useHeldTitle } from "./Chain.tsx";
 import type { IconName } from "./icons.ts";
 import { FileCard, FileCardList, Counts } from "./DiffCard.tsx";
 
@@ -99,10 +99,7 @@ function changeOf(s: Step, changes: FileChange[]): FileChange | undefined {
 }
 
 function RowDetail({ family, steps, changes }: { family: Family; steps: Step[]; changes: FileChange[] }) {
-  if (family === "think") {
-    const text = steps.map((s) => s.thought).join("\n").trim();
-    return <div className="pthought">{text || "（没有思考原文）"}</div>;
-  }
+  if (family === "think") return <ThoughtDetail steps={steps} />;
   if (family === "run") return <>{steps.map((s) => <ShellDetail key={s.id} s={s} />)}</>;
   if (family === "edit") {
     const out: ReactNode[] = editCards(steps, changes).rest.map((s) => <div key={s.id} className={"pline" + (s.ok ? "" : " bad")}><Rich text={decodeDisplayText(s.summary || s.title)} /></div>);
@@ -121,10 +118,26 @@ function RowDetail({ family, steps, changes }: { family: Family; steps: Step[]; 
   );
 }
 
-/** 思考中的两行原文：从快通道（live.ts）读，按节拍只重画这一小块 */
-function LiveThought({ s }: { s: Step }) {
-  const live = useLive("t:" + s.id);
-  return live ? <ThoughtTail thought={pickLive(s.thought, live)} parts={live.parts} /> : <ThoughtTail thought={s.thought} parts={s.thoughtParts} />;
+/**
+ * 思考原文（点开思考行才看得到）：进行中从快通道（live.ts）读最新的字，定高可滚动；
+ * 停在底部时跟着新字滚到底，用户往上翻了就不抢滚动条。
+ */
+function ThoughtDetail({ steps }: { steps: Step[] }) {
+  const last = steps[steps.length - 1]!;
+  const live = useLive("t:" + last.id);
+  const text = [...steps.slice(0, -1).map((s) => s.thought), pickLive(last.thought, live)].join("\n").trim();
+  const ref = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  useLayoutEffect(() => { const el = ref.current; if (el && stick.current) el.scrollTop = el.scrollHeight; }, [text]);
+  return (
+    <div className="pthought" ref={ref} onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24; }}>
+      {text || "（没有思考原文）"}
+    </div>
+  );
+}
+/** 思考中那一行的标题：内核给的最新短标题，每个至少停留 1.5 秒（不跟着每一行思考乱跳） */
+function ThinkTitle({ verb }: { verb: string }) {
+  return <MorphTitle text={useHeldTitle(verb)} className="pt v" />;
 }
 /** 回答正文：流式时从快通道读（只重画回答这一块），回合状态追上后读状态 */
 function LiveAnswer({ turnId, text, done }: { turnId: string; text: string; done: boolean }) {
@@ -197,7 +210,8 @@ function ProcRow({ item, ctx }: { item: Extract<ProcItem, { type: "row" }>; ctx:
   // 改文件：每个文件一张紧凑文件卡（常显，点卡片看 diff），行头本身不再折叠详情
   const cards = family === "edit" ? editCards(steps, ctx.changes) : undefined;
   const cardsShown = !!cards && cards.files.length > 0 && !live;
-  const hasDetail = family === "think" ? steps.some((s) => s.thought.trim()) : family === "edit" ? !!cards?.rest.length : true;
+  // 思考行进行中也能点开看原文（原文默认收着，不在标题下刷屏）
+  const hasDetail = family === "think" ? live || steps.some((s) => s.thought.trim()) : family === "edit" ? !!cards?.rest.length : true;
   const first = steps[0]!;
   // 已结束的行：右侧这一组用了多久（thinking-v2 的“1.1s”）；思考行的时长已在文案里
   const spentMs = live ? 0 : groupMs(steps);
@@ -212,7 +226,7 @@ function ProcRow({ item, ctx }: { item: Extract<ProcItem, { type: "row" }>; ctx:
           {family === "think" ? <PixelOrb live={thinkLive && !REDUCED} /> : <Icon name={waiting ? "shield" : rowIcon(family, steps)} size={14} color="currentColor" />}
         </span>
         {thinkLive ? (
-          <MorphTitle text={verb} className="pt v" />
+          <ThinkTitle verb={verb} />
         ) : (
           <span className={"pt" + (live && !waiting && !REDUCED ? " breathe" : "")}>
             <span className="v">{verb}</span>
@@ -233,7 +247,6 @@ function ProcRow({ item, ctx }: { item: Extract<ProcItem, { type: "row" }>; ctx:
         {live && <><span className="grow" /><RowTimer from={family === "think" ? first.startedAt : last.startedAt} /></>}
         {rowDur && <><span className="grow" /><span className="ptime done">{rowDur}</span></>}
       </button>
-      {thinkLive && !open && <LiveThought s={last} />}
       {family === "run" && live && !waiting && !open && <TermTail s={last} />}
       {family === "browse" && !open && shot && <ShotCard shot={shot} onOpen={ctx.onBrowser} />}
       {cardsShown && <div className="pcards">{cards.files.map((c) => <FileCard key={c.path} change={c} />)}</div>}

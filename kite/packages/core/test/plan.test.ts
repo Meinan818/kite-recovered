@@ -261,3 +261,11 @@ test("审批等待中进入 Plan：点了允许也拦下，不执行", async () 
   const blocked = kernel.history(sessionId).find((m) => m.role === "tool" && m.callId === "w1") as { content: string; isError?: boolean } | undefined;
   assert.ok(blocked?.isError && /Plan 模式拦截/.test(blocked.content));
 });
+
+test("thoughtTitle：去掉口头禅（好的/用户让我/我需要先/Let me），优先“在干什么”的分句，代码行不当标题", () => {
+  assert.equal(thoughtTitle("好的，用户让我看一下这个项目里的代码，我先想想从哪里入手。"), "看一下这个项目里的代码");
+  assert.equal(thoughtTitle("我需要先读一下 main.ts 的内容"), "读一下 main.ts 的内容");
+  assert.equal(thoughtTitle("Let me check the test file first."), "check the test file first");
+  assert.equal(thoughtTitle("const x = foo();"), undefined);
+  assert.equal(thoughtTitle("用户说勾选“记住我”后闪退，大概率是启动时读取缓存出错。"), "大概率是启动时读取缓存出错");
+});

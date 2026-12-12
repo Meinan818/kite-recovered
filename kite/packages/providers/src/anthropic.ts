@@ -37,7 +37,9 @@ export function anthropic(cfg: ProviderConfig): Provider {
     id: cfg.id,
     async *stream(req: ChatRequest): AsyncIterable<StreamEvent> {
       const { system, messages } = toAnthropic(req.messages);
-      const maxTokens = req.maxTokens ?? 16000;
+      // 思考预算算在 max_tokens 里：默认在思考预算之上再留 16K 给正文/工具调用（旧值固定 16000，max 档思考会把正文挤没）
+      const thinkBudget = req.effort && normalizeEffort(req.effort) !== "off" ? (BUDGET[normalizeEffort(req.effort)] ?? 12000) : 0;
+      const maxTokens = req.maxTokens ?? 16000 + thinkBudget;
       const body: Record<string, unknown> = { model: req.model, messages, max_tokens: maxTokens, stream: true };
       if (system) body.system = system;
       if (req.tools?.length) body.tools = req.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters }));

@@ -19,7 +19,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { resolve as resolvePath } from "node:path";
-import { historyTurnsOf, titleOf, cleanSessionTitle, type Listener, type SessionSnapshot } from "@kite/core";
+import { historyTurnsOf, titleOf, cleanSessionTitle, latestThoughtTitle, type Listener, type SessionSnapshot } from "@kite/core";
 import { normalizeEffort, normalizeSandboxMode, type Command, type Effort, type FileChange, type KiteEvent, type ModelRef, type PermissionMode, type SandboxMode, type StepKind } from "@kite/protocol";
 import type { ChatMessage } from "@kite/providers";
 
@@ -70,6 +70,8 @@ interface CSession {
   codexTurnId?: string;
   interruptWanted?: boolean;
   answer: string;
+  /** 本回合已经报给用户的错误（Codex 先发 error 通知、再在 turn/completed 带同一句，界面只显示一次） */
+  shownError?: string;
   steps: Map<string, StepState>;
   answerStreamed: Set<string>;
   changes: Map<string, FileChange>;
@@ -119,12 +121,6 @@ export function displayCommand(cmd: string): string {
   return m ? m[2]! : cmd;
 }
 
-function thoughtTitle(line: string): string | undefined {
-  const first = line.replace(/^[\s\-*#>\d.、]+/, "").split(/[，。,.!?！？；;：:\n]/)[0]?.trim() ?? "";
-  const chars = [...first];
-  if (chars.length < 2) return undefined;
-  return chars.length > 24 ? chars.slice(0, 24).join("") + "…" : first;
-}
 
 export class CodexKernel {
   private sessions = new Map<string, CSession>();
@@ -317,15 +313,19 @@ export class CodexKernel {
         });
         return;
       }
-      case "error":
+      case "error": {
         if (p?.willRetry) return;
-        this.emit(s, { type: "notice", level: "error", text: `Codex：${p?.error?.message ?? "出错了"}` });
+        const text = codexErrorText(p?.error?.message);
+        if (s.shownError === text) return;
+        s.shownError = text;
+        this.emit(s, { type: "notice", level: "error", text });
         return;
+      }
       case "turn/completed": {
         const t = p.turn ?? {};
         if (s.codexTurnId && t.id && t.id !== s.codexTurnId) return;
         const reason = t.status === "completed" ? "done" : t.status === "interrupted" ? "interrupted" : "error";
-        return this.finishTurn(s, reason, reason === "error" ? (t.error?.message ?? "Codex 回合失败") : undefined);
+        return this.finishTurn(s, reason, reason === "error" ? codexErrorText(t.error?.message) : undefined);
       }
     }
   }
@@ -357,9 +357,9 @@ export class CodexKernel {
     const st = s.steps.get(itemId); if (!st || !d) return;
     st.streamed = true; st.text += d;
     this.emit(s, { type: "step.thought.delta", stepId: st.stepId, text: d });
-    if (d.includes("\n")) {
-      const lines = st.text.split("\n").filter((l) => l.trim());
-      const next = thoughtTitle(lines[lines.length - 1] ?? "");
+    // 每写完一句（换行 / 句号），把最新一句浓缩成标题；界面再节流（≥1.5 秒才换一次）
+    if (/[\n。！？]|\. /.test(d)) {
+      const next = latestThoughtTitle(st.text);
       if (next && next !== st.lastTitle) { st.lastTitle = next; this.emit(s, { type: "step.title", stepId: st.stepId, title: next }); }
     }
   }
@@ -445,7 +445,8 @@ export class CodexKernel {
     s.steps.clear(); s.answerStreamed.clear();
     for (const [id, p] of s.approvals) { s.approvals.delete(id); p.resolve(false, false); }
     if (s.answer) s.messages.push({ role: "assistant", content: s.answer });
-    if (reason === "error" && error) this.emit(s, { type: "notice", level: "error", text: error });
+    if (reason === "error" && error && s.shownError !== error) this.emit(s, { type: "notice", level: "error", text: error });
+    s.shownError = undefined;
     this.emit(s, { type: "turn.finished", turnId: s.turnId, reason, ...(error ? { error } : {}) });
     const done = s.done;
     s.running = undefined; s.done = undefined; s.turnId = undefined; s.codexTurnId = undefined;
@@ -531,5 +532,25 @@ const UNSUPPORTED: Partial<Record<Command["type"], string>> = {
   "agent.cancel": "取消子 agent", "plan.enter": "计划模式", "plan.approve": "批准计划", "plan.reject": "打回计划", "plan.exit": "退出计划模式",
   "goal.set": "目标", "goal.pause": "暂停目标", "goal.resume": "恢复目标", "goal.clear": "清除目标", "session.compact": "手动压缩", "session.fork": "分叉会话",
 };
+
+/**
+ * Codex 的英文错误 → 用户看得懂的一句中文（原文保留在括号里方便排查）。
+ * 2026-12 真机：“Incomplete response returned, reason: max_output_tokens” 被用户读成“Codex 输出过多”，回合就停了。
+ */
+export function codexErrorText(raw: unknown): string {
+  const msg = String(raw ?? "").trim();
+  if (!msg) return "Codex 这一回合没能完成，再发一次试试";
+  const rules: [RegExp, string][] = [
+    [/max_output_tokens|max_tokens|output.*(limit|too long)/i, "模型这次要写的内容太长，超过了单次输出上限，停在了半路。回复“继续”我会接着做，或者把任务拆小一点"],
+    [/context[_ ]window|context[_ ]length|ran out of room/i, "对话太长，装不进模型的上下文了。开个新对话，或者输入 /compact 压缩一下再继续"],
+    [/content_filter/i, "模型服务的内容审核拦下了这次回复，换个说法再试一次"],
+    [/insufficient|quota|余额|payment/i, "模型服务的余额或额度不足，充值后再试"],
+    [/rate.?limit|429|too many requests/i, "请求太频繁，模型服务限流了，稍等一会儿再发"],
+    [/401|403|unauthori[sz]ed|invalid.*api.?key|authentication/i, "API key 不对或没有权限，去设置里检查一下模型服务的 key"],
+    [/stream disconnected|error sending request|connection|timed? ?out|network|502|503|504/i, "和模型服务的连接断了，网络恢复后再发一次"],
+  ];
+  for (const [re, text] of rules) if (re.test(msg)) return `${text}（${msg.slice(0, 160)}）`;
+  return `Codex 出错了：${msg}`;
+}
 
 export function errText(e: unknown): string { return e instanceof Error ? e.message : String(e); }

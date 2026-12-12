@@ -54,6 +54,30 @@ export function ProcRail({ host, liveKey, count, waiting, done }: { host: RefObj
 }
 
 /* ---------------- 会变化的标题 ---------------- */
+/** 标题至少停留多久（秒）才换下一个：思考一行一个标题时，不节流就是一秒换好几次，看着像刷屏 */
+export const TITLE_HOLD = 1.5;
+/**
+ * 节流：shown 是正在显示的标题、since 是它出现的时刻；incoming 是内核给的最新标题。
+ * 返回此刻该显示什么，以及还要等多久（秒，0 = 不用等）才能换成 incoming。纯函数，可测。
+ */
+export function holdTitle(shown: string, since: number, incoming: string, t: number, hold = TITLE_HOLD): { text: string; wait: number } {
+  if (incoming === shown) return { text: shown, wait: 0 };
+  const left = since + hold - t;
+  return left <= 0 ? { text: incoming, wait: 0 } : { text: shown, wait: left };
+}
+/** 跟着 incoming 变，但每个标题至少停留 hold 秒；中途来的多个标题只显示最新的那个 */
+export function useHeldTitle(incoming: string, hold = TITLE_HOLD): string {
+  const [st, setSt] = useState(() => ({ text: incoming, since: now() }));
+  const r = holdTitle(st.text, st.since, incoming, now(), hold);
+  useEffect(() => {
+    if (r.text !== st.text) { setSt({ text: r.text, since: now() }); return; }
+    if (!r.wait) return;
+    const id = window.setTimeout(() => setSt((x) => (x.text === incoming ? x : { text: incoming, since: now() })), r.wait * 1000 + 16);
+    return () => clearTimeout(id);
+  }, [incoming, st.text, st.since]);
+  return r.text;
+}
+
 /** 新标题 key 换新从下面 9px 淡入；旧标题留一份绝对定位往上淡出，动画结束就摘掉 */
 export function MorphTitle({ text, className }: { text: string; className?: string }) {
   const seq = useRef(0);

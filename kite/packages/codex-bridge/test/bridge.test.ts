@@ -161,3 +161,64 @@ test("桥：anthropic 上游默认合并 system", async () => {
     await up.close();
   }
 });
+
+/* ---- 2026-12 真机“Codex 输出过多就停”回归：上游 finish_reason=length 不能再变成 response.incomplete ---- */
+import type { ChatRequest, Provider, StreamEvent } from "@kite/providers";
+import { MAX_LENGTH_RECOVERY, TRUNCATED_NOTE } from "../src/server.ts";
+
+/** 按脚本吐事件的假上游，记下每次请求 */
+function scripted(rounds: StreamEvent[][]): { provider: Provider; reqs: ChatRequest[] } {
+  const reqs: ChatRequest[] = [];
+  return { reqs, provider: { id: "s", async *stream(r: ChatRequest) { reqs.push(r); for (const e of rounds[Math.min(reqs.length - 1, rounds.length - 1)]!) yield e; } } };
+}
+async function run(provider: Provider) {
+  const bridge = await startBridge({ provider });
+  try {
+    const res = await fetch(bridge.baseUrl + "/responses", { method: "POST", body: JSON.stringify({ model: "deepseek-flash", input: "写个长文件", reasoning: { effort: "high" }, stream: true, tools: [{ type: "function", name: "exec_command", parameters: { type: "object" } }] }) });
+    return await readEvents(res);
+  } finally { await bridge.close(); }
+}
+const last = (evs: { type: string; [k: string]: any }[]) => evs[evs.length - 1]!;
+
+test("截断回归：思考写满预算（一个正文字都没有）→ 预算翻倍重来，不发 incomplete", async () => {
+  const { provider, reqs } = scripted([
+    [{ type: "reasoning", text: "想了很久……" }, { type: "done", stopReason: "max_tokens" }],
+    [{ type: "reasoning", text: "想完了" }, { type: "tool_call", call: { id: "c1", name: "exec_command", args: { cmd: "ls" } } }, { type: "done", stopReason: "tool_use" }],
+  ]);
+  const evs = await run(provider);
+  assert.equal(reqs.length, 2);
+  assert.equal(reqs[0]!.maxTokens, undefined); // 第一次用 provider 的默认（思考 64K）
+  assert.equal(reqs[1]!.maxTokens, 131_072);
+  assert.ok(!evs.some((e) => e.type === "response.incomplete"));
+  assert.equal(last(evs).type, "response.completed");
+  const out = (last(evs) as any).response.output;
+  assert.deepEqual(out.map((o: any) => o.type), ["reasoning", "function_call"]);
+  assert.equal(out.filter((o: any) => o.type === "reasoning").length, 1, "重来的思考接在同一个 reasoning 项后面");
+});
+
+test("截断回归：正文写到一半 → 续写（关思考、带上已写正文），接在同一条消息后面；半截工具调用不执行", async () => {
+  const { provider, reqs } = scripted([
+    [{ type: "text", text: "第一段，" }, { type: "tool_call", call: { id: "bad", name: "exec_command", args: { __raw: '{"cmd":"rm -' } } }, { type: "done", stopReason: "max_tokens" }],
+    [{ type: "text", text: "第二段。" }, { type: "done", stopReason: "end" }],
+  ]);
+  const evs = await run(provider);
+  assert.equal(reqs.length, 2);
+  assert.equal(reqs[1]!.effort, "off");
+  const tail = reqs[1]!.messages.slice(-2);
+  assert.equal(tail[0]!.role, "assistant");
+  assert.equal((tail[0] as any).content, "第一段，");
+  assert.equal(tail[1]!.role, "user");
+  const out = (last(evs) as any).response.output;
+  assert.deepEqual(out.map((o: any) => o.type), ["message"]);
+  assert.equal(out[0].content[0].text, "第一段，第二段。");
+  assert.equal(last(evs).type, "response.completed");
+});
+
+test("截断回归：补救用完仍截断 → 正常结束回合 + 一句人话，不让 Codex 报错停下", async () => {
+  const { provider, reqs } = scripted([[{ type: "text", text: "写啊写" }, { type: "done", stopReason: "max_tokens" }]]);
+  const evs = await run(provider);
+  assert.equal(reqs.length, MAX_LENGTH_RECOVERY + 1);
+  assert.equal(last(evs).type, "response.completed");
+  const text = (last(evs) as any).response.output[0].content[0].text as string;
+  assert.ok(text.endsWith(TRUNCATED_NOTE));
+});

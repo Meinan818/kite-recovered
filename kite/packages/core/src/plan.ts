@@ -144,8 +144,39 @@ export function inheritPlan(parent: Session, child: Session): void {
 
 /** 思考原文 → 一句短标题（“会变化的思考链”）：取最新一行的第一个分句，最多 24 个字 */
 export function thoughtTitle(line: string): string | undefined {
-  const first = line.replace(/^[\s\-*#>\d.、]+/, "").split(/[，。,.!?！？；;：:\n]/)[0]?.trim() ?? "";
+  const clauses = line.replace(/^[\s\-*#>\d.、]+/, "").split(/[，。,!?！？；;：:\n]|\.(?=\s|$)/)
+    .map((c) => stripFiller(c.trim()))
+    .filter((c) => [...c].length >= 2 && !CODEISH.test(c));
+  // 优先“在干什么”的分句（含动作词），没有就取第一个像话的分句
+  const first = clauses.find((c) => ACTION.test(c)) ?? clauses[0];
+  if (!first) return undefined;
+  // 英文按词截（40 字符内最后一个空格），中文按 24 字
+  if (/^[\x00-\x7f]+$/.test(first)) return first.length > 40 ? first.slice(0, first.lastIndexOf(" ", 40) > 10 ? first.lastIndexOf(" ", 40) : 40) + "…" : first;
   const chars = [...first];
-  if (chars.length < 2) return undefined;
   return chars.length > 24 ? chars.slice(0, 24).join("") + "…" : first;
 }
+
+/**
+ * 思考写到现在，“当前在干什么”的标题：取最后一句写完的话（以换行 / 句号 / 问叹号结尾），
+ * 抽不出像样的标题就往前再看两句。没有写完的句子返回 undefined（标题保持不变）。
+ */
+export function latestThoughtTitle(text: string): string | undefined {
+  const done = text.slice(0, Math.max(text.lastIndexOf("\n"), text.lastIndexOf("。"), text.lastIndexOf("！"), text.lastIndexOf("？"), text.lastIndexOf(". ")) + 1);
+  const sentences = done.split(/\n|(?<=[。！？])|(?<=\. )/).map((x) => x.trim()).filter(Boolean);
+  for (let i = sentences.length - 1; i >= Math.max(0, sentences.length - 3); i--) {
+    const t = thoughtTitle(sentences[i]!);
+    if (t) return t;
+  }
+  return undefined;
+}
+
+/** 口头禅开头：“好的，”“用户让我”“我需要先”“Let me”…… 去掉后剩下的才是在干什么 */
+const FILLER = /^(好的|好吧|好|嗯+|哦|啊|OK|Okay|Alright|Hmm+|Well|So|Now|那么|所以|首先|其次|然后|接下来|现在|另外|此外|不过|但是|可是|看起来|看来|我觉得|我想|我认为|用户(说|让我|要我|要求|想要|想让我|希望|的意思是|问)?|我(们)?(需要|应该|先|要|得|来|会|打算|准备|可以|再)+|让我(们)?(先|再|来)?|Let me|Let's|I need to|I should|I'll|I will|I'm going to|First|Next|Then)[，,：:\s]*/i;
+function stripFiller(s: string): string {
+  let x = s;
+  for (let i = 0; i < 4; i++) { const y = x.replace(FILLER, ""); if (y === x) break; x = y; }
+  return x.replace(/^["'“”‘’`]+|["'“”‘’`]+$/g, "").trim();
+}
+/** 像代码的分句不当标题（花括号、箭头、分号、函数调用堆叠） */
+const CODEISH = /[{}<>]|=>|==|\(\)|;\s*$|^[\w.]+\(.*\)$/;
+const ACTION = /看|读|查|找|检查|确认|核对|运行|跑|执行|修改|改|写|实现|定位|分析|对比|测试|修|添加|加上|删除|删掉|理解|整理|总结|规划|设计|搜索|打开|比较|验证|\b(check|read|look|run|fix|update|write|find|inspect|open|add|test|search|verify|compare|implement|edit|review)/i;
