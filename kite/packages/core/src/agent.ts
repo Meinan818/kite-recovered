@@ -16,6 +16,8 @@ import { beginUsageTurn, normalizeUsage, recordSessionUsage } from "./usage.ts";
 import { PLAN_TOOL, normalizePlan, latestThoughtTitle, planBlockReason, markPlanProposed } from "./plan.ts";
 import { sandboxDecision } from "./sandbox.ts";
 import { STUCK_SAME_CALL, STUCK_SAME_ERROR } from "./goal.ts";
+import { LoopGuard } from "./loop-guard.ts";
+import { EvidenceTracker, type Verification } from "./evidence.ts";
 import { recoverTextToolCalls, repairLooseJson, flushableLength } from "./tool-recovery.ts";
 
 /** 去掉 sessionId/seq/at 的事件草稿（内核发出时补上） */
@@ -86,6 +88,8 @@ export interface TurnOutcome {
   acted: boolean;
   changedFiles: number;
   toolCalls: number;
+  /** 本回合改了代码之后有没有通过的验证：none=没改代码；verified=通过；failed=最近一次没过；unverified=没跑过 */
+  verification?: Verification;
 }
 export const kindOf = (tool: string): StepKind => KIND_BY_TOOL[tool] ?? "other";
 
@@ -121,6 +125,12 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
     let lastCallKey = "", sameCall = 0, lastErrorKey = "", sameError = 0, truncatedStreak = 0, recoveryStreak = 0, cutoffStreak = 0;
     // 本回合正文是否已发过（跨轮）：工具前的过渡句和最终回答之间补段落分隔，前端按回合拼接时不再粘成一句
     const answerState: AnswerState = { emitted: false, glue: false };
+    // 回合内防原地转圈（指纹重复 + ABAB 振荡；有进展一票否决），见 loop-guard.ts
+    const loopGuard = new LoopGuard();
+    // 验证证据：改了代码没通过验证就不让悄悄收尾（见 evidence.ts）
+    const evidence = new EvidenceTracker();
+    let verifyGateUsed = false;
+    const planDoneNow = () => s.planItems?.filter((i) => i.status === "done").length ?? 0;
     const maxRounds = deps.maxRounds ?? DEFAULT_MAX_ROUNDS;
     for (let round = 0; round < maxRounds; round++) {
       // 工具执行期间被中断（例如正在 wait_agent）：不再进下一轮模型调用
@@ -175,15 +185,34 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
         // 部分成功：先执行恢复出来的，纠错消息在工具结果之后补（见下方）
       } else recoveryStreak = 0;
       if (result.toolCalls.length === 0) {
+        const st = evidence.status();
+        if ((st === "unverified" || st === "failed") && !verifyGateUsed && !abort.signal.aborted) {
+          // 改了代码却没跑通验证就想收尾：追加一条提醒续一轮（只提醒一次，不改前缀）
+          verifyGateUsed = true;
+          emit({ type: "notice", level: "info", text: st === "failed" ? "最近一次验证没通过，让它先处理再收尾" : "改了代码但还没跑验证，让它先验证再收尾" });
+          s.messages.push({ role: "user", content: evidence.reminderText() });
+          continue;
+        }
+        const note = evidence.summaryNotice();
+        if (note) emit({ type: "notice", level: "info", text: note });
         emit({ type: "turn.finished", turnId, reason: "done" });
-        return { kind: "done", ...stats };
+        return { kind: "done", ...stats, verification: st };
       }
+      let loopWarn: string | undefined;
       for (const call of result.toolCalls) {
         if (abort.signal.aborted) throw new DOMException("interrupted", "AbortError");
         const r = await runToolCall(deps, call, abort.signal);
         stats.toolCalls++;
         if (r.acted) stats.acted = true;
         if (r.changed) stats.changedFiles++;
+        // 验证证据：记文件改动与命令退出码（只记真的执行过的调用）
+        if (r.exec) {
+          if (r.exec.paths.length) evidence.recordChange(r.exec.paths);
+          const cmd = typeof (call.args as any)?.command === "string" ? (call.args as any).command as string : "";
+          if (call.name === "run_command") evidence.recordCommand(cmd, r.exec.exitCode);
+          else if (call.name === "exec_start") evidence.recordExecStart(cmd, r.exec.head);
+          else if (call.name === "exec_poll") evidence.recordExecExit(String((call.args as any)?.id ?? ""), r.exec.exitCode);
+        }
         {
           // 轮询类工具同参数连发是正常等待，不算原地打转
           const pollLike = call.name === "exec_poll" || call.name === "wait_agent";
@@ -198,14 +227,19 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
             : sameCall >= STUCK_SAME_CALL
               ? `卡住了：工具 ${call.name} 同参数连续调用 ${sameCall} 次没有进展，已停下避免空转`
               : undefined;
-          if (stuckWhy) {
+          const loop = stuckWhy ? ({ kind: "ok" } as const) : loopGuard.record(call.name, call.args, { changed: r.changed, planDone: planDoneNow() });
+          if (loop.kind === "warn") loopWarn = loop.text;
+          const stopWhy = stuckWhy ?? (loop.kind === "stop" ? loop.why : undefined);
+          if (stopWhy) {
             // 本轮剩余未执行的工具调用补结果，历史才完整（同中断处理）
             patchDanglingToolCalls(s.messages);
-            emit({ type: "turn.finished", turnId, reason: "error", error: stuckWhy });
-            return { kind: "stuck", error: stuckWhy, ...stats };
+            emit({ type: "turn.finished", turnId, reason: "error", error: stopWhy });
+            return { kind: "stuck", error: stopWhy, ...stats };
           }
         }
       }
+      // 转圈提醒：追加在本轮全部工具结果之后（只追加，不动前缀），下一轮模型就能看到
+      if (loopWarn) s.messages.push({ role: "user", content: loopWarn });
       // 部分恢复成功时没救回来的那部分：工具结果之后补纠错，下一轮模型一并重发
       if (result.correction) s.messages.push({ role: "user", content: correctionText(result.correction) });
     }
@@ -404,7 +438,11 @@ async function modelRound(deps: TurnDeps, turnId: string, signal: AbortSignal, a
 }
 
 /** 一次工具调用的结果摘要（停滞检测/清单门用）：acted=成功 write/exec，changed=有文件改动 */
-interface ToolCallResult { acted: boolean; changed: boolean; isError: boolean; errorText?: string }
+interface ToolCallResult {
+  acted: boolean; changed: boolean; isError: boolean; errorText?: string;
+  /** 工具真的执行过才有（被拦截/拒绝的没有）：验证证据用 */
+  exec?: { paths: string[]; exitCode?: number; head: string };
+}
 
 /** 执行一次工具调用：开步骤 → Plan/沙箱拦截 → （审批）→ 执行 → 收步骤 → 更新改动 */
 async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal): Promise<ToolCallResult> {
@@ -500,6 +538,11 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal):
     changed: !!res.change,
     isError: !!res.isError,
     ...(res.isError ? { errorText: res.content.slice(0, 160) } : {}),
+    exec: {
+      paths: (res.changes ?? (res.change ? [res.change] : [])).map((c) => c.path),
+      ...(res.exitCode !== undefined ? { exitCode: res.exitCode } : {}),
+      head: res.content.slice(0, 200),
+    },
   };
 }
 

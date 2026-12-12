@@ -42,7 +42,8 @@ test("mock 回放参考解法：20 题全部通过，计数和 token 正确", as
   assert.deepEqual(failed, []);
   for (const [i, r] of results.entries()) {
     const task = allTasks[i]!;
-    assert.equal(r.modelCalls, task.solution.length, `${r.id} 模型调用次数`);
+    // 参考解法改了代码却没跑验证时，验证门会多让模型走一轮（最多一轮，见 core/evidence.ts）
+    assert.ok(r.modelCalls === task.solution.length || r.modelCalls === task.solution.length + 1, `${r.id} 模型调用次数 ${r.modelCalls} vs ${task.solution.length}`);
     assert.equal(r.finish, "done");
     assert.ok(r.inputTokens > 0 && r.outputTokens > 0, `${r.id} token 应被累计`);
   }
