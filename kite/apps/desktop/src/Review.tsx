@@ -5,7 +5,7 @@
  *   - 行内批注：悬停一行出现 +，写好攒着；底部“N 条批注 · 发给 Kite”一次发出
  * 引擎：git 两个范围走服务端 /api/review（和引擎无关）；“本轮”的撤销走内核 changes.revert，Codex 引擎不支持就明说。
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { CheckpointInfo, FileChange } from "@kite/protocol";
 import { DiffBody, StatusMark, Counts, type CommentHooks } from "./DiffCard.tsx";
 import { statusOf, diffDigest, sumFiles, type ReviewFile, type ReviewComment } from "./review.ts";
@@ -33,13 +33,37 @@ export interface ReviewProps {
   toast?: (text: string, err?: boolean) => void;
   checkpoints?: CheckpointInfo[];
   onRewind?: (cp: CheckpointInfo) => void;
-  /** 自动验证结果行（原改动标签上的那一行，保留） */
+  /** 自动验证结果行（原改动标签上的那一行，保留）；verifyKey 变了才重画（memo 比较用） */
   verifyLine?: React.ReactNode;
+  verifyKey?: string;
 }
 
 interface GitState { loading: boolean; error?: string; files: ReviewFile[]; note?: string; baseLabel?: string; at: number }
 
-export function ReviewView(p: ReviewProps) {
+/**
+ * memo：右栏开合时 App 逐帧重渲染，面板本身不该跟着逐帧重画几百行 diff。
+ * 只比数据；回调都是 App 里经 ref 转发的稳定函数（onOpenFile / verifyLine 每帧新建，按 verifyKey 比）。
+ */
+export const ReviewView = memo(ReviewViewInner, (a, b) => {
+  for (const k of Object.keys(b) as (keyof ReviewProps)[]) {
+    if (k === "verifyLine" || k === "onOpenFile") continue;
+    if (a[k] !== b[k]) return false;
+  }
+  return true;
+});
+
+/** 面板刚打开时先只画文件列表，diff 正文逐个文件补上（每 40ms 一个），不和右栏滑出动画抢帧 */
+function useWarm(n: number): number {
+  const [warm, setWarm] = useState(0);
+  useEffect(() => {
+    if (warm >= n) return;
+    const id = window.setTimeout(() => setWarm((w) => w + 1), warm === 0 ? 380 : 40);
+    return () => clearTimeout(id);
+  }, [warm, n]);
+  return warm;
+}
+
+function ReviewViewInner(p: ReviewProps) {
   const [scope, setScope] = useState<ReviewScope>(() => (p.turnChanges.length || !p.changes.length ? "turn" : "uncommitted"));
   const [split, setSplit] = useState(false);
   const [git, setGit] = useState<Record<string, GitState>>({});
@@ -83,7 +107,7 @@ export function ReviewView(p: ReviewProps) {
   const isKept = (f: ReviewFile) => kept.get(f.path) === diffDigest(f.diff);
   // 默认展开：没保留的前 6 个、总行数预算 1500 内；其余折起来（点一下展开）
   const defaultOpen = useMemo(() => {
-    const s = new Set<string>(); let budget = 1500;
+    const s = new Set<string>(); let budget = 900;
     for (const f of files) { if (s.size >= 6 || isKept(f)) continue; const n = f.added + f.removed; if (n > budget) continue; budget -= n; s.add(f.path); }
     return s;
   }, [files, kept]);
@@ -117,7 +141,8 @@ export function ReviewView(p: ReviewProps) {
     setKept((m) => { const n = new Map(m); if (isKept(f)) n.delete(f.path); else n.set(f.path, diffDigest(f.diff)); return n; });
     setToggled((s) => { const n = new Set(s); n.delete(f.path); return n; });
   };
-  const hooks: CommentHooks = { comments: p.comments, onAdd: p.onAddComment, onRemove: p.onRemoveComment };
+  const hooks: CommentHooks = useMemo(() => ({ comments: p.comments, onAdd: p.onAddComment, onRemove: p.onRemoveComment }), [p.comments, p.onAddComment, p.onRemoveComment]);
+  const warm = useWarm(files.length);
   const keptN = files.filter(isKept).length;
 
   return (
@@ -163,7 +188,7 @@ export function ReviewView(p: ReviewProps) {
             <span>{scope === "turn" ? (p.changes.length ? "本会话更早的改动在“未提交”里" : "agent 改文件后，每一处差异都会出现在这里") : "工作区是干净的"}</span>
             {scope === "turn" && p.changes.length > 0 && <button className="kd-btn" onClick={() => setScope("uncommitted")}>看未提交</button>}
           </div>
-        ) : files.map((f) => {
+        ) : files.map((f, fi) => {
           const open = isOpen(f.path), k = isKept(f), st = statusOf(f), dir = dirname(f.path);
           return (
             <div key={f.path} className={"kr-file" + (open ? " open" : "") + (k ? " kept" : "")}>
@@ -185,7 +210,8 @@ export function ReviewView(p: ReviewProps) {
                   </button>
                 </span>
               </div>
-              {open && <DiffBody diff={f.diff} path={f.path} split={split} limit={400} hooks={hooks} binary={f.binary} truncated={f.truncated} />}
+              {open && (fi < warm ? <DiffBody diff={f.diff} path={f.path} split={split} limit={240} hooks={hooks} binary={f.binary} truncated={f.truncated} />
+                : <div className="kd-body kd-wait" style={{ height: Math.min(240, f.added + f.removed + 4) * 20 }} />)}
             </div>
           );
         })}

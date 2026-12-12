@@ -33,11 +33,12 @@ function Words({ segs }: { segs: Seg[] }) {
 }
 
 /** 写批注的小框：Enter 换行，Ctrl+Enter 添加，Esc 取消 */
-function CommentBox({ onSave, onCancel }: { onSave: (text: string) => void; onCancel: () => void }) {
+function CommentBox({ where, onSave, onCancel }: { where: string; onSave: (text: string) => void; onCancel: () => void }) {
   const [v, setV] = useState("");
   const save = () => { if (v.trim()) onSave(v.trim()); };
   return (
     <div className="kd-cbox" onClick={(e) => e.stopPropagation()}>
+      <div className="kd-chd"><Icon name="chatText" size={12} color="currentColor" /><span>批注</span><span className="kd-grow" /><span className="kd-where">{where}</span></div>
       <textarea autoFocus value={v} rows={2} placeholder="写批注：要 Kite 怎么改这一行（Ctrl+Enter 添加，Esc 取消）" spellCheck={false}
         onChange={(e) => setV(e.target.value)}
         onKeyDown={(e) => {
@@ -89,7 +90,7 @@ export const DiffBody = memo(function DiffBody({ diff, path, limit = 300, split 
     return (
       <div className="kd-after">
         {notes?.map((c) => <Note key={c.id} c={c} onRemove={hooks.onRemove} />)}
-        {draft === k && <CommentBox onCancel={() => setDraft(undefined)} onSave={(text) => { hooks.onAdd({ path, line: a.line, side: a.side, code: l.text, text }); setDraft(undefined); }} />}
+        {draft === k && <CommentBox where={`第 ${a.line} 行${a.side === "old" ? "（删掉的）" : ""}`} onCancel={() => setDraft(undefined)} onSave={(text) => { hooks.onAdd({ path, line: a.line, side: a.side, code: l.text, text }); setDraft(undefined); }} />}
       </div>
     );
   };

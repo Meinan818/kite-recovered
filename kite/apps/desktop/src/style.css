@@ -4764,6 +4764,7 @@ html.kite-electron .kset-nav .kset-back { -webkit-app-region: no-drag; }
 
 /* ---------- diff 正文 ---------- */
 .kd-body { position: relative; padding: 4px 0; font: 12px/20px var(--mono); font-variant-ligatures: none; color: var(--t2); border-top: 1px solid var(--line); background: var(--bg); animation: kd-in 0.18s var(--ease-out) both; }
+.kd-body.kd-wait { animation: none; background: var(--bg); }
 .kd-body.kd-empty { padding: 10px 14px; font: 12.5px var(--sans, inherit); color: var(--t4); }
 @keyframes kd-in { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: none; } }
 .kd-chunk { content-visibility: auto; }
@@ -4801,6 +4802,9 @@ html.kite-electron .kset-nav .kset-back { -webkit-app-region: no-drag; }
 .kd-x { flex: none; width: 18px; height: 18px; display: grid; place-items: center; border-radius: 6px; color: var(--t4); cursor: pointer; }
 .kd-x:hover { color: var(--t1); background: var(--s2); }
 .kd-cbox { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 8px; background: var(--s1); border: 1px solid var(--line-3); animation: kd-in 0.16s var(--ease-out) both; }
+.kd-chd { display: flex; align-items: center; gap: 6px; padding: 0 4px; font-size: 12.5px; color: var(--t2); }
+.kd-chd > svg { color: var(--accent); }
+.kd-where { font: 11.5px var(--mono); color: var(--t4); }
 .kd-cbox textarea { width: 100%; min-height: 40px; resize: vertical; padding: 4px 6px; font: 13px/1.5 var(--sans, inherit); color: var(--t1); background: transparent; border: none; outline: none; }
 .kd-cbox textarea::placeholder { color: var(--t4); }
 .kd-cbtns { display: flex; justify-content: flex-end; gap: 6px; }

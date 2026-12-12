@@ -1074,15 +1074,21 @@ export function App() {
   const { added: addSum, removed: delSum } = diffTotals(s.changes);
   // 审阅面板“本轮”：最后一个回合改过的文件（取累计改动里的最新那份）
   const turnChanges = useMemo(() => turnFiles(last, s.changes), [last, s.changes]);
-  const reviewProps = {
-    cwd: s.cwd, demo: DEMO, engine: s.engine, changes: s.changes, turnChanges, changesAt: s.changesAt, api: apiFetch,
-    onRevertTurn: revert, onCommit: commit, toast,
-    comments,
+  // 审阅面板的回调经 ref 转发（函数身份不变），props 只在数据变了时换新：右栏开合逐帧重渲染时面板 memo 能跳过
+  const reviewFns = useRef({ apiFetch, revert, commit, toast, send: () => {} });
+  reviewFns.current = { apiFetch, revert, commit, toast, send: () => { const m = composeReview(comments); if (!m) return; const blocked = sendBlock(); if (blocked) { toast(blocked, true); return; } setComments([]); sendText(m); } };
+  const reviewCbs = useMemo(() => ({
+    api: (path: string, init?: RequestInit) => reviewFns.current.apiFetch(path, init),
+    onRevertTurn: (path?: string) => reviewFns.current.revert(path),
+    onCommit: () => reviewFns.current.commit(),
+    toast: (text: string, err?: boolean) => reviewFns.current.toast(text, err),
     onAddComment: (c: Omit<ReviewComment, "id">) => setComments((l) => [...l, { ...c, id: "c" + ++commentSeq.current }]),
     onRemoveComment: (id: string) => setComments((l) => l.filter((x) => x.id !== id)),
     onClearComments: () => setComments([]),
-    onSendComments: () => { const m = composeReview(comments); if (!m) return; if (sendBlock()) { toast(sendBlock()!, true); return; } setComments([]); sendText(m); },
-  };
+    onSendComments: () => reviewFns.current.send(),
+  }), []);
+  const reviewProps = useMemo(() => ({ cwd: s.cwd, demo: DEMO, engine: s.engine, changes: s.changes, turnChanges, changesAt: s.changesAt, comments, ...reviewCbs }),
+    [s.cwd, s.engine, s.changes, turnChanges, s.changesAt, comments, reviewCbs]);
   const pressS = (side: Side) => { const p = prog(t, u.press[side], 0.18); return `scale(${p > 0 && p < 1 ? 1 - 0.12 * Math.sin(p * Math.PI) : 1})`; };
   const runStep = last?.steps.find((x) => !x.done && x.kind === "run");
   const lastRun = [...(last?.steps ?? [])].reverse().find((x) => x.kind === "run" && x.done);

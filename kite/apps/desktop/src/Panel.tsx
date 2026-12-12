@@ -261,7 +261,7 @@ function ReviewTab(p: PanelProps) {
   return (
     <div className="changes kr-wrap">
       <Checkpoints checkpoints={p.checkpoints} onRewind={p.onRewind} />
-      <ReviewView {...p.review} onOpenFile={p.onOpenFile} verifyLine={<VerifyLine verify={p.verify} />} />
+      <ReviewView {...p.review} onOpenFile={p.onOpenFile} verifyLine={<VerifyLine verify={p.verify} />} verifyKey={p.verify ? `${p.verify.status}|${p.verify.command ?? ""}|${p.verify.secs ?? ""}|${p.verify.note ?? ""}` : ""} />
     </div>
   );
 }
