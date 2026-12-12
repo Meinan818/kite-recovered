@@ -8,9 +8,10 @@ import { randomBytes } from "node:crypto";
 import path from "node:path";
 import type http from "node:http";
 import { Kernel, SessionStore, contextLimitForModel } from "@kite/core";
-import { createServer, discover, writeLock, removeLock, lockPath, EngineRouter, codexConnector, normalizeEngine, type DaemonInfo } from "@kite/server";
+import { createServer, discover, writeLock, removeLock, lockPath, EngineRouter, codexConnector, probeCodex, normalizeEngine, type DaemonInfo, type CodexConnectOptions } from "@kite/server";
 import { resolveConfig, loadConfigFile } from "@kite/cli/src/config.ts";
 import { wireMcp, type McpStatus } from "@kite/cli/src/mcp.ts";
+import { setCodexPath } from "./settings.ts";
 
 export interface ServiceHandle {
   info: DaemonInfo;
@@ -59,6 +60,8 @@ export interface LocalOptions {
   port?: number;
   /** 写进锁文件的 pid，默认本进程 */
   pid?: number;
+  /** 安装包资源目录（测试用；默认 Electron 的 process.resourcesPath） */
+  resourcesDir?: string;
 }
 
 /** 在本进程里起内核服务并登记为共享服务 */
@@ -72,12 +75,16 @@ export async function startLocalService(o: LocalOptions): Promise<ServiceHandle>
   let mcpServers: Parameters<typeof wireMcp>[0] = {};
   let mcpConfigErrors: string[] = [];
   let engine: "kite" | "codex" | undefined;
+  let codexPath: string | undefined;
   try {
     const file = loadConfigFile(o.configFile);
     engine = normalizeEngine(file?.engine);
+    codexPath = typeof file?.codexPath === "string" ? file.codexPath : undefined;
     const r = resolveConfig(file, o.env);
-    // 界面只列有 key 的模型；默认模型也只在它能用时才带给界面（否则界面显示“还没配置模型”）
-    providers = r.providers; models = r.usable; model = r.usableDefault; compactModel = r.compactModel;
+    // 界面只列有 key 的模型；默认模型也只在它能用时才带给界面（否则界面显示“还没配置模型”）。
+    // 内核也只拿有 key 的服务：没填 key 时两个引擎都回同一句“去 设置 → 模型与引擎 填 key”，不去打一个必然 401 的请求
+    providers = Object.fromEntries(Object.entries(r.providers).filter(([id]) => r.usable.some((m) => m.provider === id)));
+    models = r.usable; model = r.usableDefault; compactModel = r.compactModel;
     mcpServers = r.mcpServers; mcpConfigErrors = r.mcpConfigErrors;
   } catch (e) { configError = e instanceof Error ? e.message : String(e); }
 
@@ -89,15 +96,25 @@ export async function startLocalService(o: LocalOptions): Promise<ServiceHandle>
     ...(compactModel ? { compactModel } : {}),
     cacheLedgerDir: path.join(o.home, "cache-ledger"),
   });
-  // 引擎路由：新会话按设置选 Codex / 自研；Codex 二进制在 <resources>/codex/（打包）或 node_modules（开发），起不来自动回退
-  const router = new EngineRouter({
+  // 引擎路由：新会话按设置选 Codex / 自研；起不来自动回退。
+  // 找 codex：设置里的路径 → 安装包 <resources>/codex/ → 用户目录 ~/.kite/codex-bin/<版本>/ → node_modules（开发）→ PATH。
+  // Codex 的配置（CODEX_HOME：config.toml、模型目录、会话）一律写在用户目录 ~/.kite/codex/<服务>/，不写安装目录。
+  const res = o.resourcesDir ?? resourcesDir();
+  let router: EngineRouter | undefined;
+  const codexOpts: CodexConnectOptions = {
+    codexHome: path.join(o.home, "codex"),
+    providers: () => providers, models: () => models, contextWindow: contextLimitForModel,
+    ...(res ? { resourcesDir: res } : {}),
+    downloadDir: path.join(o.home, "codex-bin"),
+    bin: () => router?.codexPath,
+  };
+  router = new EngineRouter({
     kite: kernel,
     ...(engine ? { engine } : {}),
-    codexConnect: codexConnector({
-      codexHome: path.join(o.home, "codex"),
-      providers: () => providers, models: () => models, contextWindow: contextLimitForModel,
-      ...(resourcesDir() ? { resourcesDir: resourcesDir()! } : {}),
-    }),
+    ...(codexPath ? { codexPath } : {}),
+    codexConnect: codexConnector(codexOpts),
+    probe: () => probeCodex(codexOpts),
+    onCodexPath: (p) => { try { setCodexPath({ configFile: o.configFile }, p); } catch { /* 写不进配置就只在本次运行生效 */ } },
   });
   const store = new SessionStore(path.join(o.home, "sessions"));
   // 共享服务统一存盘：回合结束、历史写完后存一次（同 kite serve）；两个引擎的会话都存

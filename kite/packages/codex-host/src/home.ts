@@ -9,7 +9,7 @@
  *   kite-models.json     —— model_catalog_json：为 DeepSeek 等声明上下文窗口、工具形态、系统提示
  * 其它文件（sessions/、*.sqlite）由 Codex 自己管理，保留不动。
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -68,7 +68,11 @@ export function defaultInstructionsPath(): string {
   if (fromEnv) return fromEnv;
   if (import.meta.url) return fileURLToPath(new URL("../resources/codex-default-instructions.md", import.meta.url));
   const res = (process as { resourcesPath?: string }).resourcesPath;
-  return path.join(res ?? process.cwd(), "codex", "codex-default-instructions.md");
+  const packaged = path.join(res ?? process.cwd(), "codex", "codex-default-instructions.md");
+  // 开发期用 electron . 跑打包好的 main.cjs：resourcesPath 是 electron 自己的目录，退回仓库里的那份
+  const dev = [path.join(process.cwd(), "packages", "codex-host", "resources", "codex-default-instructions.md"),
+    path.join(process.cwd(), "..", "..", "packages", "codex-host", "resources", "codex-default-instructions.md")];
+  return [packaged, ...dev].find((p) => existsSync(p)) ?? packaged;
 }
 
 let cachedInstructions: string | undefined;
@@ -138,7 +142,9 @@ export function writeCodexHome(opts: CodexHomeOptions): CodexHomeResult {
     `model = ${tomlStr(opts.model)}`,
     `model_provider = ${tomlStr(PROVIDER_ID)}`,
     `model_catalog_json = ${tomlStr(catalogPath)}`,
-    `approval_policy = ${tomlStr(opts.approvalPolicy ?? "on-request")}`,
+    // codex 0.175 的 config.toml 不再接受 approval_policy = "untrusted"（启动即报错退出）：配置里写 on-request，
+    // 真正的审批档位由 Kite 在每个 thread/start / turn/start 里带（那里仍认 untrusted）
+    `approval_policy = ${tomlStr(opts.approvalPolicy === "untrusted" ? "on-request" : (opts.approvalPolicy ?? "on-request"))}`,
     `sandbox_mode = ${tomlStr(opts.sandboxMode ?? "workspace-write")}`,
     "",
     `[model_providers.${PROVIDER_ID}]`,

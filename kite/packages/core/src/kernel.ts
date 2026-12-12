@@ -98,6 +98,14 @@ export interface KernelLike {
   restore(snap: SessionSnapshot): { sessionId: string; existed?: boolean } | Promise<{ sessionId: string; existed?: boolean }>;
 }
 
+/**
+ * 模型服务没配好（没有这个服务，或者它还没填 API key）时给用户的同一句引导。
+ * Kite 自研和 Codex 两个引擎都用它（服务端只把有 key 的服务交给内核），首次启动没填 key 时看到的是同一句话。
+ */
+export function missingProviderText(provider: string): string {
+  return `还没配置模型服务 ${provider} 的 API key：打开 设置 → 模型与引擎，填上 key 就能用`;
+}
+
 export class Kernel implements KernelLike {
   private sessions = new Map<string, Session>();
   /** 订阅者：带 sessionId 的只收这个会话；不带的收所有“主会话”的事件（子 agent 会话的细节不混进来） */
@@ -153,7 +161,7 @@ export class Kernel implements KernelLike {
         if (this.rewinding.has(s)) { this.emit(s, { type: "notice", level: "error", text: "正在倒带，等它完成再发消息" }); return; }
         if (s.running) { this.emit(s, { type: "notice", level: "error", text: "上一个任务还在进行，先等它结束或中断" }); return; }
         const provider = this.opts.providers[s.model.provider];
-        if (!provider) return void this.emit(s, { type: "notice", level: "error", text: `没有配置模型服务 ${s.model.provider}` });
+        if (!provider) return void this.emit(s, { type: "notice", level: "error", text: `${missingProviderText(s.model.provider)}` });
         this.startTurn(s, provider, this.withAgentNews(s, cmd.text), this.loadImages(s, cmd.attachments), cmd.text);
         return;
       }
@@ -192,7 +200,7 @@ export class Kernel implements KernelLike {
         if (s.mode !== "plan") { this.emit(s, { type: "notice", level: "error", text: "当前不在 Plan 模式，没有可批准的计划" }); return; }
         const willExecute = !s.running && !!s.planProposed?.length;
         const provider = this.opts.providers[s.model.provider];
-        if (willExecute && !provider) { this.emit(s, { type: "notice", level: "error", text: `没有配置模型服务 ${s.model.provider}，计划未批准，仍在 Plan 模式` }); return; }
+        if (willExecute && !provider) { this.emit(s, { type: "notice", level: "error", text: `${missingProviderText(s.model.provider)}，计划未批准，仍在 Plan 模式` }); return; }
         leavePlan(s, "approve");
         this.syncChildrenPlan(s, false);
         this.emitSettings(s);
@@ -207,7 +215,7 @@ export class Kernel implements KernelLike {
         const feedback = cmd.feedback?.trim();
         const willRevise = !s.running && !!feedback;
         const provider = this.opts.providers[s.model.provider];
-        if (willRevise && !provider) { this.emit(s, { type: "notice", level: "error", text: `没有配置模型服务 ${s.model.provider}，意见未送出，仍在 Plan 模式` }); return; }
+        if (willRevise && !provider) { this.emit(s, { type: "notice", level: "error", text: `${missingProviderText(s.model.provider)}，意见未送出，仍在 Plan 模式` }); return; }
         rejectPlan(s, feedback, { feedbackInNote: !willRevise });
         this.emit(s, { type: "plan.rejected" });
         if (willRevise && provider) {
@@ -228,7 +236,7 @@ export class Kernel implements KernelLike {
         if (!text) { this.emit(s, { type: "notice", level: "error", text: "目标不能为空" }); return; }
         if (this.rewinding.has(s)) { this.emit(s, { type: "notice", level: "error", text: "正在倒带，等它完成再设目标" }); return; }
         const provider = this.opts.providers[s.model.provider];
-        if (!s.running && !provider) { this.emit(s, { type: "notice", level: "error", text: `没有配置模型服务 ${s.model.provider}，目标未设定` }); return; }
+        if (!s.running && !provider) { this.emit(s, { type: "notice", level: "error", text: `${missingProviderText(s.model.provider)}，目标未设定` }); return; }
         s.goal = newGoal(text);
         s.planItems = undefined; // 新目标新清单，旧清单不许冒充完成证据
         this.emitGoal(s);
@@ -256,7 +264,7 @@ export class Kernel implements KernelLike {
         if (s.goal.status === "done") { this.emit(s, { type: "notice", level: "info", text: "目标已完成；要做新的请重新设定目标" }); return; }
         if (s.goal.status === "running") { this.emit(s, { type: "notice", level: "info", text: "目标已在运行" }); return; }
         const provider = this.opts.providers[s.model.provider];
-        if (!s.running && !provider) { this.emit(s, { type: "notice", level: "error", text: `没有配置模型服务 ${s.model.provider}，目标未恢复` }); return; }
+        if (!s.running && !provider) { this.emit(s, { type: "notice", level: "error", text: `${missingProviderText(s.model.provider)}，目标未恢复` }); return; }
         s.goal.status = "running";
         s.goal.reminders = 0;
         s.goal.noProgressTurns = 0;
@@ -288,7 +296,7 @@ export class Kernel implements KernelLike {
           // 空闲时等价普通发送
           if (this.rewinding.has(s)) { this.emit(s, { type: "notice", level: "error", text: "正在倒带，等它完成再发消息" }); return; }
           const provider = this.opts.providers[s.model.provider];
-          if (!provider) return void this.emit(s, { type: "notice", level: "error", text: `没有配置模型服务 ${s.model.provider}` });
+          if (!provider) return void this.emit(s, { type: "notice", level: "error", text: `${missingProviderText(s.model.provider)}` });
           this.startTurn(s, provider, this.withAgentNews(s, text), [], text);
         }
         return;
@@ -302,7 +310,7 @@ export class Kernel implements KernelLike {
           // 空闲时等价普通发送：立即泵出队首开跑，后续排队按序跟上
           if (this.rewinding.has(s)) { this.emit(s, { type: "notice", level: "error", text: "正在倒带，消息已排队，倒带完成后发下一条消息时会一并发送" }); return; }
           const provider = this.opts.providers[s.model.provider];
-          if (!provider) { this.emit(s, { type: "notice", level: "error", text: `没有配置模型服务 ${s.model.provider}，消息留在队列里` }); return; }
+          if (!provider) { this.emit(s, { type: "notice", level: "error", text: `${missingProviderText(s.model.provider)}，消息留在队列里` }); return; }
           const first = s.queue.shift()!;
           this.emit(s, { type: "queue.updated", queued: [...s.queue] });
           this.startTurn(s, provider, this.withAgentNews(s, first), [], first);
@@ -624,7 +632,7 @@ export class Kernel implements KernelLike {
     if (this.rewinding.has(s)) { this.emit(s, { type: "notice", level: "error", text: "正在倒带，等它完成再压缩" }); return; }
     if (this.compacting.has(s)) { this.emit(s, { type: "notice", level: "error", text: "已经在压缩中，等它完成" }); return; }
     const provider = this.opts.providers[s.model.provider];
-    if (!provider) { this.emit(s, { type: "notice", level: "error", text: `没有配置模型服务 ${s.model.provider}，压缩没做` }); return; }
+    if (!provider) { this.emit(s, { type: "notice", level: "error", text: `${missingProviderText(s.model.provider)}，压缩没做` }); return; }
     const limit = this.opts.contextLimit ?? contextLimitForModel(s.model.model);
     const policy = compactPolicy(limit);
     if (cutIndex(s.messages, policy.keepUserTurns) <= 0) {
@@ -695,7 +703,7 @@ export class Kernel implements KernelLike {
         if (!next) break;
         const p = this.opts.providers[s.model.provider];
         if (!p) {
-          this.emit(s, { type: "notice", level: "error", text: `没有配置模型服务 ${s.model.provider}，续跑/排队暂停（队列保留）` });
+          this.emit(s, { type: "notice", level: "error", text: `${missingProviderText(s.model.provider)}，续跑/排队暂停（队列保留）` });
           if (next.kind === "goal" && s.goal?.status === "running") {
             s.goal.status = "stuck";
             this.emitGoal(s);
@@ -824,7 +832,7 @@ export class Kernel implements KernelLike {
     this.agents.set(agentId, r);
     this.emit(parent, { type: "agent.started", agentId, childSessionId: child.id, title: a.title, task: a.task, mode: a.mode });
     const provider = this.opts.providers[child.model.provider];
-    if (!provider) { this.finishAgent(r, "error", undefined, `没有配置模型服务 ${child.model.provider}`); finish(); return r; }
+    if (!provider) { this.finishAgent(r, "error", undefined, `${missingProviderText(child.model.provider)}`); finish(); return r; }
     this.emitSettings(child);
     this.startTurn(child, provider, childPrompt(a.task, a.mode));
     void child.running!.then(() => {

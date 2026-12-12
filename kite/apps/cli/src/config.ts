@@ -48,6 +48,8 @@ export interface ConfigFile {
   default?: string;
   /** 智能体引擎：codex（默认，起不来自动回退）或 kite（自研内核）。桌面设置页切换时以界面为准、按新会话生效 */
   engine?: "codex" | "kite";
+  /** 自定义 codex 可执行文件路径（设置 → 模型与引擎 → Codex 位置）；不写 = 安装包自带 → 用户目录 → PATH 自动找 */
+  codexPath?: string;
   /**
    * MCP 服务表：{ "服务名": { "command": "npx", "args": ["-y", "某-mcp"] } } 或 { "服务名": { "url": "https://…" } }。
    * 启动时连接并把工具注册进内核（工具名 mcp__服务名__工具名）；连不上只提示、不拖垮启动。

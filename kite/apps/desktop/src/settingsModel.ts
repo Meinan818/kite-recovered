@@ -52,6 +52,7 @@ export const ROWS: RowMeta[] = [
   { id: "autoVerify", section: "general", group: "输入", title: "改完自动验证", desc: "回合结束后在本机跑相关测试，结果在右栏终端；不烧 token", keywords: "测试 verify test 自动" },
   // 模型与引擎
   { id: "engine", section: "models", group: "引擎", title: "智能体引擎", desc: "OpenAI Codex（默认），或 Kite 自研内核。切换在新对话生效", keywords: "codex kite 自研 engine 内核 后端" },
+  { id: "codexPath", section: "models", group: "引擎", title: "Codex 位置", desc: "一般不用管：安装包自带 Codex。想用自己装的 codex，填它的完整路径", keywords: "codex 路径 path exe 内核 位置 app-server 自带" },
   { id: "defaultModel", section: "models", group: "模型", title: "默认模型", desc: "新会话默认用这个模型；对话里随时可在输入框底栏换", keywords: "model 模型 deepseek gpt claude 默认" },
   { id: "apiKey", section: "models", group: "模型", title: "DeepSeek API key", desc: "填一个 key 就能开始对话；只保存在这台电脑上", keywords: "key 密钥 apikey token deepseek sk" },
   { id: "providers", section: "models", group: "模型服务", title: "模型服务", desc: "OpenAI、Anthropic、OpenRouter、自定义中转站：填 key、测试连接、勾选模型、改默认", keywords: "provider 中转站 openai anthropic claude openrouter baseurl 测试连接 relay" },
@@ -126,7 +127,19 @@ export function parseUiPrefs(raw: string | null): UiPrefs {
 export const serializeUiPrefs = (p: UiPrefs) => JSON.stringify(p);
 
 /** 服务端 GET /api/engine 的回答：codex 是否起得来（unknown = 还没试过） */
-export interface EngineStatusView { preferred?: Engine; codex: "unknown" | "ready" | "unavailable"; reason?: string }
+export interface EngineStatusView {
+  preferred?: Engine; codex: "unknown" | "ready" | "unavailable"; reason?: string;
+  /** 设置里自定义的 codex 路径；codexBin / codexSource = 现在会用哪个（服务端只看文件在哪，不拉进程） */
+  codexPath?: string; codexBin?: string; codexSource?: string; codexVersion?: string;
+}
+
+/** “Codex 位置”那一行下面的说明：现在用的是哪个 codex，或者为什么找不到 */
+export function codexWhereNote(st?: EngineStatusView): string {
+  if (!st) return "";
+  if (st.codexBin) return `现在用：${st.codexSource ?? ""}${st.codexVersion ? ` ${st.codexVersion}` : ""} · ${st.codexBin}`;
+  if (st.codex === "unavailable" && st.reason) return `找不到可用的 Codex（${st.reason}）。新对话会改用 Kite 自研。`;
+  return "";
+}
 
 /** 设置页“智能体引擎”下面那句说明：切换在新对话生效；Codex 起不来时如实说会回退 */
 export function engineNote(engine: Engine, st?: EngineStatusView): string {

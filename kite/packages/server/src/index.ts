@@ -218,12 +218,21 @@ export function createServer(opts: ServerOptions): http.Server {
           if (req.method === "GET") return json(200, { preferred: "kite", codex: "unavailable", reason: "这个服务没有接入 Codex" });
           return json(404, { error: "not found" });
         }
-        if (req.method === "GET") return json(200, kernel.status());
+        if (req.method === "GET") return json(200, await kernel.describe());
         if (req.method === "POST") {
-          const body = JSON.parse(await readBody(req) || "{}") as { engine?: unknown };
-          const e = normalizeEngine(body.engine);
-          if (!e) return json(400, { error: "engine 只能是 kite 或 codex" });
-          return json(200, kernel.setEngine(e));
+          // { engine?: "kite"|"codex", codexPath?: string|null }（codexPath 空串/null = 恢复自动查找）
+          const body = JSON.parse(await readBody(req) || "{}") as { engine?: unknown; codexPath?: unknown };
+          if (body.engine === undefined && body.codexPath === undefined) return json(400, { error: "要给 engine 或 codexPath" });
+          if (body.engine !== undefined) {
+            const e = normalizeEngine(body.engine);
+            if (!e) return json(400, { error: "engine 只能是 kite 或 codex" });
+            kernel.setEngine(e);
+          }
+          if (body.codexPath !== undefined) {
+            if (body.codexPath !== null && typeof body.codexPath !== "string") return json(400, { error: "codexPath 要是字符串" });
+            kernel.setCodexPath(body.codexPath);
+          }
+          return json(200, await kernel.describe());
         }
       }
       if (req.method === "POST" && url.pathname === "/api/config/apikey") {
@@ -417,6 +426,6 @@ export function createServer(opts: ServerOptions): http.Server {
 export { listTree, readWorkspaceFile, detectVerifyCommand, TermManager } from "./workspace.ts";
 export { EngineRouter, normalizeEngine, type ServerKernel, type EngineStatus, type EngineRouterOptions } from "./engines.ts";
 export { CodexKernel, approvalPolicyOf, diffStats, displayCommand, type CodexConnect, type CodexConnection, type CodexRpc } from "./codex-kernel.ts";
-export { codexConnector, type CodexConnectOptions } from "./codex-connect.ts";
+export { codexConnector, probeCodex, NeedsKeyError, type CodexConnectOptions, type CodexProbe, type CodexProbeFail } from "./codex-connect.ts";
 export * from "./daemon.ts";
 export { RemoteKernel, type RemoteOptions } from "./client.ts";

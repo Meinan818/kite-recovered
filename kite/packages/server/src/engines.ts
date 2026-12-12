@@ -10,6 +10,7 @@
 import type { Kernel, Listener, SessionSnapshot } from "@kite/core";
 import type { Command, EngineId } from "@kite/protocol";
 import { CodexKernel, errText, type CodexConnect } from "./codex-kernel.ts";
+import type { CodexProbe, CodexProbeFail } from "./codex-connect.ts";
 
 /** createServer 需要的内核接口：Kite 的 Kernel 天然满足，EngineRouter 也满足 */
 export type ServerKernel = Pick<Kernel, "handle" | "subscribe" | "idle" | "snapshot" | "restore" | "lastSeq" | "liveSessions" | "renameSession" | "dropSession">;
@@ -20,6 +21,13 @@ export interface EngineStatus {
   /** codex 的状态：unknown = 还没试过；ready = 起来过；unavailable = 上次没起来（reason 说明） */
   codex: "unknown" | "ready" | "unavailable";
   reason?: string;
+  /** 设置里自定义的 codex 路径（没设 = 按 安装包 → 用户目录 → PATH 自动找） */
+  codexPath?: string;
+  /** 现在会用哪个 codex（不拉进程，只看文件在哪；describe() 才带） */
+  codexBin?: string;
+  /** codexBin 的来源，人话（安装包自带 / 设置里指定的路径 / …） */
+  codexSource?: string;
+  codexVersion?: string;
 }
 
 export interface EngineRouterOptions {
@@ -30,6 +38,12 @@ export interface EngineRouterOptions {
   engine?: EngineId;
   /** 拉起 codex 的超时（毫秒），超时就回退，默认 20 秒 */
   codexTimeoutMs?: number;
+  /** 设置里的自定义 codex 路径（初值，来自 config.json 的 codexPath） */
+  codexPath?: string;
+  /** 改了自定义路径后持久化（写 config.json）；不给 = 只在本进程生效 */
+  onCodexPath?: (p: string | undefined) => void;
+  /** 看一眼 codex 在哪（不拉进程），给设置页显示 */
+  probe?: () => Promise<CodexProbe | CodexProbeFail>;
 }
 
 export function normalizeEngine(v: unknown): EngineId | undefined {
@@ -43,18 +57,41 @@ export class EngineRouter implements ServerKernel {
   private codexState: EngineStatus["codex"] = "unknown";
   private codexReason: string | undefined;
   private readonly timeoutMs: number;
+  private codexPathValue: string | undefined;
+  private readonly opts: EngineRouterOptions;
 
   constructor(o: EngineRouterOptions) {
+    this.opts = o;
     this.kite = o.kite;
     this.codex = o.codexConnect ? new CodexKernel(o.codexConnect) : undefined;
     this.preferred = o.engine ?? "codex";
     this.timeoutMs = o.codexTimeoutMs ?? 20_000;
+    this.codexPathValue = o.codexPath?.trim() || undefined;
   }
 
+  /** 设置里的自定义 codex 路径（codexConnector 的 bin 现取它） */
+  get codexPath(): string | undefined { return this.codexPathValue; }
+
   status(): EngineStatus {
-    return { preferred: this.preferred, codex: this.codex ? this.codexState : "unavailable", ...(this.codex ? (this.codexReason ? { reason: this.codexReason } : {}) : { reason: "这个服务没有接入 Codex" }) };
+    return { preferred: this.preferred, codex: this.codex ? this.codexState : "unavailable", ...(this.codex ? (this.codexReason ? { reason: this.codexReason } : {}) : { reason: "这个服务没有接入 Codex" }),
+      ...(this.codexPathValue ? { codexPath: this.codexPathValue } : {}) };
+  }
+  /** status + codex 现在在哪（设置页用；找不到时 codex 记成 unavailable 并写明原因，但不拉进程） */
+  async describe(): Promise<EngineStatus> {
+    const st = this.status();
+    if (!this.codex || !this.opts.probe) return st;
+    const p = await this.opts.probe();
+    if (p.ok) return { ...st, codexBin: p.bin, codexSource: p.label, codexVersion: p.version };
+    return { ...st, codex: "unavailable", reason: firstLine(p.error) };
   }
   setEngine(e: EngineId): EngineStatus { this.preferred = e; return this.status(); }
+  /** 改自定义 codex 路径（空 = 恢复自动查找）；只影响之后新建的 Codex 对话 */
+  setCodexPath(p: string | undefined | null): EngineStatus {
+    this.codexPathValue = p?.trim() || undefined;
+    this.codexState = "unknown"; this.codexReason = undefined;
+    this.opts.onCodexPath?.(this.codexPathValue);
+    return this.status();
+  }
   /** 某会话跑在哪个引擎上 */
   engineOf(sessionId: string): EngineId { return this.codex?.has(sessionId) ? "codex" : "kite"; }
 
@@ -74,7 +111,12 @@ export class EngineRouter implements ServerKernel {
           this.codexState = "ready"; this.codexReason = undefined;
           if (r) return r;
           why = "Codex 没有返回会话";
-        } catch (e) { why = errText(e); }
+        } catch (e) {
+          // 还没填 key：不是 Codex 坏了，别报“没能启动”。会话先建在自研内核上（发消息时两边给同一句引导），
+          // 填好 key 后桌面端会重启服务、重开界面，新对话就回到 Codex。
+          if ((e as { code?: string }).code === "needs_key") return this.kite.handle(plain);
+          why = errText(e);
+        }
         this.codexState = "unavailable"; this.codexReason = firstLine(why);
       } else why = "这个服务没有接入 Codex";
       const r = await this.kite.handle(plain);

@@ -8,15 +8,15 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AddressInfo } from "node:net";
 import type { Provider } from "@kite/providers";
-import { Kernel } from "@kite/core";
+import { Kernel, missingProviderText } from "@kite/core";
 import { ItemMapper, type Command, type KiteEvent, type ItemNotification } from "@kite/protocol";
-import { createServer, EngineRouter, codexConnector, displayCommand, diffStats } from "../src/index.ts";
+import { createServer, EngineRouter, codexConnector, probeCodex, displayCommand, diffStats } from "../src/index.ts";
 
 const FAKE = fileURLToPath(new URL("./fixtures/fake-codex-app-server.mjs", import.meta.url));
 
@@ -270,4 +270,74 @@ test("小工具：displayCommand 剥 bash -lc 外壳；diffStats 跳过文件头
   assert.deepEqual(diffStats("--- a/x\n+++ b/x\n@@\n-a\n+b\n+c\n"), { added: 2, removed: 1 });
   // ItemMapper 是两引擎共用的映射层
   assert.ok(new ItemMapper());
+});
+
+test("首次启动没填 key：选 Codex 不拉进程、不报“Codex 没能启动”；发消息时两个引擎给同一句引导（设置 → 模型与引擎）", { timeout: 30_000 }, async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "kite-nokey-"));
+  const log = path.join(root, "codex-requests.log");
+  // 服务端只把有 key 的服务交给内核：这里一个都没有
+  const kite = new Kernel({ providers: {}, checkpoints: false });
+  const router = new EngineRouter({
+    kite, engine: "codex",
+    codexConnect: codexConnector({ codexHome: path.join(root, "codex"), providers: () => ({}), models: () => [], bin: FAKE, env: { ...process.env, FAKE_CODEX_LOG: log } }),
+  });
+  const events: KiteEvent[] = [];
+  router.subscribe((e) => events.push(e));
+  const ds = { provider: "deepseek", model: "deepseek-flash" };
+  try {
+    const a = (await router.handle({ type: "session.create", cwd: process.cwd(), model: ds, effort: "high" }))!.sessionId;
+    const b = (await router.handle({ type: "session.create", cwd: process.cwd(), model: ds, effort: "high", engine: "kite" }))!.sessionId;
+    assert.ok(!events.some((e) => e.type === "notice" && /Codex 引擎没能启动/.test(e.text)), "没填 key 不是 Codex 坏了");
+    assert.notEqual(router.status().codex, "unavailable");
+    assert.ok(!existsSync(log), "没填 key 不白拉 codex 进程");
+    for (const id of [a, b]) await router.handle({ type: "message.send", sessionId: id, text: "你好" });
+    const guide = (id: string) => events.filter((e) => e.sessionId === id && e.type === "notice").map((e) => (e as { text: string }).text);
+    assert.deepEqual(guide(a), [missingProviderText("deepseek")]);
+    assert.deepEqual(guide(b), guide(a), "Codex / 自研给同一句引导");
+    assert.match(guide(a)[0]!, /设置 → 模型与引擎/);
+  } finally { await router.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("Codex 位置：设置里的自定义路径优先、持久化回调、HTTP 改/清空；指错了新对话回退并写明原因", { timeout: 30_000 }, async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "kite-codexpath-"));
+  const saved: (string | undefined)[] = [];
+  const kite = new Kernel({ providers: { fake }, checkpoints: false });
+  let router: EngineRouter | undefined;
+  const opts = { codexHome: path.join(root, "codex"), providers: () => ({ fake }), models: () => [model], env: { ...process.env, FAKE_CODEX_STEP_MS: "2" }, bin: () => router?.codexPath, downloadDir: path.join(root, "none") };
+  router = new EngineRouter({ kite, engine: "codex", codexPath: path.join(root, "missing-codex.exe"), codexConnect: codexConnector(opts), probe: () => probeCodex(opts), onCodexPath: (p) => saved.push(p) });
+  const events: KiteEvent[] = [];
+  router.subscribe((e) => events.push(e));
+  const srv = createServer({ kernel: router });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+  const post = (body: unknown) => fetch(base + "/api/config/engine", { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" } });
+  try {
+    // 指错：设置页直接看到原因；新对话回退并提示（不会悄悄改用别处的 codex）
+    const st0 = (await (await fetch(base + "/api/engine")).json()) as { codex: string; reason?: string; codexPath?: string };
+    assert.equal(st0.codex, "unavailable");
+    assert.match(st0.reason ?? "", /设置里指定的 Codex 路径不存在/);
+    assert.equal(st0.codexPath, path.join(root, "missing-codex.exe"));
+    const a = await create(router);
+    assert.equal(router.engineOf(a), "kite");
+    assert.ok(events.some((e) => e.type === "notice" && e.sessionId === a && /Codex 引擎没能启动（设置里指定的 Codex 路径不存在/.test(e.text)));
+
+    // 改成能用的：持久化、状态显示来源、新对话走 Codex
+    const r = await post({ codexPath: FAKE });
+    assert.equal(r.status, 200);
+    const st1 = (await r.json()) as { codex: string; codexBin?: string; codexSource?: string; codexPath?: string };
+    assert.deepEqual([st1.codexPath, st1.codexBin, st1.codexSource], [FAKE, FAKE, "设置里指定的路径"]);
+    assert.deepEqual(saved, [FAKE]);
+    const b = await create(router);
+    assert.equal(router.engineOf(b), "codex");
+
+    // 清空 = 恢复自动查找；类型不对 400
+    const st2 = (await (await post({ codexPath: null })).json()) as { codexPath?: string };
+    assert.equal(st2.codexPath, undefined);
+    assert.deepEqual(saved, [FAKE, undefined]);
+    assert.equal((await post({ codexPath: 42 })).status, 400);
+    assert.equal((await post({})).status, 400);
+  } finally {
+    srv.closeAllConnections(); await new Promise<void>((r) => srv.close(() => r()));
+    await router.close(); rmSync(root, { recursive: true, force: true });
+  }
 });

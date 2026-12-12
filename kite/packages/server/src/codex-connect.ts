@@ -10,6 +10,7 @@
  * （本文件用下面的结构类型），运行时 Node 照常加载，esbuild 打包时擦掉 `as string` 后仍是字面量，照样打进主进程。
  */
 import path from "node:path";
+import { missingProviderText } from "@kite/core";
 import type { Provider } from "@kite/providers";
 import type { ModelRef } from "@kite/protocol";
 import type { CodexConnect, CodexConnection, CodexRpc } from "./codex-kernel.ts";
@@ -22,11 +23,28 @@ interface CodexHostModule {
     model: string;
     models: { slug: string; displayName?: string; contextWindow: number; images?: boolean }[];
     approvalPolicy?: "untrusted" | "on-request" | "never";
-    locate?: { bin?: string; resourcesDir?: string };
+    locate?: CodexLocateOptions;
     env?: NodeJS.ProcessEnv;
     log?: (line: string) => void;
   }): Promise<{ client: CodexRpc; codex: { bin: string; source: string }; init: { userAgent?: string }; close(): Promise<void> }>;
+  locateCodex(o: CodexLocateOptions): { bin: string; source: CodexSourceId };
+  CODEX_SOURCE_LABEL: Record<CodexSourceId, string>;
+  CODEX_VERSION: string;
 }
+
+type CodexSourceId = "custom" | "env" | "resources" | "download" | "node_modules" | "path";
+interface CodexLocateOptions { bin?: string; resourcesDir?: string; downloadDir?: string | null }
+
+/** 模型服务没填 key：不拉 codex 进程，路由器据此不报“Codex 没能启动”，和自研内核给同一句引导 */
+export class NeedsKeyError extends Error {
+  readonly code = "needs_key";
+  readonly provider: string;
+  constructor(provider: string) { super(missingProviderText(provider)); this.provider = provider; }
+}
+
+/** 不拉进程，只看 codex 在哪（设置页显示用） */
+export interface CodexProbe { ok: true; bin: string; source: CodexSourceId; label: string; version: string }
+export interface CodexProbeFail { ok: false; error: string }
 
 export interface CodexConnectOptions {
   /** Kite 自己的 CODEX_HOME（不碰用户的 ~/.codex），例如 ~/.kite/codex */
@@ -37,8 +55,10 @@ export interface CodexConnectOptions {
   models: () => { provider: string; model: string }[];
   /** 打包后的资源目录（Electron 的 process.resourcesPath），codex 放在 <resources>/codex/ */
   resourcesDir?: string;
-  /** 显式指定 codex 可执行文件（测试 / 用户自定义） */
-  bin?: string;
+  /** 用户目录下载的 codex（<downloadDir>/<版本>/），例如 ~/.kite/codex-bin */
+  downloadDir?: string;
+  /** 显式指定 codex 可执行文件（设置里的自定义路径；函数 = 现取，改设置后新对话立即生效） */
+  bin?: string | (() => string | undefined);
   /** 给 codex 子进程的环境变量（默认 process.env；含解密 key 的环境不要传进来） */
   env?: NodeJS.ProcessEnv;
   /** 估上下文窗口（不给按 128K） */
@@ -46,11 +66,28 @@ export interface CodexConnectOptions {
   log?: (line: string) => void;
 }
 
+const loadHost = async () => (await import("@kite/codex-host" as string)) as CodexHostModule;
+
+function locateOpts(o: CodexConnectOptions): CodexLocateOptions {
+  const bin = typeof o.bin === "function" ? o.bin() : o.bin;
+  return { ...(bin ? { bin } : {}), ...(o.resourcesDir ? { resourcesDir: o.resourcesDir } : {}), ...(o.downloadDir ? { downloadDir: o.downloadDir } : {}) };
+}
+
+/** 看一眼 codex 在哪（按 设置路径 → 安装包 → 用户目录 → node_modules → PATH 的顺序），不拉进程 */
+export async function probeCodex(o: CodexConnectOptions): Promise<CodexProbe | CodexProbeFail> {
+  try {
+    const mod = await loadHost();
+    const r = mod.locateCodex(locateOpts(o));
+    return { ok: true, bin: r.bin, source: r.source, label: mod.CODEX_SOURCE_LABEL[r.source], version: mod.CODEX_VERSION };
+  } catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
+}
+
 export function codexConnector(o: CodexConnectOptions): CodexConnect {
   return async (ref: ModelRef): Promise<CodexConnection> => {
     const provider = o.providers()[ref.provider];
-    if (!provider) throw new Error(`没有配置模型服务 ${ref.provider}`);
-    const mod = (await import("@kite/codex-host" as string)) as CodexHostModule;
+    // 没有这个服务，或服务还没填 key（o.models() 只列有 key 的）：不白拉一个 codex 进程
+    if (!provider || !o.models().some((m) => m.provider === ref.provider)) throw new NeedsKeyError(ref.provider);
+    const mod = await loadHost();
     const slugs = [...new Set([ref.model, ...o.models().filter((m) => m.provider === ref.provider).map((m) => m.model)])];
     const host = await mod.startCodexHost({
       codexHome: path.join(o.codexHome, safeDir(ref.provider)),
@@ -58,7 +95,7 @@ export function codexConnector(o: CodexConnectOptions): CodexConnect {
       model: ref.model,
       models: slugs.map((slug) => ({ slug, contextWindow: o.contextWindow?.(slug) ?? 128_000 })),
       approvalPolicy: "untrusted",
-      locate: { ...(o.bin ? { bin: o.bin } : {}), ...(o.resourcesDir ? { resourcesDir: o.resourcesDir } : {}) },
+      locate: locateOpts(o),
       ...(o.env ? { env: o.env } : {}),
       ...(o.log ? { log: o.log } : {}),
     });

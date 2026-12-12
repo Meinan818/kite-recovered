@@ -3,7 +3,7 @@
  * ------------------------------------------------------------
  *   1. 启动 @kite/codex-bridge（127.0.0.1 随机端口，带随机 token）
  *   2. 写独立 CODEX_HOME（config.toml 指向桥，model_catalog_json 声明模型）
- *   3. spawn `codex app-server`：CODEX_HOME 指过去、token 走环境变量、
+ *   3. spawn `codex app-server`（或独立的 codex-app-server）：CODEX_HOME 指过去、token 走环境变量、
  *      强制 NO_PROXY=127.0.0.1,localhost（用户开了系统代理/VPN 时 codex 连本机桥也会被代理拦）
  *   4. JSON-RPC initialize，返回可用的客户端
  * close() 依次关 codex 进程和桥。
@@ -100,8 +100,12 @@ export async function startCodexHost(opts: CodexHostOptions): Promise<CodexHost>
     });
     const env = buildCodexEnv({ base: { ...process.env, ...opts.env }, codexHome: home.dir, envKey: home.envKey, token, pathDirs: codex.pathDirs });
 
-    log?.(`[codex-host] 启动 ${codex.bin} app-server（来源 ${codex.source}，CODEX_HOME=${home.dir}）`);
-    const proc = spawn(codex.bin, ["app-server"], { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    log?.(`[codex-host] 启动 ${codex.bin} ${codex.args.join(" ")}（来源 ${codex.source}，CODEX_HOME=${home.dir}）`);
+    // 测试用的假 app-server 是 .mjs 脚本：Windows 不能直接执行脚本，交给 node 跑（真 codex 是原生可执行文件，走 else）
+    const script = /\.(mjs|cjs|js)$/i.test(codex.bin);
+    const proc = script
+      ? spawn(process.execPath, [codex.bin, ...codex.args], { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
+      : spawn(codex.bin, codex.args, { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     child = proc;
     // codex 起来就退出（坏二进制/缺依赖）时往它 stdin 写 initialize 会 EPIPE：吞掉，失败由下面的 exit 竞速报告
     proc.stdin.on("error", (e) => log?.(`[codex-host] 写 codex stdin 失败：${e.message}`));

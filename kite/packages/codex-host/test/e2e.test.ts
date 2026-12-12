@@ -31,6 +31,8 @@ async function withHost(fn: (h: CodexHost, ctx: { cwd: string; approvals: string
     upstreamModel: "deepseek-chat",
     model: "deepseek-chat",
     models: [{ slug: "deepseek-chat", displayName: "DeepSeek Chat", contextWindow: 128_000 }],
+    // 和生产（server/codex-connect.ts）一样传 untrusted：codex 0.175 的 config.toml 不认它，写配置时要换掉
+    approvalPolicy: "untrusted",
     log: (l) => logs.push(l),
   });
   const approvals: string[] = [];

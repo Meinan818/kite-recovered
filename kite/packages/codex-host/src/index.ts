@@ -8,7 +8,9 @@
  *   startCodexHost   —— 以上三件 + 启动本机桥，一步到位
  * 协议类型（./protocol）由 `codex app-server generate-ts` 生成，来自 OpenAI Codex（Apache-2.0）。
  */
-export { locateCodex, codexTarget, type CodexLocation, type LocateOptions } from "./locate.ts";
+export { locateCodex, codexTarget, launchArgs, defaultDownloadDir, CODEX_SOURCE_LABEL, type CodexLocation, type CodexSource, type LocateOptions } from "./locate.ts";
+export { CODEX_VERSION, CODEX_RELEASES, codexRelease, type CodexRelease, type ReleaseAsset } from "./release.ts";
+export { installCodex, downloadVerified, extractZipEntry, listZip, sha256File, ChecksumError, RELEASE_STAMP, type InstallOptions, type InstallResult, type FetchProgress, type ZipEntry } from "./fetch.ts";
 export { writeCodexHome, toCatalogEntry, defaultCodexHome, defaultInstructionsPath, assertNotUserCodexHome, DEEPSEEK_MODELS, type KiteModelSpec, type CodexHomeOptions, type CodexHomeResult } from "./home.ts";
 export { CodexAppServerClient, JsonRpcError, acceptReply, declineReply, type ServerRequestHandler, type ApprovalReplies, type ClientMethod, type ParamsOf, type ResultOf, type NotificationMethod, type NotificationOf } from "./client.ts";
 export { startCodexHost, withNoProxy, buildCodexEnv, type CodexHost, type CodexHostOptions } from "./host.ts";

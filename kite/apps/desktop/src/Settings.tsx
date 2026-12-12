@@ -13,7 +13,7 @@ import { Icon, Canvas } from "./ui.tsx";
 import { layers } from "./overlay.ts";
 import { usePresence } from "./Menu.tsx";
 import { Toggle, Seg, Dropdown, Btn, Keys } from "./controls.tsx";
-import { SECTIONS, ROWS, SHORTCUTS, KITE_VERSION, searchSettings, highlight, sectionLabel, engineNote, type SectionId, type RowMeta, type UiPrefs, type ModelRef, type EngineStatusView } from "./settingsModel.ts";
+import { SECTIONS, ROWS, SHORTCUTS, KITE_VERSION, searchSettings, highlight, sectionLabel, engineNote, codexWhereNote, type SectionId, type RowMeta, type UiPrefs, type ModelRef, type EngineStatusView } from "./settingsModel.ts";
 import { ACCESS_INFO, ACCESS_ORDER, type Access } from "./access.ts";
 import { QuickKey } from "./ModelService.tsx";
 import { ProviderManager, CREDITS } from "./Setup.tsx";
@@ -39,6 +39,8 @@ export interface SettingsProps {
   base: string; token?: string | undefined; canSaveKey: boolean; onKeySaved: () => void;
   /** Codex 是否起得来（设置页打开时自己问服务端 /api/engine，不用 App 传） */
   engineStatus?: EngineStatusView | undefined;
+  /** 设置页内部：改完 Codex 位置后刷新上面的状态 */
+  onEngineStatus?: ((st: EngineStatusView) => void) | undefined;
   // 权限
   access: Access; canSetAccess: boolean; onAccess: (a: Access) => void;
   // 外观与桌宠
@@ -70,7 +72,7 @@ export function Settings(p: SettingsProps) {
       .then((r) => (r.ok ? r.json() as Promise<EngineStatusView> : undefined)).then((j) => { if (live && j) setEngSt(j); }).catch(() => {});
     return () => { live = false; };
   }, [p.open, p.ui.engine, p.base, p.token]);
-  const pe: SettingsProps = engSt ? { ...p, engineStatus: engSt } : p;
+  const pe: SettingsProps = { ...p, ...(engSt ? { engineStatus: engSt } : {}), onEngineStatus: setEngSt };
   // 浮层栈：Esc 只关最上层（设置里的下拉菜单在它上面）
   useEffect(() => {
     if (!p.open) return;
@@ -217,6 +219,8 @@ function control(id: string, p: SettingsProps): { ctl?: ReactNode; below?: React
         ctl: <Seg label="智能体引擎" items={[["codex", "Codex"], ["kite", "Kite 自研"]] as const} value={ui.engine} onPick={(v) => setUi({ engine: v })} />,
         note: engineNote(ui.engine, p.engineStatus),
       };
+    case "codexPath":
+      return { below: <CodexPathField base={p.base} token={p.token} st={p.engineStatus} onStatus={p.onEngineStatus} /> };
     case "defaultModel": {
       const items = p.models.map((m) => ({ id: m.provider + "/" + m.model, label: m.name, sub: m.provider + " · " + m.model }));
       const cur = p.defaultModel ? p.defaultModel.provider + "/" + p.defaultModel.model : undefined;
@@ -298,4 +302,38 @@ function control(id: string, p: SettingsProps): { ctl?: ReactNode; below?: React
       };
   }
   return {};
+}
+
+/** 设置 → 模型与引擎 → Codex 位置：留空 = 自动（安装包自带 → 用户目录 → PATH）；填了就只用它，指错了新对话会回退并说明 */
+function CodexPathField(p: { base: string; token?: string | undefined; st?: EngineStatusView | undefined; onStatus?: ((st: EngineStatusView) => void) | undefined }) {
+  const [val, setVal] = useState(p.st?.codexPath ?? "");
+  const [seen, setSeen] = useState(p.st?.codexPath);
+  if (seen !== p.st?.codexPath) { setSeen(p.st?.codexPath); setVal(p.st?.codexPath ?? ""); }
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const save = async (path: string | null) => {
+    setErr(""); setBusy(true);
+    try {
+      const r = await fetch(`${p.base}/api/config/engine${p.token ? `?token=${encodeURIComponent(p.token)}` : ""}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ codexPath: path }) });
+      const j = await r.json().catch(() => ({})) as EngineStatusView & { error?: string };
+      if (!r.ok) { setErr(j.error ?? `保存失败（内核返回 ${r.status}）`); return; }
+      p.onStatus?.(j);
+      if (path === null) setVal("");
+    } catch (e) { setErr(`保存失败：${e instanceof Error ? e.message : e}`); }
+    finally { setBusy(false); }
+  };
+  const dirty = val.trim() !== (p.st?.codexPath ?? "");
+  const note = codexWhereNote(p.st);
+  return (
+    <div className="kqk">
+      <div className="kqk-row">
+        <input className="kin" value={val} placeholder="自动（安装包自带）" spellCheck={false} autoComplete="off" aria-label="Codex 位置"
+          onChange={(e) => setVal(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) void save(val.trim() || null); }} />
+        <Btn pri disabled={busy || !dirty} onClick={() => void save(val.trim() || null)}>保存</Btn>
+        {p.st?.codexPath && <Btn disabled={busy} onClick={() => void save(null)}>恢复自动</Btn>}
+      </div>
+      {note && <div className="kset-note">{note}</div>}
+      {err && <div className="kset-msg err">{err}</div>}
+    </div>
+  );
 }

@@ -6,3 +6,4 @@ work/
 *.log
 .env
 .env.*
+.codex-bundle/

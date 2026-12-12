@@ -82,6 +82,13 @@ function writeJsonAtomic(file: string, data: unknown, mode = 0o600): void {
   fs.renameSync(tmp, file);
 }
 
+/** 设置里的自定义 codex 路径写进 config.json（空 = 删掉这一项，恢复自动查找）；其它配置原样保留 */
+export function setCodexPath(o: { configFile: string }, p: string | undefined): void {
+  const cfg = readJson<Record<string, unknown>>(o.configFile) ?? {};
+  if (p) cfg["codexPath"] = p; else delete cfg["codexPath"];
+  writeJsonAtomic(o.configFile, cfg);
+}
+
 function readSecrets(home: string): SecretsFile {
   const s = readJson<SecretsFile>(secretsPath(home));
   return s && s.entries ? s : { version: 1, entries: {} };

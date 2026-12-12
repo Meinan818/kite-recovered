@@ -31,7 +31,7 @@ test("locateCodex：生产期 resources/codex/<triple>/bin 优先于 node_module
     const envBin = path.join(root, "my-codex");
     writeFileSync(envBin, "");
     assert.equal(locateCodex({ resourcesDir: root, env: { KITE_CODEX_BIN: envBin } }).source, "env");
-    assert.throws(() => locateCodex({ platform: "sunos", arch: "x64", env: {}, searchFrom: path.join(root, "x.js") }), /找不到 codex/);
+    assert.throws(() => locateCodex({ platform: "sunos", arch: "x64", env: {}, searchFrom: path.join(root, "x.js") }), /找不到 Codex/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

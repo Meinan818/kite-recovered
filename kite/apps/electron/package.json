@@ -10,8 +10,9 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "start": "node scripts/build.mjs && electron .",
-    "pack:win": "node scripts/build.mjs && electron-builder --win zip --x64 --publish never",
-    "pack:mac": "node scripts/build.mjs && electron-builder --mac --publish never"
+    "pack:win": "node scripts/build.mjs && npm run fetch:codex && electron-builder --win zip --x64 --publish never",
+    "pack:mac": "node scripts/build.mjs && electron-builder --mac --publish never",
+    "fetch:codex": "node --experimental-strip-types scripts/fetch-codex.mts --target win32-x64"
   },
   "dependencies": {
     "@kite/cli": "*",
@@ -26,7 +27,10 @@
   },
   "build": {
     "electronVersion": "45.7.0",
-    "asarUnpack": ["node_modules/playwright-core/**", "node_modules/@lydell/**"],
+    "asarUnpack": [
+      "node_modules/playwright-core/**",
+      "node_modules/@lydell/**"
+    ],
     "extraResources": [
       {
         "from": "../../LICENSE",
@@ -48,7 +52,32 @@
           "NOTICE",
           "THIRD_PARTY_NOTICES.md"
         ]
+      },
+      {
+        "from": "../../packages/codex-host/resources/codex-default-instructions.md",
+        "to": "codex/codex-default-instructions.md"
+      },
+      {
+        "from": "../../packages/codex-host/resources/LICENSE",
+        "to": "licenses/openai-codex/LICENSE"
+      },
+      {
+        "from": "../../packages/codex-host/resources/NOTICE",
+        "to": "licenses/openai-codex/NOTICE"
       }
-    ]
+    ],
+    "win": {
+      "extraResources": [
+        {
+          "from": "../../.codex-bundle/win32-x64",
+          "to": "codex",
+          "filter": [
+            "**/*",
+            "!.cache/**",
+            "!**/*.part"
+          ]
+        }
+      ]
+    }
   }
 }
