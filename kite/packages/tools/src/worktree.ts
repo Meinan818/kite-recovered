@@ -20,9 +20,24 @@ function git(cwd: string, args: string[]): Promise<{ code: number; out: string; 
   });
 }
 
+/**
+ * 仓库根，按调用方的路径写法推出来（cwd + --show-cdup），不用 --show-toplevel：
+ * 后者在 Windows 上会把 8.3 短名（C:\Users\RUNNER~1）展开成长名、斜杠也换成 /，
+ * 和调用方手里的路径对不上（worktree 路径前缀比较、丢弃时的越界检查都会误判）。
+ */
 async function repoRoot(cwd: string): Promise<string | null> {
-  const r = await git(cwd, ["rev-parse", "--show-toplevel"]);
-  return r.code === 0 ? r.out.trim() : null;
+  const r = await git(cwd, ["rev-parse", "--show-cdup"]);
+  return r.code === 0 ? path.resolve(cwd, r.out.trim() || ".") : null;
+}
+
+/** 同一位置的不同写法（短名/长名、符号链接、大小写）归一：存在的取真实路径，不存在的沿父目录往上找 */
+function realish(p: string): string {
+  const abs = path.resolve(p);
+  try { return fs.realpathSync.native(abs); }
+  catch {
+    const parent = path.dirname(abs);
+    return parent === abs ? abs : path.join(realish(parent), path.basename(abs));
+  }
 }
 const notGit = (cwd: string) => `不是 git 仓库，worktree 不可用：${cwd}（先 git init 并至少提交一次）`;
 
@@ -112,7 +127,9 @@ export async function discardWorktree(cwd: string, wtPath: string): Promise<{ ok
   if (!root) return { ok: false, error: notGit(cwd) };
   const resolved = path.resolve(wtPath);
   const base = path.join(root, ".kite", "worktrees");
-  if (resolved !== base && !resolved.startsWith(base + path.sep))
+  const realBase = realish(base), realTarget = realish(resolved);
+  const same = (a: string, b: string) => process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+  if (same(realTarget, realBase) || !same(realTarget.slice(0, realBase.length + 1), realBase + path.sep))
     return { ok: false, error: `只允许丢弃 ${base} 下的 worktree：${wtPath}` };
   const branch = fs.existsSync(resolved) ? await worktreeBranch(resolved) : null;
   const r = await git(root, ["worktree", "remove", "--force", resolved]);

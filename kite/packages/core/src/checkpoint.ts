@@ -373,8 +373,11 @@ export class CheckpointManager {
 
   private async detectGit(): Promise<string | undefined> {
     try {
-      const root = (await git(this.cwd, ["rev-parse", "--show-toplevel"])).toString().trim();
-      return root && !path.relative(root, this.cwd).startsWith("..") ? root : undefined;
+      // 用 --show-cdup 按 cwd 的写法推仓库根，不用 --show-toplevel：Windows 上后者会把 8.3 短名
+      // （C:\Users\RUNNER~1）展开成长名、斜杠换成 /，和 cwd 做 path.relative 会得出 ../，误判成“不在仓库里”
+      const cdup = (await git(this.cwd, ["rev-parse", "--show-cdup"])).toString().trim();
+      const root = path.resolve(this.cwd, cdup || ".");
+      return !path.relative(root, this.cwd).startsWith("..") ? root : undefined;
     } catch { return undefined; }
   }
 
@@ -402,10 +405,11 @@ export class CheckpointManager {
     const prefix = path.relative(root, this.cwd).split(path.sep).join("/");
     const gitPath = (p: string) => prefix ? `${prefix}/${p}` : p;
     const hashes = new Map<string, string>();
+    // --no-filters：按字节原样存（Windows 上 core.autocrlf=true 时，带路径的 hash-object 会把 CRLF 洗成 LF，倒带回来就变了）
     // 普通文件批量 hash（路径里有换行的走单文件，stdin-paths 是按行读的）
     const batch = files.filter((f) => f.link === undefined && !gitPath(f.path).includes("\n"));
     if (batch.length) {
-      const out = (await git(root, ["hash-object", "-w", "--stdin-paths"], { input: batch.map((f) => gitPath(f.path)).join("\n") + "\n" })).toString().trim().split("\n");
+      const out = (await git(root, ["hash-object", "-w", "--no-filters", "--stdin-paths"], { input: batch.map((f) => gitPath(f.path)).join("\n") + "\n" })).toString().trim().split("\n");
       batch.forEach((f, i) => hashes.set(f.path, out[i]!.trim()));
     }
     for (const f of files) {

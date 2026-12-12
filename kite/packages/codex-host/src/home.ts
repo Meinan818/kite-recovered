@@ -153,6 +153,11 @@ export function writeCodexHome(opts: CodexHomeOptions): CodexHomeResult {
     `env_key = ${tomlStr(envKey)}`,
     `wire_api = "responses"`,
     "",
+    // 关掉 codex 的插件：它启动时会 git clone github.com/openai/plugins 到 CODEX_HOME/.tmp（Kite 用不上，
+    // 还要联网；Windows 上关进程后后台 git 仍占着目录，删 CODEX_HOME 报 EBUSY）
+    "[features]",
+    "plugins = false",
+    "",
   ];
   writeFileSync(configPath, lines.join("\n"));
   return { dir, configPath, catalogPath, envKey };

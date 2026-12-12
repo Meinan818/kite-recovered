@@ -10,6 +10,7 @@ const g = (cwd: string, ...a: string[]) => execFileSync("git", ["-c", "user.emai
 function repo(): string {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), "kite-review-"));
   g(d, "init", "-q", "-b", "main");
+  g(d, "config", "core.autocrlf", "false"); // Windows CI 全局 autocrlf=true：checkout 还原会写成 CRLF，这里比的是字节
   fs.mkdirSync(path.join(d, "src"));
   fs.writeFileSync(path.join(d, "src/a.ts"), "const a = 1;\nconst b = 2;\n");
   fs.writeFileSync(path.join(d, "old.md"), "bye\n");

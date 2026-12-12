@@ -59,18 +59,31 @@ const app = async (provider: Provider) => {
     r.stdin.write("\r");
     await new Promise((res) => setTimeout(res, 60));
   };
-  return { kernel, frame: () => r.lastFrame() ?? "", type, unmount: () => r.unmount() };
+  const frame = () => r.lastFrame() ?? "";
+  /**
+   * 发一句并等这一回合在内核里真正跑完。只等屏幕出现“收到”不够：上一句的“收到”早就在屏幕上，
+   * 慢机器（Windows CI）上下一句会在上一回合还没结束时发出去，变成“改向”，随后 /compact 被内核以
+   * “当前回合还在进行”拒绝。这里按内核里助手回复条数 + idle() 同步。
+   */
+  const say = async (line: string, n: number) => {
+    await type(line);
+    await until(() => frame(), new RegExp(line.replace(/x+/, "")));
+    const t0 = Date.now();
+    while (Date.now() - t0 < 15000) {
+      const live = kernel.liveSessions()[0];
+      if (live && kernel.history(live.id).filter((m) => m.role === "assistant").length >= n) { await kernel.idle(live.id); return; }
+      await new Promise((res) => setTimeout(res, 40));
+    }
+    throw new Error(`第 ${n} 回合没跑完，当前画面：\n${frame()}`);
+  };
+  return { kernel, frame, type, say, unmount: () => r.unmount() };
 };
 
 test("App：/compact 立即触发压缩（低占用也不等阈值），屏幕有进行中与成功提示", async () => {
   const provider = scripted("摘要：手动压缩成功");
-  const { kernel, frame, type, unmount } = await app(provider);
+  const { kernel, frame, type, say, unmount } = await app(provider);
   try {
-    for (const t of ["第一句 xxxxxxxxxxxx", "第二句 xxxxxxxxxxxx", "第三句 xxxxxxxxxxxx"]) {
-      await type(t);
-      await until(() => frame(), new RegExp(t.replace(/x+/, "")));
-      await until(() => frame(), /收到/);
-    }
+    for (const [i, t] of ["第一句 xxxxxxxxxxxx", "第二句 xxxxxxxxxxxx", "第三句 xxxxxxxxxxxx"].entries()) await say(t, i + 1);
     await type("/compact");
     await until(() => frame(), /正在压缩|压缩上下文/);
     await until(() => frame(), /已压缩上下文/);
@@ -85,12 +98,9 @@ test("App：/compact 立即触发压缩（低占用也不等阈值），屏幕�
 
 test("App：/compact 失败如实报错，不假装成功", async () => {
   const provider = scripted("", true);
-  const { kernel, frame, type, unmount } = await app(provider);
+  const { kernel, frame, type, say, unmount } = await app(provider);
   try {
-    for (const t of ["第一句 xxxxxxxxxxxx", "第二句 xxxxxxxxxxxx", "第三句 xxxxxxxxxxxx"]) {
-      await type(t);
-      await until(() => frame(), /收到/);
-    }
+    for (const [i, t] of ["第一句 xxxxxxxxxxxx", "第二句 xxxxxxxxxxxx", "第三句 xxxxxxxxxxxx"].entries()) await say(t, i + 1);
     await type("/compact");
     await until(() => frame(), /压缩失败/);
     assert.doesNotMatch(frame(), /已压缩上下文/, "没有成功提示");

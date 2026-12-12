@@ -47,7 +47,8 @@ async function withHost(fn: (h: CodexHost, ctx: { cwd: string; approvals: string
   } finally {
     await host.close();
     await mock.close();
-    rmSync(root, { recursive: true, force: true });
+    // Windows：codex 刚退出时句柄可能还没放干净，删目录给几次重试
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 }
 
