@@ -19,7 +19,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { resolve as resolvePath } from "node:path";
-import { historyTurnsOf, titleOf, cleanSessionTitle, latestThoughtTitle, type Listener, type SessionSnapshot } from "@kite/core";
+import { historyEvent, historyTurnsOf, pageOf, type HistoryPage, titleOf, cleanSessionTitle, latestThoughtTitle, type Listener, type SessionSnapshot } from "@kite/core";
 import { migrateModelId, normalizeEffort, normalizeSandboxMode, type Command, type Effort, type FileChange, type KiteEvent, type ModelRef, type PermissionMode, type SandboxMode, type StepKind } from "@kite/protocol";
 import type { ChatMessage } from "@kite/providers";
 
@@ -469,18 +469,24 @@ export class CodexKernel {
   }
 
   /** 恢复存盘的 Codex 会话：只恢复本地状态和历史回放，不拉起进程；第一次发消息时 thread/resume */
-  restore(snap: SessionSnapshot): { sessionId: string; existed?: boolean } {
+  restore(snap: SessionSnapshot, opts?: { owned?: boolean }): { sessionId: string; existed?: boolean } {
     if (this.sessions.has(snap.id)) return { sessionId: snap.id, existed: true };
     const s = this.newSession(snap.id, snap.cwd, migrateRef(snap.model), normalizeEffort(snap.effort));
     s.permission = snap.permission; s.sandboxMode = normalizeSandboxMode(snap.sandboxMode);
-    s.messages = structuredClone(snap.messages);
+    s.messages = opts?.owned ? snap.messages : structuredClone(snap.messages);
     if (snap.title) s.title = snap.title;
     if (snap.codexThreadId) s.resumeThreadId = snap.codexThreadId;
     this.sessions.set(s.id, s);
     this.emitSettings(s);
-    const turns = historyTurnsOf(s.messages);
-    if (turns.length) this.emit(s, { type: "session.history", turns });
+    const hist = historyEvent(s.messages); // 只发最近一页，更早的前端按页拉 historyPage（与自研内核同口径）
+    if (hist) this.emit(s, { type: "session.history", ...hist });
     return { sessionId: s.id };
+  }
+
+  /** 回放历史的一页（与 Kernel.historyPage 同口径） */
+  historyPage(sessionId: string, before?: number, limit?: number): HistoryPage | undefined {
+    const s = this.sessions.get(sessionId);
+    return s ? pageOf(historyTurnsOf(s.messages), before, limit) : undefined;
   }
 
   renameSession(sessionId: string, title: string): string | undefined {

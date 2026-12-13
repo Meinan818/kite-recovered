@@ -4932,3 +4932,11 @@ html.kite-electron .kset-nav .kset-back { -webkit-app-region: no-drag; }
 }
 .dock.floor.bb { --bbz: 40px; }
 .back-bottom { bottom: calc(var(--dockH, 150px) + 16px + 54px); }
+
+/* 欢迎页快捷词入场（feat-1）：纯 CSS，只动 opacity，自己一个合成层；
+   以前靠整个 App 逐帧重渲染 1.5 秒推这三个按钮的透明度，低配机打开会话时主线程被它占满 */
+.wchips { will-change: opacity, transform; contain: layout style; }
+.wchip.kin { animation: k-fade 0.4s cubic-bezier(0.16, 1, 0.3, 1) both; }
+/* 侧栏会话行（feat-1）：屏幕外的行跳过样式/布局/绘制（content-visibility），一百多个会话时首屏只排看得见的二十来行；
+   行高固定（7px+17px+7px），占位尺寸写死，滚动条长度不跳 */
+.slist .pgroup > .item:not(.on):not(.proj) { content-visibility: auto; contain-intrinsic-size: auto 31px; }

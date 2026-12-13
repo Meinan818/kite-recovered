@@ -16,7 +16,8 @@ import {
 import { sandboxNote } from "./sandbox.ts";
 import { newSession, type Session } from "./session.ts";
 import { cleanSessionTitle, titleOf, type SessionSnapshot } from "./store.ts";
-import { forkMessages, forkTitleOf, isTurnStartMessage, turnStartIndexes } from "./fork.ts";
+import { forkMessages, forkTitleOf, turnStartIndexes } from "./fork.ts";
+import { historyEvent, historyTurnsOf, pageOf, type HistoryPage } from "./history.ts";
 import { planTool, PLAN_TOOL, enterPlan, leavePlan, rejectPlan, inheritPlan } from "./plan.ts";
 import { contextLimitForModel } from "./model-limit.ts";
 import { appendCacheLedger, sealFrozen, verifyFrozen } from "./cache.ts";
@@ -61,24 +62,7 @@ export interface KernelOptions {
 
 const migrateRef = (m: ModelRef): ModelRef => m.provider.startsWith("deepseek") ? { ...m, model: migrateModelId(m.model) } : m;
 
-/**
- * 存盘历史 → 回放回合（session.history 事件用）：用户原话开一回合，
- * 无工具调用的 assistant 文本是最终回答、并进当前回合；工具过程（tool 消息、
- * 带 toolCalls 的中间 assistant）不重放——和 CLI restoreEntries 同一口径，不编造过程。
- */
-export function historyTurnsOf(messages: ChatMessage[]): { user?: string; answer: string }[] {
-  const turns: { user?: string; answer: string }[] = [];
-  for (const m of messages) {
-    // 合成注入（system-reminder/改向/摘要/倒带标记）不是用户原话，不开回合、不上屏（与 fork 回合口径一致）
-    if (isTurnStartMessage(m) && m.role === "user") turns.push({ user: m.content, answer: "" });
-    else if (m.role === "assistant" && m.content && !m.toolCalls?.length) {
-      const last = turns[turns.length - 1];
-      if (last) last.answer = last.answer ? last.answer + "\n\n" + m.content : m.content;
-      else turns.push({ answer: m.content });
-  }
-  }
-  return turns;
-}
+export { historyTurnsOf } from "./history.ts";
 
 export type Listener = (e: KiteEvent) => void;
 
@@ -407,8 +391,8 @@ export class Kernel implements KernelLike {
     this.sessions.set(id, s);
     this.emitSettings(s);
     this.emit(s, { type: "session.forked", fromSessionId: src.id, ...(turnIndex !== undefined ? { turnIndex } : {}), title: s.title });
-    const turns = historyTurnsOf(s.messages);
-    if (turns.length) this.emit(s, { type: "session.history", turns });
+    const hist = historyEvent(s.messages);
+    if (hist) this.emit(s, { type: "session.history", ...hist });
     this.emit(s, { type: "notice", level: "info", text: `已分叉为新会话「${s.title}」：原会话保留不动，工作区文件未回滚（分叉只复制对话）。接着聊就是新分支。` });
     return id;
   }
@@ -466,14 +450,15 @@ export class Kernel implements KernelLike {
   }
 
   /** 从快照恢复一个会话（沿用原 id，所以继续存盘会覆盖同一个文件）。已存在同 id 的会话时直接返回它。 */
-  restore(snap: SessionSnapshot): { sessionId: string; existed?: boolean } {
+  restore(snap: SessionSnapshot, opts?: { owned?: boolean }): { sessionId: string; existed?: boolean } {
     if (this.sessions.has(snap.id)) return { sessionId: snap.id, existed: true };
     {
       const s = newSession(snap.id, snap.cwd, migrateRef(snap.model), normalizeEffort(snap.effort));
       if (snap.title) s.title = snap.title; // 分叉标注标题恢复后不丢
       if (snap.forkedFrom) s.forkedFrom = { ...snap.forkedFrom };
       s.permission = snap.permission;
-      s.messages = structuredClone(snap.messages);
+      // owned：调用方刚从盘里读出来、不再碰这份快照（服务端打开会话）——省掉 1 万条消息的深拷贝
+      s.messages = opts?.owned ? snap.messages : structuredClone(snap.messages);
       // resume 继承冻结快照：密封校验通过才用旧冻结前缀（缓存 TTL 内不全 miss），
       // 对不上（历史被改/cwd 变了/旧存档没有）就留空，首轮按新会话重拼
       const check = verifyFrozen(snap.frozen, s.messages, s.cwd);
@@ -505,14 +490,24 @@ export class Kernel implements KernelLike {
       this.sessions.set(s.id, s);
       this.emitSettings(s);
       // 历史回放进事件日志：桌面/手机打开旧会话时订阅补发就能看到旧对话（以前只恢复内存、界面空转）
-      const turns = historyTurnsOf(s.messages);
-      if (turns.length) this.emit(s, { type: "session.history", turns });
+      // 只发最近一页（history.ts）：1 万条消息的会话首屏不再一次推几百 KB；更早的前端按页拉 historyPage
+      const hist = historyEvent(s.messages);
+      if (hist) this.emit(s, { type: "session.history", ...hist });
       if (s.planProposed?.length) this.emit(s, { type: "plan.proposed", items: s.planProposed });
 
       if (s.goal) this.emitGoal(s);
       if (s.queue.length) this.emit(s, { type: "queue.updated", queued: [...s.queue] });
     }
     return { sessionId: snap.id };
+  }
+
+  /**
+   * 回放历史的一页（前端往上翻到顶时拉更早的回合）：before 缺席 = 最新一页。
+   * 下标口径与 session.history 的 before 相同（historyTurnsOf 全量下标）；会话不在内核里返回 undefined。
+   */
+  historyPage(sessionId: string, before?: number, limit?: number): HistoryPage | undefined {
+    const s = this.sessions.get(sessionId);
+    return s ? pageOf(historyTurnsOf(s.messages), before, limit) : undefined;
   }
 
   /** 往会话里发一条提示（引擎路由回退到自研内核时告诉用户原因）；会话不存在时静默忽略 */

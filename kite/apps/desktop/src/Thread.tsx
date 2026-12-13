@@ -460,6 +460,8 @@ export interface TurnListProps {
   limit: number;
   /** 窗口末尾（不含）的绝对下标：缺席 = 贴着最新回合（虚拟滚动往上翻远了才有，见 perf.ts TurnWindow） */
   end?: number;
+  /** 内核那边还没拉过来的更早回合数（分页回放）：算进“更早 N 个回合”，回合序号（分叉用）也要加上它 */
+  hiddenBefore?: number;
   onMore: () => void;
   /** 往下再看一页（窗口不在最新时） */
   onNewer?: () => void;
@@ -483,11 +485,11 @@ export interface TurnListProps {
  * 回合列表单独 memo：App 每次渲染（动画窗口里逐帧、桌宠/输入框状态变化）不再把几千个回合元素重新 map 一遍，
  * 只有回合数据、窗口大小、最新回合要用的改动/审批/思考强度变了才重算。
  */
-export const TurnList = memo(function TurnList({ turns, limit, end, onMore, onNewer, onLatest, changes, changesAt, browser, waiting, ui, onRevert, onView, onCommit, onFork, onBrowser, effort, noRevert }: TurnListProps) {
+export const TurnList = memo(function TurnList({ turns, limit, end, hiddenBefore = 0, onMore, onNewer, onLatest, changes, changesAt, browser, waiting, ui, onRevert, onView, onCommit, onFork, onBrowser, effort, noRevert }: TurnListProps) {
   const win = windowOf(turns.length, { limit, ...(end !== undefined ? { end } : {}) });
   return (
     <>
-      {win.above > 0 && <button className="fold" onClick={onMore}>更早 {win.above} 个回合已折叠 · 点击展开</button>}
+      {win.above + hiddenBefore > 0 && <button className="fold" onClick={onMore}>更早 {win.above + hiddenBefore} 个回合已折叠 · 点击展开</button>}
       {turns.slice(win.start, win.end).map((turn, j) => {
         const i = win.start + j;
         const latest = i === turns.length - 1;
@@ -495,7 +497,7 @@ export const TurnList = memo(function TurnList({ turns, limit, end, onMore, onNe
           <TurnView key={turn.id} turn={turn} latest={latest}
             changes={latest ? changes : NO_CHANGES} changesAt={changesAt} browser={latest ? browser : undefined} waiting={latest && waiting}
             ui={ui}
-            onRevert={onRevert} onView={onView} onCommit={onCommit} onFork={onFork} onBrowser={onBrowser} turnIndex={i} effort={latest ? effort : 2} noRevert={latest && noRevert} />
+            onRevert={onRevert} onView={onView} onCommit={onCommit} onFork={onFork} onBrowser={onBrowser} turnIndex={hiddenBefore + i} effort={latest ? effort : 2} noRevert={latest && noRevert} />
         );
       })}
       {win.below > 0 && (

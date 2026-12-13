@@ -9,11 +9,12 @@
  * （栏、浮层、审批卡）在操作后的一小段“动画窗口”里按帧推进，窗口结束就停（见 kick）。
  * 连续动画（呼吸点、光标闪、计时）全部交给 CSS（只动 transform / opacity）或各自的小组件，不碰整棵树。
  */
-import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import { lazy, startTransition, Suspense, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import type { CheckpointInfo, Command, Effort, KiteEvent } from "@kite/protocol";
 import { EFFORT_ORDER } from "@kite/assets";
 import { reduce, initial, usageLine, type State } from "./store.ts";
+import { peekEarlyPreview, previewOf, takeEarlyOpen, type EarlyOpen, type OpenReply, type OpenResult } from "./early.ts";
 import { DEFAULT_LAYOUT, LIMITS, clamp as clampW, parse, type Layout } from "./layout.ts";
 import { connect } from "./client.ts";
 import { demoScript, DEMO_PROMPT, DEMO_WORKSPACE, MODELS, modelName, type ModelInfo, type Timed, type DemoRun } from "./demo.ts";
@@ -28,10 +29,8 @@ import { APPROVAL_OPTIONS } from "./process.ts";
 import { Panel, type TabIx } from "./Panel.tsx";
 import { AUTOVERIFY_KEY, parseAutoVerify, shouldAutoVerify, verifySignature, looksLikeTestRun, type VerifyState } from "./sidebar.ts";
 import { Palette, type PalItem, type PalState } from "./Palette.tsx";
-import { PetStage } from "./PetStage.tsx";
 import { untilBeat } from "./beat.ts";
 import { liveAppend, setLiveGrow } from "./live.ts";
-import { Settings } from "./Settings.tsx";
 import { parseUiPrefs, serializeUiPrefs, UI_PREFS_KEY, DEFAULT_UI, defaultModelTarget, shownDefaultModel, dropUiDefault, enterAction, busyQueue, approvalKeyOwner, approvalDock, type UiPrefs, type SectionId } from "./settingsModel.ts";
 import { isComposingKey } from "./keys.ts";
 import { layers, routeKey, pushToast, type ToastItem } from "./overlay.ts";
@@ -98,24 +97,39 @@ const params = new URLSearchParams(location.search);
 /** 上次手动选的模型（启动选模型时排在配置默认、地址栏之后） */
 const LAST_MODEL_KEY = "kite.lastModel";
 /** 需要开“动画窗口”逐帧推进弹簧的内核事件 */
-const ANIM_EVENTS = new Set(["approval.request", "turn.started", "turn.finished", "session.updated", "session.history"]);
+// session.history 不在里面：恢复的回合时刻放在过去，没有要逐帧推的弹簧；打开长会话时整 App 逐帧重渲染 1 秒是 4× 降速下的大头（feat-1 实测）
+const ANIM_EVENTS = new Set(["approval.request", "turn.started", "turn.finished", "session.updated"]);
+/** 桌宠舞台单独一个包（像素世界 + 季节氛围 ~200KB 源码）：首屏不用解析它，主线程空下来再拉（见 petsOn） */
+const PetStage = lazy(() => import("./PetStage.tsx").then((m) => ({ default: m.PetStage })));
+/** 整页设置（含服务商向导、桌宠预览）也单独一个包：第一次打开设置时才拉，之后一直挂着（收起动画照旧） */
+const Settings = lazy(() => import("./Settings.tsx").then((m) => ({ default: m.Settings })));
+/** 往上翻到顶时一次向内核拉多少个更早的回合 */
+const OLDER_FETCH = 60;
 const DEMO = params.has("demo"), REC = params.has("rec"), PERF = params.has("perf"), FPS = params.has("fps");
 
 /** POST /api/session/open（存盘会话恢复进内核）；返回状态与 JSON（解析失败当空对象） */
-const openSessionReq = async (base: string, q: string, sessionId: string): Promise<{ r: Response; j: { error?: string } }> => {
+const openSessionReq = async (base: string, q: string, sessionId: string): Promise<OpenResult> => {
   const r = await fetch(`${base}/api/session/open${q}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId }) });
-  const j = await r.json().catch(() => ({})) as { error?: string };
-  return { r, j };
+  const j = await r.json().catch(() => ({})) as OpenReply;
+  return { ok: r.ok, status: r.status, j };
+};
+type EarlyWin = { __kiteOpen?: EarlyOpen };
+/** 首次渲染的状态：地址栏指定的会话如果抢跑的打开请求已经回来（index.html），直接带着首屏回合起步，不先画欢迎页 */
+const initState = (s0: State): State => {
+  const p = DEMO ? undefined : peekEarlyPreview(window as EarlyWin, params.get("session") ?? "");
+  return p ? reduce(s0, { type: "history.preview", ...p, t: now() }) : s0;
 };
 
 export function App() {
-  const [s, dispatch] = useReducer(reduce, initial);
+  const [s, dispatch] = useReducer(reduce, initial, initState);
   const [, force] = useReducer((x: number) => x + 1, 0);
   const [text, setText] = useState("");
   const [usageOpen, setUsageOpen] = useState(false);
   /** 回合虚拟滚动窗口（perf.ts TurnWindow）：DOM 里最多挂 MAX_DOM_TURNS 个回合，两头随滚动移动 */
   const [turnWin, setTurnWin] = useState<TurnWindow>(LATEST_WINDOW);
   const winRef = useRef(turnWin); winRef.current = turnWin;
+  /** 正在拉的更早一页（值 = 请求时的 historyBefore；0 = 没在拉） */
+  const olderReq = useRef(0);
   const [skillsOpen, setSkillsOpen] = useState(false);
   /** 技能清单只注入新会话第一条消息一次；恢复旧会话不注入 */
   const skillsInjected = useRef(false);
@@ -133,6 +147,10 @@ export function App() {
   /** 界面偏好：发送键、运行中发消息、引擎、首页光晕、默认模型（存 localStorage kite.ui） */
   const [uiPrefs, setUiPrefsState] = useState<UiPrefs>(() => (DEMO ? { ...DEFAULT_UI } : parseUiPrefs(localStorage.getItem(UI_PREFS_KEY))));
   const uiRef = useRef(uiPrefs); uiRef.current = uiPrefs;
+  /** 设置开过一次就一直挂着（懒加载的包只拉一次，关上时的收起动画要它还在） */
+  const settingsUsedRef = useRef(false);
+  if (settings.open) settingsUsedRef.current = true;
+  const settingsUsed = settingsUsedRef.current;
   const setUiPrefs = (p: UiPrefs) => {
     const engineChanged = p.engine !== uiRef.current.engine;
     setUiPrefsState(p); uiRef.current = p; if (!DEMO) localStorage.setItem(UI_PREFS_KEY, serializeUiPrefs(p));
@@ -238,6 +256,18 @@ export function App() {
   /** 桌宠右键：PetStage 是 memo 的，回调要稳定 */
   const petMenuCb = useRef((info: PetMenuInfo) => { setPetMenu(info); }).current;
   const petOutfitNext = useRef(false);
+  /**
+   * 桌宠舞台晚一点再挂（feat-1）：它首帧要画像素精灵、量输入框和欢迎页位置（强制重排），
+   * 以前和打开会话的首屏挤在同一段主线程里。现在等主线程第一次空下来（最多 1.2 秒）再上台；录屏模式照旧立即挂。
+   */
+  const [petsOn, setPetsOn] = useState(REC);
+  useEffect(() => {
+    if (petsOn) return;
+    const ric = (window as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
+    const cic = (window as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback;
+    if (ric) { const id = ric(() => setPetsOn(true), { timeout: 1200 }); return () => cic?.(id); }
+    const id = window.setTimeout(() => setPetsOn(true), 300); return () => clearTimeout(id);
+  }, []);
   /* ---------- 按需动画窗口：只在事件/操作之后跑一小段 rAF，弹簧走完就停（替代以前的整界面帧循环） ---------- */
   const loop = useRef({ until: 0, raf: 0, step: () => {} });
   const kick = (ms = 900) => {
@@ -434,9 +464,11 @@ export function App() {
       slowBatcher.current!.push({ e, at });
     } else if (!REC && isBatchable(e)) batcher.current!.push({ e, at }); // 流式 delta：下一帧合批 dispatch，渲染一次，不开动画窗口
     else {
+      const hadModel = !!sRef.current.model;
       slowBatcher.current!.flushNow(); batcher.current!.flushNow(); dispatch({ type: "event", e, t: at }); // dispatch 自己就会渲染一次
       // 只有带弹簧过渡的事件才开动画窗口（审批卡长高、回合开始/结束、换模型）；步骤行的入场是 CSS，不用整树逐帧
-      if (ANIM_EVENTS.has(e.type)) kick(e.type === "turn.finished" ? 1800 : 1000);
+      // 会话第一次报设置（打开 / 新建时）没有在动的东西（模型名替换动画只在换模型时有），不开动画窗口
+      if (ANIM_EVENTS.has(e.type) && !(e.type === "session.updated" && !hadModel)) kick(e.type === "turn.finished" ? 1800 : 1000);
     }
     if (e.type !== "usage") { u.lastAct = at; u.sleepAt = undefined; }
     const auto = (i: TabIx) => { if (!u.manualTab) setTab(i, at); };
@@ -479,7 +511,8 @@ export function App() {
     addEventListener("pointerdown", dn, true); addEventListener("pointermove", mv, { passive: true });
     // 滚轮不再开动画窗口（第 4 步）：以前每格滚轮都让整个 App 逐帧重渲染 1.2 秒，长对话里滚动时主线程打满；
     // 滚动时唯一要跟着变的“回到底部”按钮由 onScroll 在它该出现 / 消失的那一刻单独触发一次渲染
-    kick(1500);
+    // 启动不再开 1.5 秒动画窗口（feat-1）：启动时唯一在动的是欢迎页快捷词淡入，已改成 CSS（.wchip.kin，只动 opacity）
+    // 低配机（4× 降速）上那 1.5 秒每帧整 App 重渲染 + layout effect 强制重排，正好压在打开长会话的关键路径上
     return () => { removeEventListener("pointerdown", dn, true); removeEventListener("pointermove", mv); cancelAnimationFrame(loop.current.raf); loop.current.raf = 0; };
   }, []);
 
@@ -508,8 +541,12 @@ export function App() {
       let list: { provider: string; model: string }[] = [], def: { provider: string; model: string } | undefined;
       // 打开指定会话时，“恢复会话”和“问模型清单”同时发：长会话恢复要读盘几十到上百毫秒，不再排在模型清单后面（feat-1 实测省 ~150ms）
       const want0 = sid.current || params.get("session") || "";
-      const openP = want0 ? openSessionReq(base, q, want0) : undefined;
+      // 地址栏的会话：index.html 已经抢跑发了打开请求就等它，不再发第二次
+      const early = want0 ? takeEarlyOpen(window as EarlyWin, want0) : undefined;
+      const openP = want0 ? (early?.p ?? openSessionReq(base, q, want0)) : undefined;
       openP?.catch(() => {}); // 模型清单那步先失败时，这个结果没人等，别报未处理的 rejection
+      // 首屏回合一到就画（不等模型清单、不等事件流连上）；事件流的 session.history 到了再以它为准
+      void openP?.then(({ ok, j }) => { const p = previewOf(j); if (ok && p && !closed && !sid.current) dispatch({ type: "history.preview", ...p, t: now() }); }, () => {});
       try {
         const r = await fetch(`${base}/api/models${q}`);
         const j = await r.json().catch(() => ({})) as { models?: { provider: string; model: string }[]; default?: { provider: string; model: string }; canSaveKey?: boolean; canSetDefault?: boolean; error?: string };
@@ -525,11 +562,11 @@ export function App() {
       const want = sid.current || params.get("session") || "";
       if (want) {
         try {
-          const { r, j } = await (want === want0 && openP ? openP : openSessionReq(base, q, want));
+          const { ok, status, j } = await (want === want0 && openP ? openP : openSessionReq(base, q, want));
           if (closed) return;
           // 旧版内核没有这个接口（404 not found）：退回直接连事件流的老行为
-          if (r.ok || j.error === "not found") open(want);
-          else { setConn({ state: "ok" }); setOpenError(j.error ?? `打不开这个会话（内核返回 ${r.status}）`); }
+          if (ok || j.error === "not found") open(want);
+          else { setConn({ state: "ok" }); setOpenError(j.error ?? `打不开这个会话（内核返回 ${status}）`); }
         } catch (e) { down(`连不上内核（${base}）：${e instanceof Error ? e.message : e}`); }
         return;
       }
@@ -557,7 +594,8 @@ export function App() {
     const q = token ? `?token=${encodeURIComponent(token)}` : "";
     fetch(`${base}/api/sessions${q}`)
       .then((r) => r.json())
-      .then((j: { sessions?: { id: string; title: string; cwd: string; savedAt?: number }[] }) => setRealSessions(j.sessions ?? []))
+      // 侧栏一百多个会话的渲染排低优先级（transition）：打开长会话时先画对话，侧栏随后补上
+      .then((j: { sessions?: { id: string; title: string; cwd: string; savedAt?: number }[] }) => startTransition(() => setRealSessions(j.sessions ?? [])))
       .catch(() => {});
   }, []);
   useEffect(() => {
@@ -667,17 +705,19 @@ export function App() {
     const q = token ? `?token=${encodeURIComponent(token)}` : "";
     void fetch(`${base}/api/session/open${q}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: id }) })
       .then(async (r) => {
-        const j = await r.json().catch(() => ({})) as { error?: string };
+        const j = await r.json().catch(() => ({})) as OpenReply;
         if (!r.ok) throw new Error(j.error ?? `内核返回 ${r.status}`);
+        return j;
       })
-      .then(() => {
+      .then((j) => {
         sid.current = id;
         api.current?.close();
         api.current = connect(base, token, id, (e) => onEvent(e), () => setConn({ state: "down", err: `和内核的连接断了（${base}），正在自动重连…` }), () => setConn({ state: "ok" }));
         freshSession.current = false; skillsInjected.current = false;
         dispatch({ type: "reset", cwd: sRef.current.cwd, model: sRef.current.model, effort: sRef.current.effort, permission: sRef.current.permission });
+        const p = previewOf(j); if (p) dispatch({ type: "history.preview", ...p, t: now() });
         setText(""); setFileView(undefined); setCheckpoints([]); setVerify({ status: "idle" }); setOpenError("");
-        u.queue = []; u.demo = undefined; u.folds.clear(); u.expanded.clear(); u.stick = true;
+        u.queue = []; u.demo = undefined; u.folds.clear(); u.expanded.clear(); u.stick = true; olderReq.current = 0;
         history.replaceState(null, "", openSessionUrl(location.href, id));
         force();
       })
@@ -866,7 +906,29 @@ export function App() {
     captureAnchor();
     setTurnWin(n);
   };
-  moreRef.current = () => moveWindow(olderPage);
+  /**
+   * 分页回放：DOM 窗口已到已拉回合的最前面、内核那边还有更早的 → 拉一页接在最前面（GET /api/history），
+   * 窗口末尾下标跟着平移、再往上展开一页；视口按回合元素钉住（同 moveWindow）。同一时刻只拉一页。
+   */
+  const loadOlder = () => {
+    const st = sRef.current, id = sid.current, before = st.historyBefore;
+    if (DEMO || !id || before <= 0 || olderReq.current || u.moreAnchor) return;
+    olderReq.current = before;
+    fetch(`${apiBase()}/api/history?sessionId=${encodeURIComponent(id)}&before=${before}&limit=${OLDER_FETCH}${apiQ("&")}`)
+      .then(async (r) => { const j = await r.json().catch(() => ({})) as { turns?: { user?: string; answer: string }[]; before?: number; error?: string }; if (!r.ok) throw new Error(j.error ?? `内核返回 ${r.status}`); return j; })
+      .then((j) => {
+        if (olderReq.current !== before || sid.current !== id || sRef.current.historyBefore !== before || u.moreAnchor) return;
+        const turns = j.turns ?? [], from = Number(j.before) || 0;
+        if (!turns.length || from + turns.length !== before) return;
+        captureAnchor();
+        dispatch({ type: "history.older", turns, before: from, t: now() });
+        const w = winRef.current, total = sRef.current.turns.length + turns.length;
+        setTurnWin(olderPage(w.end !== undefined ? { ...w, end: w.end + turns.length } : w, total));
+      })
+      .catch((e) => toast(`拉更早的回合失败：${e instanceof Error ? e.message : e}`, true))
+      .finally(() => { if (olderReq.current === before) olderReq.current = 0; });
+  };
+  moreRef.current = () => { if (windowOf(sRef.current.turns.length, winRef.current).start > 0) moveWindow(olderPage); else loadOlder(); };
   const onMoreTurns = useRef(() => moreRef.current()).current;
   const newerRef = useRef(() => {});
   newerRef.current = () => moveWindow(newerPage);
@@ -1385,7 +1447,7 @@ export function App() {
           {wOut < 1 && (
             <div className="wchips" style={{ top: dockTop + u.compH + 16, opacity: (1 - wOut) * (1 - Math.max(ps, ms)), pointerEvents: Math.max(ps, ms) > 0.05 ? "none" : undefined, transform: `translateX(-50%) translateY(${20 * wOut}px)` }}>
               {["修一个 bug", "加个新功能", "补测试"].map((a, i) => (
-                <button key={a} className="wchip" style={{ opacity: eo(prog(t, 0.15 + i * 0.06, 0.4)) }} onClick={() => { setText(a + "："); ta.current?.focus(); }}>{a}</button>
+                <button key={a} className={REC ? "wchip" : "wchip kin"} style={REC ? { opacity: eo(prog(t, 0.15 + i * 0.06, 0.4)) } : { animationDelay: `${150 + i * 60}ms` }} onClick={() => { setText(a + "："); ta.current?.focus(); }}>{a}</button>
               ))}
             </div>
           )}
@@ -1404,13 +1466,13 @@ export function App() {
               if (bb !== u.bbShown) { u.bbShown = bb; force(); }
               const tw = windowOf(s.turns.length, turnWin);
               if (tw.below > 0) u.stick = false; // 窗口不在最新：DOM 底部不是真底部，不贴底跟随
-              if (shouldLoadMore({ scrollTop: el.scrollTop, hidden: tw.above, stick: u.stick, pending: !!u.moreAnchor })) onMoreTurns();
+              if (shouldLoadMore({ scrollTop: el.scrollTop, hidden: tw.above + s.historyBefore, stick: u.stick, pending: !!u.moreAnchor || !!olderReq.current })) onMoreTurns();
               else if (shouldLoadNewer({ distBottom: u.distBottom, below: tw.below, pending: !!u.moreAnchor })) onNewerTurns();
             }}
             onWheel={(e) => { if (e.deltaY < 0 && u.stick) { u.stick = false; stopScrollAnim(); } markScrolling(e.currentTarget); }}>
             <div className="thread" style={{ width: cw }}>
               {/* 长会话虚拟滚动：DOM 里最多 MAX_DOM_TURNS 个回合，窗口随上下翻移动（perf.ts TurnWindow）；列表单独 memo */}
-              <TurnList turns={s.turns} limit={turnWin.limit} end={turnWin.end} onMore={onMoreTurns} onNewer={onNewerTurns} onLatest={onLatest}
+              <TurnList turns={s.turns} limit={turnWin.limit} end={turnWin.end} hiddenBefore={s.historyBefore} onMore={onMoreTurns} onNewer={onNewerTurns} onLatest={onLatest}
                 changes={s.changes} changesAt={s.changesAt} browser={s.browser} waiting={!!s.approval} ui={turnUiRef.current!}
                 onRevert={stableRevert} onView={stableView} onCommit={stableCommit} onFork={stableFork} onBrowser={stableCbs.current!.browser} effort={li} noRevert={s.engine === "codex"} />
             </div>
@@ -1425,7 +1487,7 @@ export function App() {
 
           {/* 输入区：玻璃外壳里上面是审批面板（从上沿长出来），下面是输入框 */}
           <div className={"dock" + (sent ? " floor" : "") + (u.bbShown && sent ? " bb" : "")} ref={dockRef} style={{ transform: `translateX(-50%) translateY(${dockY}px)`, ["--plift" as string]: apDock.lift.toFixed(1) + "px" }}>
-            <PetStage onPetMenu={petMenuCb} season={uiPrefs.season} width={Math.round(cw)} lowPower={petLowPower(s.busy, totalSteps(s.turns))} fade={sent} agent={petAgentOf(s)} errors={pulses.errors} done={pulses.done} settings={petSettings} light={u.theme.name === "light"} rec={REC ? t : undefined} onNight={onNight} />
+            {petsOn && <Suspense fallback={null}><PetStage onPetMenu={petMenuCb} season={uiPrefs.season} width={Math.round(cw)} lowPower={petLowPower(s.busy, totalSteps(s.turns))} fade={sent} agent={petAgentOf(s)} errors={pulses.errors} done={pulses.done} settings={petSettings} light={u.theme.name === "light"} rec={REC ? t : undefined} onNight={onNight} /></Suspense>}
 
             {/* 思考强度浮层（实底） */}
             {ps > 0.001 && (
@@ -1654,7 +1716,7 @@ export function App() {
       </>}
       <Toasts right={Math.round(R) + 16} items={openError ? [...toasts, { id: -1, text: openError, err: true, action: { label: "新对话", run: newChat } }] : toasts}
         onClose={(id) => { if (id === -1) setOpenError(""); else setToasts((l) => l.filter((x) => x.id !== id)); }} />
-      <Settings open={settings.open} section={settings.section} focus={settings.focus} onSection={(sec) => { lastSection.current = sec; }} onClose={closeSettings}
+      {settingsUsed && <Suspense fallback={null}><Settings open={settings.open} section={settings.section} focus={settings.focus} onSection={(sec) => { lastSection.current = sec; }} onClose={closeSettings}
         project={project} cwd={s.cwd || params.get("cwd") || ""} canPickProject={!DEMO && !!window.kite} onPickProject={() => void pickProject()}
         ui={uiPrefs} onUi={setUiPrefs} autoVerify={autoVerify} onAutoVerify={(on) => { if (on !== autoVerifyRef.current) toggleAutoVerify(); }}
         models={models} defaultModel={shownDefaultModel(uiPrefs, cfgDefault, defTarget)} defaultTarget={defTarget} onDefaultModel={(m) => void saveDefaultModel(m)}
@@ -1662,7 +1724,7 @@ export function App() {
         onKeySaved={() => { if (!sid.current) retryRef.current(); else void fetch(`${params.get("server") ?? "http://127.0.0.1:4317"}/api/models${params.get("token") ? `?token=${encodeURIComponent(params.get("token")!)}` : ""}`).then((r) => r.json()).then((j: { models?: { provider: string; model: string }[] }) => setModelList(j.models ?? [])).catch(() => {}); }}
         access={access} canSetAccess={DEMO || !!sid.current} onAccess={setAccess}
         theme={u.theme.name} onTheme={(n) => { if (n !== u.theme.name) flipTheme(); }}
-        pet={petPrefs} sysReduced={sysReduced} onPet={savePetPrefs} />
+        pet={petPrefs} sysReduced={sysReduced} onPet={savePetPrefs} /></Suspense>}
       {(() => {
         const m = sessMenu ?? lastSessMenu.current;
         const items: MenuEntry[] = m ? [

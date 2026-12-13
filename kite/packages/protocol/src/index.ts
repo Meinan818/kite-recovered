@@ -158,8 +158,9 @@ export type KiteEvent = Base & (
    * 恢复存盘会话时合成的历史回放（只在 restore 时发一次，进事件日志，断线补发照旧）：
    * 每回合只带用户原话 + 最终回答，中间工具过程不重放。前端据此把旧对话摆回屏幕；
    * 不认识它的旧前端忽略即可（CLI 自己按存盘历史重画，也忽略它，不重复）。
+   * 只带最近一页：before = 更早还有几个回合（缺席 = 0，已是全部），前端往上翻再按页拉 GET /api/history。
    */
-  | { type: "session.history"; turns: { user?: string; answer: string }[] }
+  | { type: "session.history"; turns: { user?: string; answer: string }[]; before?: number }
   /** 本会话是分叉出来的（只在 fork 时发一次，进事件日志）：来源会话 + 回合序号 + 新标题 */
   | { type: "session.forked"; fromSessionId: string; turnIndex?: number; title: string }
   /** 目标状态变化（设/暂停/恢复/完成/停滞/清除）；清除时 goal 缺席。每开一个续跑回合也会发（rounds 递增） */

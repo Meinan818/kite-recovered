@@ -9,7 +9,7 @@ import { timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { turnStartIndexes, type SessionStore } from "@kite/core";
+import { HISTORY_PAGE, turnStartIndexes, type SessionStore } from "@kite/core";
 import { ItemMapper, type Command, type KiteEvent } from "@kite/protocol";
 import { createWorktree, discardWorktree, listWorktrees, mergeWorktree } from "@kite/tools";
 import { listTree, readWorkspaceFile, detectVerifyCommand, TermManager } from "./workspace.ts";
@@ -122,13 +122,44 @@ export function createServer(opts: ServerOptions): http.Server {
    * （恢复会把 session.history 回放进事件日志，订阅补发即可看到旧对话）；
    * 两处都没有返回 null，调用方明确报错，不许假装打开、SSE 空转。
    */
+  // 同一会话正在恢复中：后到的请求（打开接口刚回、事件流紧跟着连上）等同一次恢复，不读两遍盘
+  const restoring = new Map<string, Promise<{ restored: boolean } | null>>();
   const ensureSession = async (id: string): Promise<{ restored: boolean } | null> => {
     if (!SESSION_ID_OK.test(id)) return null;
+    const pending = restoring.get(id);
+    if (pending) return pending;
     if (kernel.liveSessions().some((s) => s.id === id)) return { restored: false };
-    const snap = opts.store ? await opts.store.load(id) : undefined;
-    if (!snap || snap.id !== id) return null;
-    const r = kernel.restore(snap);
-    return { restored: !r.existed };
+    const p = (async () => {
+      const snap = opts.store ? await opts.store.load(id) : undefined;
+      if (!snap || snap.id !== id) return null;
+      const r = kernel.restore(snap, { owned: true }); // 刚读出来的快照只给内核用，不必深拷贝
+      return { restored: !r.existed };
+    })();
+    restoring.set(id, p);
+    try { return await p; } finally { restoring.delete(id); }
+  };
+  /**
+   * 打开存盘会话的首屏：先从文件尾只读最近一页回合（store.readTail，1 万条消息的会话也只读几十 KB），
+   * 马上回给前端先画出来；完整恢复（整份读盘 + 进内核）随后接着做，事件流连上时会等它完成。
+   * 尾部读不了（旧存档布局 / 摘要过期）就等完整恢复，再从内核取同一页——回给前端的总是同一个口径。
+   */
+  /** 打开接口先回了首屏、完整恢复还在后台跑时，对这个会话的其他操作（发命令、改名、删除、存盘快照）先等它做完 */
+  const settled = async (id: unknown): Promise<void> => { const p = typeof id === "string" ? restoring.get(id) : undefined; if (p) await p.catch(() => {}); };
+  const openSession = async (id: string): Promise<{ restored: boolean; history?: { turns: { user?: string; answer: string }[]; before: number } } | null> => {
+    if (!SESSION_ID_OK.test(id)) return null;
+    if (!restoring.has(id) && kernel.liveSessions().some((s) => s.id === id)) return { restored: false };
+    if (!restoring.has(id) && opts.store) {
+      const tail = await opts.store.readTail(id, HISTORY_PAGE).catch(() => undefined);
+      if (tail) {
+        const full = ensureSession(id);
+        full.catch(() => { /* 事件流连上时会再报 */ });
+        return { restored: true, history: { turns: tail.turns, before: tail.before } };
+      }
+    }
+    const opened = await ensureSession(id);
+    if (!opened) return null;
+    const page = opened.restored ? kernel.historyPage?.(id) : undefined;
+    return page ? { ...opened, history: { turns: page.turns, before: page.before } } : opened;
   };
 
   const origin = opts.allowOrigin ?? "http://localhost:5173";
@@ -174,9 +205,19 @@ export function createServer(opts: ServerOptions): http.Server {
         const body = JSON.parse(await readBody(req)) as { sessionId?: unknown };
         const id = typeof body?.sessionId === "string" ? body.sessionId : "";
         if (!id) return json(400, { error: "sessionId required" });
-        const opened = await ensureSession(id);
+        const opened = await openSession(id);
         if (!opened) return json(404, { error: `没有这个会话：${id}（内核里没有，存盘里也找不到）` });
-        return json(200, { sessionId: id, restored: opened.restored });
+        // history：刚恢复的会话带最近一页回合，前端不等事件流连上就先画（活着的会话不带，以事件流为准）
+        return json(200, { sessionId: id, restored: opened.restored, ...(opened.history ? { history: opened.history } : {}) });
+      }
+      // 回放历史分页：前端往上翻到顶时拉更早的回合（before = 已有最早回合的下标；limit ≤ 200）
+      if (req.method === "GET" && url.pathname === "/api/history") {
+        const id = url.searchParams.get("sessionId") ?? "";
+        if (!(await ensureSession(id))) return json(404, { error: `没有这个会话：${id}` });
+        if (!kernel.historyPage) return json(501, { error: "这个内核不支持历史分页" });
+        const b = url.searchParams.get("before"), l = url.searchParams.get("limit");
+        const page = kernel.historyPage(id, b === null ? undefined : Number(b), l === null ? undefined : Number(l));
+        return page ? json(200, page) : json(404, { error: `没有这个会话：${id}` });
       }
       // 会话分叉（桌面会话列表/回合处入口）：存盘的先恢复再分叉，新会话立即存盘进 resume 列表，原会话存盘不动
       if (req.method === "POST" && url.pathname === "/api/session/fork") {
@@ -198,16 +239,18 @@ export function createServer(opts: ServerOptions): http.Server {
         if (!cmd || typeof cmd.type !== "string") return json(400, { error: "bad command" });
         // 新会话的工作目录一律落成绝对路径：界面拿 basename 当项目名（以前 "." 原样存进会话，项目名显示成 “.”）
         if (cmd.type === "session.create") cmd.cwd = path.resolve(typeof cmd.cwd === "string" && cmd.cwd ? cmd.cwd : ".");
+        if ("sessionId" in cmd) await settled(cmd.sessionId);
         const r = await kernel.handle(cmd);
         // 命令分叉（CLI 连共享服务）：新会话立即存盘，否则 resume 列表里看不见它（存盘平时只在回合结束时）
         if (cmd.type === "session.fork" && r?.sessionId && opts.store) await opts.store.save(kernel.snapshot(r.sessionId));
         return json(200, r ?? {});
       }
       // 给 RemoteKernel 用：快照 / 恢复 / 等空闲 / 活会话
-      if (req.method === "GET" && url.pathname === "/api/snapshot") return json(200, kernel.snapshot(url.searchParams.get("sessionId") ?? ""));
-      if (req.method === "POST" && url.pathname === "/api/restore") return json(200, kernel.restore(JSON.parse(await readBody(req))));
+      if (req.method === "GET" && url.pathname === "/api/snapshot") { await settled(url.searchParams.get("sessionId")); return json(200, kernel.snapshot(url.searchParams.get("sessionId") ?? "")); }
+      if (req.method === "POST" && url.pathname === "/api/restore") { const snap = JSON.parse(await readBody(req)) as Parameters<typeof kernel.restore>[0]; await settled(snap?.id); return json(200, kernel.restore(snap)); }
       if (req.method === "GET" && url.pathname === "/api/idle") {
         const sid = url.searchParams.get("sessionId") ?? "";
+        await settled(sid);
         await kernel.idle(sid);
         return json(200, { seq: kernel.lastSeq(sid) });
       }
@@ -272,6 +315,7 @@ export function createServer(opts: ServerOptions): http.Server {
         const id = typeof body.sessionId === "string" ? body.sessionId : "";
         const title = typeof body.title === "string" ? body.title.trim() : "";
         if (!id || !title) return json(400, { error: "sessionId/title required" });
+        await settled(id); // 后台恢复到一半改名：等它进内核再改，免得恢复出来的旧标题又被存回去
         const live = kernel.renameSession(id, title);
         if (live !== undefined) {
           await opts.store.save(kernel.snapshot(id));
@@ -284,6 +328,7 @@ export function createServer(opts: ServerOptions): http.Server {
         const body = JSON.parse(await readBody(req)) as { sessionId?: unknown };
         const id = typeof body.sessionId === "string" ? body.sessionId : "";
         if (!id) return json(400, { error: "sessionId required" });
+        await settled(id); // 后台恢复到一半删除：等它进内核再一起删，免得删完又“复活”
         const live = kernel.dropSession(id);
         if (live === "running") return json(409, { error: "会话正在跑，先中断再删除" });
         const disk = await opts.store.remove(id);

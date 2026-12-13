@@ -1,4 +1,5 @@
 export { Kernel, historyTurnsOf, missingProviderText, type KernelOptions, type Listener, type KernelLike } from "./kernel.ts";
+export { HISTORY_PAGE, HISTORY_PAGE_MAX, pageOf, historyEvent, type HistoryTurn, type HistoryPage } from "./history.ts";
 export { forkMessages, forkTitleOf, isTurnStartMessage, turnStartIndexes } from "./fork.ts";
 export { runTurn, needsApproval, kindOf, MAX_TOOL_RESULT_CHARS, type TurnDeps, type Draft, type TurnOutcome } from "./agent.ts";
 export {
