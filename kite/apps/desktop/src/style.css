@@ -3507,6 +3507,15 @@ button.ib:hover {
 .fold.open {
   color: var(--t2);
 }
+/* 虚拟滚动：窗口不在最新时，底部两颗按钮（继续往下 / 回到最新），和顶部折叠同一套样子 */
+.fold-newer {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 18px;
+}
+.fold-newer .fold + .fold {
+  color: var(--t2);
+}
 .turnfork {
   align-self: flex-start;
   margin-top: 4px;

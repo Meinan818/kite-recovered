@@ -247,8 +247,9 @@ export function createServer(opts: ServerOptions): http.Server {
         return json(200, { ok: true, models, ...(def ? { default: def } : {}) });
       }
       if (req.method === "GET" && url.pathname === "/api/sessions") {
-        const list = opts.store ? await opts.store.list(url.searchParams.get("cwd") ?? undefined) : [];
-        return json(200, { sessions: list.map((x) => ({ id: x.id, title: x.title, cwd: x.cwd, model: x.model, savedAt: x.savedAt, turns: turnStartIndexes(x.messages).length, ...(x.forkedFrom ? { forkedFrom: x.forkedFrom } : {}) })) });
+        // 只读摘要（<id>.meta.json），不把每个会话的完整历史读进来：会话多、历史长时侧栏也秒开
+        const list = opts.store ? await opts.store.listMeta(url.searchParams.get("cwd") ?? undefined) : [];
+        return json(200, { sessions: list.map((x) => ({ id: x.id, title: x.title, cwd: x.cwd, model: x.model, savedAt: x.savedAt, turns: x.turns, ...(x.forkedFrom ? { forkedFrom: x.forkedFrom } : {}) })) });
       }
       if (req.method === "POST" && url.pathname === "/api/session/rename") {
         if (!opts.store) return json(400, { error: "会话存盘未开启" });

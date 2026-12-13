@@ -46,7 +46,7 @@ import { BOTTOM_THRESHOLD, FrameBatcher, distanceToBottom, isBatchable, mergeByS
 import { petAgentOf, petPulses, parsePrefs, serializePrefs, effectiveMotion, PREFS_KEY, DEFAULT_PREFS, type PetPrefs } from "./pets.ts";
 import { MINI_NAME, OUTFITS, OUTFIT_NAME, type MiniPersona } from "@kite/assets";
 import type { PetMenuInfo } from "./PetStage.tsx";
-import { petLowPower, diffTotals, MAX_VISIBLE_TURNS, moreTurns, shouldLoadMore, anchoredTop, totalSteps } from "./perf.ts";
+import { petLowPower, diffTotals, shouldLoadMore, shouldLoadNewer, anchoredTop, anchorShift, totalSteps, windowOf, olderPage, newerPage, LATEST_WINDOW, type TurnWindow } from "./perf.ts";
 import { THEME, WIN_INSET, SPRING, applyTheme, savedTheme, themeName, THEME_KEY, type ThemeName } from "./theme.ts";
 
 type Side = "left" | "right";
@@ -85,8 +85,11 @@ interface UI {
   winW: number; chatH: number; dockH: number; compH: number;
   /** 滚动锚定：stick=贴底跟随新内容；distBottom=当前距底 px；progTop=lerp 上次自己写的 scrollTop（区分程序滚动与用户滚动） */
   stick: boolean; distBottom: number; progTop: number; prevTop: number; scrollRaf: number; scrollLast: number;
-  /** 往上加载更早一页前的滚动量（提交后据此钉住视口，见 perf.ts anchoredTop） */
-  moreAnchor?: { h: number; top: number };
+  /** 回合窗口移动前的视口锚点：id = 视口里第一个回合、y = 它离滚动区顶部的距离（提交后据此钉住视口，见 perf.ts anchorShift）；
+   *  找不到回合元素时退回按距底距离钉（anchoredTop） */
+  moreAnchor?: { id?: string; y: number; h: number; top: number };
+  /** 回到最新：窗口换回最新那页后直接落到底（不从几万像素外逐帧 lerp） */
+  jumpBottom?: boolean;
   /** 上次渲染时“回到底部”按钮在不在（onScroll 只在它翻转时触发渲染） */
   bbShown?: boolean;
 }
@@ -98,12 +101,21 @@ const LAST_MODEL_KEY = "kite.lastModel";
 const ANIM_EVENTS = new Set(["approval.request", "turn.started", "turn.finished", "session.updated", "session.history"]);
 const DEMO = params.has("demo"), REC = params.has("rec"), PERF = params.has("perf"), FPS = params.has("fps");
 
+/** POST /api/session/open（存盘会话恢复进内核）；返回状态与 JSON（解析失败当空对象） */
+const openSessionReq = async (base: string, q: string, sessionId: string): Promise<{ r: Response; j: { error?: string } }> => {
+  const r = await fetch(`${base}/api/session/open${q}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId }) });
+  const j = await r.json().catch(() => ({})) as { error?: string };
+  return { r, j };
+};
+
 export function App() {
   const [s, dispatch] = useReducer(reduce, initial);
   const [, force] = useReducer((x: number) => x + 1, 0);
   const [text, setText] = useState("");
   const [usageOpen, setUsageOpen] = useState(false);
-  const [turnLimit, setTurnLimit] = useState(MAX_VISIBLE_TURNS);
+  /** 回合虚拟滚动窗口（perf.ts TurnWindow）：DOM 里最多挂 MAX_DOM_TURNS 个回合，两头随滚动移动 */
+  const [turnWin, setTurnWin] = useState<TurnWindow>(LATEST_WINDOW);
+  const winRef = useRef(turnWin); winRef.current = turnWin;
   const [skillsOpen, setSkillsOpen] = useState(false);
   /** 技能清单只注入新会话第一条消息一次；恢复旧会话不注入 */
   const skillsInjected = useRef(false);
@@ -268,7 +280,11 @@ export function App() {
     u.scrollRaf = requestAnimationFrame(step);
   };
   /** 恢复贴底跟随（自己发消息 / 点“回到底部”）：平滑滚回底部，之后新内容继续跟随 */
-  const followBottom = () => { u.stick = true; kickScroll(); };
+  const followBottom = () => {
+    u.stick = true;
+    if (winRef.current.end !== undefined) { u.jumpBottom = true; setTurnWin(LATEST_WINDOW); return; } // 翻到很早的地方了：先换回最新那页
+    kickScroll();
+  };
   useEffect(() => () => { if (u.scrollRaf) cancelAnimationFrame(u.scrollRaf); }, []);
 
   /* ---------- 流式 delta 合批：同一帧内的多个 token 只 dispatch 一轮 ---------- */
@@ -485,6 +501,10 @@ export function App() {
     const start = async () => {
       setConn({ state: "connecting" });
       let list: { provider: string; model: string }[] = [], def: { provider: string; model: string } | undefined;
+      // 打开指定会话时，“恢复会话”和“问模型清单”同时发：长会话恢复要读盘几十到上百毫秒，不再排在模型清单后面（feat-1 实测省 ~150ms）
+      const want0 = sid.current || params.get("session") || "";
+      const openP = want0 ? openSessionReq(base, q, want0) : undefined;
+      openP?.catch(() => {}); // 模型清单那步先失败时，这个结果没人等，别报未处理的 rejection
       try {
         const r = await fetch(`${base}/api/models${q}`);
         const j = await r.json().catch(() => ({})) as { models?: { provider: string; model: string }[]; default?: { provider: string; model: string }; canSaveKey?: boolean; error?: string };
@@ -499,8 +519,7 @@ export function App() {
       const want = sid.current || params.get("session") || "";
       if (want) {
         try {
-          const r = await fetch(`${base}/api/session/open${q}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: want }) });
-          const j = await r.json().catch(() => ({})) as { error?: string };
+          const { r, j } = await (want === want0 && openP ? openP : openSessionReq(base, q, want));
           if (closed) return;
           // 旧版内核没有这个接口（404 not found）：退回直接连事件流的老行为
           if (r.ok || j.error === "not found") open(want);
@@ -802,15 +821,35 @@ export function App() {
   useEffect(() => () => clearTimeout(scrollIdle.current), []);
   /** 回合分页：再多渲染更早一页，记下滚动量让提交后钉住视口（App 的 layout effect） */
   const moreRef = useRef(() => {});
-  moreRef.current = () => {
-    if (u.moreAnchor) return;
+  /** 记下视口里第一个回合元素的位置，窗口两头增删后据此钉住 */
+  const captureAnchor = () => {
     const el = scroller.current;
-    if (el) u.moreAnchor = { h: el.scrollHeight, top: el.scrollTop };
-    setTurnLimit((l) => moreTurns(l, sRef.current.turns.length));
+    if (!el) return;
+    const top = el.getBoundingClientRect().top;
+    let id: string | undefined, y = 0;
+    for (const n of el.querySelectorAll<HTMLElement>(".turn[data-tid]")) {
+      const r = n.getBoundingClientRect();
+      if (r.bottom > top) { id = n.dataset.tid; y = r.top - top; break; }
+    }
+    u.moreAnchor = { ...(id ? { id } : {}), y, h: el.scrollHeight, top: el.scrollTop };
   };
+  const moveWindow = (next: (w: TurnWindow, total: number) => TurnWindow) => {
+    if (u.moreAnchor) return;
+    const w = winRef.current, n = next(w, sRef.current.turns.length);
+    if (n.limit === w.limit && n.end === w.end) return;
+    captureAnchor();
+    setTurnWin(n);
+  };
+  moreRef.current = () => moveWindow(olderPage);
   const onMoreTurns = useRef(() => moreRef.current()).current;
-  // 换会话 / 新会话（回合清空）：分页回到初始窗口
-  useEffect(() => { if (!s.turns.length) setTurnLimit(MAX_VISIBLE_TURNS); }, [s.turns.length === 0]);
+  const newerRef = useRef(() => {});
+  newerRef.current = () => moveWindow(newerPage);
+  const onNewerTurns = useRef(() => newerRef.current()).current;
+  const onLatestTurns = useRef(() => { act(); followBottom(); });
+  onLatestTurns.current = () => { act(); followBottom(); };
+  const onLatest = useRef(() => onLatestTurns.current()).current;
+  // 换会话 / 新会话（回合清空）：窗口回到最新一页
+  useEffect(() => { if (!s.turns.length) setTurnWin(LATEST_WINDOW); }, [s.turns.length === 0]);
   /** 倒带二次确认：明说新增文件会被删、历史会截断；倒带前内核自动建安全检查点可撤销 */
   const rewind = (cp: CheckpointInfo) => {
     act();
@@ -1034,9 +1073,14 @@ export function App() {
     if (compRef.current) u.compH = compRef.current.offsetHeight; // 审批卡停在输入框上方，输入框高度不再被它改
     if (apprRef.current) apUi.current.h = apprRef.current.offsetHeight; // 审批卡按内容长高（命令 / diff 预览 / 说明框）
     const el = scroller.current; if (!el) return;
-    if (u.moreAnchor) { // 上面插进了更早一页：保持距底距离，视口里的内容不动
-      const top = anchoredTop(u.moreAnchor.h, u.moreAnchor.top, el.scrollHeight);
+    if (u.jumpBottom) { // 回到最新：换回最新那页后直接落底，之后照常贴底跟随
+      u.jumpBottom = false; u.moreAnchor = undefined; stopScrollAnim();
+      el.scrollTop = el.scrollHeight; u.progTop = el.scrollTop; u.prevTop = el.scrollTop;
+    } else if (u.moreAnchor) { // 窗口两头增删了回合：按视口第一个回合元素钉住，看到的内容不动
+      const a = u.moreAnchor;
       u.moreAnchor = undefined;
+      const node = a.id ? el.querySelector<HTMLElement>(`.turn[data-tid="${CSS.escape(a.id)}"]`) : null;
+      const top = node ? anchorShift(el.scrollTop, a.y, node.getBoundingClientRect().top - el.getBoundingClientRect().top) : anchoredTop(a.h, a.top, el.scrollHeight);
       if (Math.abs(el.scrollTop - top) > 0.5) el.scrollTop = top;
       u.progTop = el.scrollTop; u.prevTop = el.scrollTop;
     }
@@ -1332,12 +1376,15 @@ export function App() {
               if (!was && u.stick) kickScroll();
               const bb = !u.stick && u.distBottom >= BOTTOM_THRESHOLD;
               if (bb !== u.bbShown) { u.bbShown = bb; force(); }
-              if (shouldLoadMore({ scrollTop: el.scrollTop, hidden: s.turns.length - turnLimit, stick: u.stick, pending: !!u.moreAnchor })) onMoreTurns();
+              const tw = windowOf(s.turns.length, turnWin);
+              if (tw.below > 0) u.stick = false; // 窗口不在最新：DOM 底部不是真底部，不贴底跟随
+              if (shouldLoadMore({ scrollTop: el.scrollTop, hidden: tw.above, stick: u.stick, pending: !!u.moreAnchor })) onMoreTurns();
+              else if (shouldLoadNewer({ distBottom: u.distBottom, below: tw.below, pending: !!u.moreAnchor })) onNewerTurns();
             }}
             onWheel={(e) => { if (e.deltaY < 0 && u.stick) { u.stick = false; stopScrollAnim(); } markScrolling(e.currentTarget); }}>
             <div className="thread" style={{ width: cw }}>
-              {/* 长会话窗口化 + 分页：只渲染最近 turnLimit 个回合，往上翻一页页加（perf.ts）；列表单独 memo */}
-              <TurnList turns={s.turns} limit={turnLimit} onMore={onMoreTurns}
+              {/* 长会话虚拟滚动：DOM 里最多 MAX_DOM_TURNS 个回合，窗口随上下翻移动（perf.ts TurnWindow）；列表单独 memo */}
+              <TurnList turns={s.turns} limit={turnWin.limit} end={turnWin.end} onMore={onMoreTurns} onNewer={onNewerTurns} onLatest={onLatest}
                 changes={s.changes} changesAt={s.changesAt} browser={s.browser} waiting={!!s.approval} ui={turnUiRef.current!}
                 onRevert={stableRevert} onView={stableView} onCommit={stableCommit} onFork={stableFork} onBrowser={stableCbs.current!.browser} effort={li} noRevert={s.engine === "codex"} />
             </div>

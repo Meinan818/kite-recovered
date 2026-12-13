@@ -135,7 +135,7 @@ export function App(props: AppProps) {
   useEffect(() => {
     refreshProject();
     if (!props.recent && props.store) {
-      void props.store.list(props.cwd).then((all) => setRecent(all.slice(0, 4).map((s) => ({ title: s.title, at: s.savedAt, turns: s.messages.filter((m) => m.role === "user").length })))).catch(() => {});
+      void props.store.listMeta(props.cwd).then((all) => setRecent(all.slice(0, 4).map((s) => ({ title: s.title, at: s.savedAt, turns: s.userMessages })))).catch(() => {});
     }
   }, []);
 
@@ -216,7 +216,7 @@ export function App(props: AppProps) {
     say(note);
     void kernel.handle({ type: "checkpoint.list", sessionId: snap.id });
     refreshProject();
-    if (props.store) void props.store.list(snap.cwd).then((all) => setRecent(all.slice(0, 4).map((x) => ({ title: x.title, at: x.savedAt, turns: x.messages.filter((m) => m.role === "user").length })))).catch(() => {});
+    if (props.store) void props.store.listMeta(snap.cwd).then((all) => setRecent(all.slice(0, 4).map((x) => ({ title: x.title, at: x.savedAt, turns: x.userMessages })))).catch(() => {});
   };
   /** /fork：分叉当前会话并切过去；原会话保留，文件不回滚 */
   const doFork = async (sid: string, turn?: number) => {
@@ -230,7 +230,7 @@ export function App(props: AppProps) {
   /** /resume：无参数列历史会话；有参数按序号/id 前缀切换 */
   const doResume = async (target?: string) => {
     if (!props.store) { say("演示模式没有历史会话存盘", "error"); return; }
-    const entries = resumeEntries(await props.store.list());
+    const entries = resumeEntries(await props.store.listMeta());
     if (!target) { say(formatResumeList(entries, sessionRef.current)); return; }
     if (state.busy) { say("当前回合还在进行，等它结束或 esc 中断后再切换会话", "error"); return; }
     const hit = pickResume(entries, target);

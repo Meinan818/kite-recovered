@@ -3,12 +3,13 @@
  * 一个会话一个文件：<目录>/<会话id>.json。写入先写临时文件再改名，中途断电不会留下半截文件。
  * 内核不直接依赖它——前端（CLI/桌面）在回合结束时调用 save，想恢复时调用 load/latest。
  */
-import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { ChatMessage } from "@kite/providers";
 import { migrateModelId, normalizeEffort, type Effort, type ModelRef, type PermissionMode, type PlanItem, type SandboxMode, type SessionGoal, type SessionMode } from "@kite/protocol";
 import { verifyFrozen, type FrozenSnapshot, type PendingDelta } from "./cache.ts";
+import { turnStartIndexes } from "./fork.ts";
 
 /** 一份可存盘、可恢复的会话快照 */
 export interface SessionSnapshot {
@@ -49,6 +50,41 @@ export interface SessionSnapshot {
   codexThreadId?: string;
 }
 
+/**
+ * 会话列表用的轻量摘要（侧栏/恢复列表只要这些）：存盘时顺手写 `<id>.meta.json`，
+ * 列表直接读它，不再把每个会话的完整历史读进来 JSON.parse + 冻结快照 sha256 校验一遍
+ * （200 个长会话时侧栏打开要好几秒，见 PROGRESS 用户痛点 12-12 13:57）。
+ * size / mtimeMs = 主文件字节数与修改时刻：别的进程（旧版本）改了主文件没更新摘要时据此发现、重建。
+ */
+export interface SessionMeta {
+  id: string;
+  cwd: string;
+  title: string;
+  savedAt: number;
+  model: ModelRef;
+  /** 回合数（与 fork 回合口径一致：合成注入不算） */
+  turns: number;
+  /** 用户消息条数（CLI 最近会话一栏用） */
+  userMessages: number;
+  forkedFrom?: { sessionId: string; turnIndex?: number };
+  engine?: "kite" | "codex";
+  size: number;
+  mtimeMs: number;
+}
+
+const META_VERSION = 1;
+
+export function metaOf(snap: SessionSnapshot, size: number, mtimeMs: number): SessionMeta {
+  return {
+    id: snap.id, cwd: snap.cwd, title: snap.title, savedAt: snap.savedAt, model: snap.model,
+    turns: turnStartIndexes(snap.messages).length,
+    userMessages: snap.messages.filter((m) => m.role === "user").length,
+    ...(snap.forkedFrom ? { forkedFrom: snap.forkedFrom } : {}),
+    ...(snap.engine ? { engine: snap.engine } : {}),
+    size, mtimeMs,
+  };
+}
+
 /** 从历史里取标题：第一条用户消息的前 40 个字 */
 export function titleOf(messages: ChatMessage[]): string {
   const first = messages.find((m) => m.role === "user");
@@ -70,6 +106,7 @@ export class SessionStore {
 
   private file(id: string) { return join(this.dir, `${id}.json`); }
   private frozenFile(id: string) { return join(this.dir, `${id}.frozen.json`); }
+  private metaFile(id: string) { return join(this.dir, `${id}.meta.json`); }
 
   async save(snap: SessionSnapshot): Promise<void> {
     const prev = this.writes.get(snap.id) ?? Promise.resolve();
@@ -86,8 +123,11 @@ export class SessionStore {
     // 临时文件名带随机后缀：即使两个进程（桌面服务 + CLI standalone）同时存同一会话，
     // 也不会一个把另一个的临时文件 rename 走，留下 ENOENT。
     const tmp = `${this.file(snap.id)}.${randomUUID()}.tmp`;
-    await writeFile(tmp, JSON.stringify(main), "utf8");
+    const body = JSON.stringify(main);
+    await writeFile(tmp, body, "utf8");
     await rename(tmp, this.file(snap.id));
+    const st = await stat(this.file(snap.id));
+    await this.writeMeta(metaOf(snap, st.size, st.mtimeMs));
     if (frozen) {
       const ftmp = `${this.frozenFile(snap.id)}.${randomUUID()}.tmp`;
       await writeFile(ftmp, JSON.stringify(frozen), "utf8");
@@ -96,6 +136,41 @@ export class SessionStore {
       // 这次没冻结快照（还没发过请求）：旧旁车文件删掉，免得 resume 继承过期前缀
       await rm(this.frozenFile(snap.id), { force: true });
     }
+  }
+
+  private async writeMeta(meta: SessionMeta): Promise<void> {
+    const mtmp = `${this.metaFile(meta.id)}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(mtmp, JSON.stringify({ v: META_VERSION, ...meta }), "utf8");
+      await rename(mtmp, this.metaFile(meta.id));
+    } catch { await rm(mtmp, { force: true }).catch(() => {}); /* 摘要写不了不影响存盘本身，列表会回落全量读 */ }
+  }
+
+  /** 读一个会话的摘要：摘要缺失 / 版本不对 / 主文件大小对不上（被旧版本改过）就全量读一次并补写摘要 */
+  async meta(id: string): Promise<SessionMeta | undefined> {
+    let size: number, mtimeMs: number;
+    try { ({ size, mtimeMs } = await stat(this.file(id))); } catch { return undefined; }
+    try {
+      const m = JSON.parse(await readFile(this.metaFile(id), "utf8")) as SessionMeta & { v?: number };
+      if (m.v === META_VERSION && m.id === id && m.size === size && m.mtimeMs === mtimeMs && typeof m.savedAt === "number") {
+        const { v: _v, ...meta } = m;
+        return meta;
+      }
+    } catch { /* 没有或坏了：重建 */ }
+    const snap = await this.load(id);
+    if (!snap) return undefined;
+    const meta = metaOf(snap, size, mtimeMs);
+    await this.writeMeta(meta);
+    return meta;
+  }
+
+  /** 列出会话摘要（最近保存的在前；可只看某个工作目录的）：侧栏 / 恢复列表用，不读完整历史 */
+  async listMeta(cwd?: string): Promise<SessionMeta[]> {
+    let names: string[];
+    try { names = await readdir(this.dir); } catch { return []; }
+    const ids = names.filter((n) => n.endsWith(".json") && !n.endsWith(".frozen.json") && !n.endsWith(".meta.json")).map((n) => n.slice(0, -5));
+    const all = (await Promise.all(ids.map((id) => this.meta(id)))).filter((m): m is SessionMeta => !!m && (!cwd || m.cwd === cwd));
+    return all.sort((a, b) => b.savedAt - a.savedAt);
   }
 
   /** 读一个会话；不存在或文件坏了返回 undefined */
@@ -121,7 +196,7 @@ export class SessionStore {
     try { names = await readdir(this.dir); } catch { return []; }
     const all: SessionSnapshot[] = [];
     for (const n of names) {
-      if (!n.endsWith(".json") || n.endsWith(".frozen.json")) continue; // 旁车文件不是会话
+      if (!n.endsWith(".json") || n.endsWith(".frozen.json") || n.endsWith(".meta.json")) continue; // 旁车文件不是会话
       const s = await this.load(n.slice(0, -5));
       if (s && (!cwd || s.cwd === cwd)) all.push(s);
     }
@@ -129,7 +204,10 @@ export class SessionStore {
   }
 
   /** 某个目录下最近的一次会话（`kite -c` 用） */
-  async latest(cwd: string): Promise<SessionSnapshot | undefined> { return (await this.list(cwd))[0]; }
+  async latest(cwd: string): Promise<SessionSnapshot | undefined> {
+    const first = (await this.listMeta(cwd))[0];
+    return first ? this.load(first.id) : undefined;
+  }
 
   /** 删除会话及其冻结快照；不存在返回 false */
   async remove(id: string): Promise<boolean> {
@@ -137,6 +215,7 @@ export class SessionStore {
     if (!exists) return false;
     await rm(this.file(id), { force: true });
     await rm(this.frozenFile(id), { force: true });
+    await rm(this.metaFile(id), { force: true });
     return true;
   }
 
