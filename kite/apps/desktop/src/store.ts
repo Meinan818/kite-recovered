@@ -3,7 +3,7 @@
  * 做法同 Codex / OpenCode 的前端：事件只追加，界面状态由 reducer 推出，重连补发也安全（按 seq 去重）。
  * 每个动作可带 t（界面时钟，秒）：动画全部“由时间算样子”，所以要记下每件事发生的时刻。
  */
-import { normalizeTurnSummary, type TurnSummary, normalizeEffort, normalizeSessionMode, normalizeSandboxMode, type KiteEvent, StepKind, Effort, PermissionMode, ModelRef, FileChange, PlanItem, SessionMode, UsageTotals, SandboxMode } from "@kite/protocol";
+import { normalizeTurnSummary, normalizeContextBreakdown, type TurnSummary, type ContextBreakdown, normalizeEffort, normalizeSessionMode, normalizeSandboxMode, type KiteEvent, StepKind, Effort, PermissionMode, ModelRef, FileChange, PlanItem, SessionMode, UsageTotals, SandboxMode } from "@kite/protocol";
 import { normalizeGoal, normalizeQueued, type GoalInfo, type SkillInfo } from "./extras.ts";
 
 /** 带时刻的一段（标题、思考原文、终端输出、回答片段都按段出现） */
@@ -52,6 +52,8 @@ export interface Turn {
 export interface Approval { id: string; description: string; command?: string; diff?: string; at: number }
 export interface State {
   lastSeq: number; cwd: string;
+  /** 内核最近一次回的上下文分段（session.context → context.breakdown）；at = 收到的时刻 */
+  context?: { breakdown: ContextBreakdown; at: number };
   /** 会话标题（内核 session.updated/forked 带；分叉会话带分叉标注，旧内核不带则缺席） */
   title?: string; model?: ModelRef; modelAt: number; effort: Effort; permission: PermissionMode;
   /** 跑这个会话的引擎（session.updated 带；缺席 = kite）：审阅面板据此提示 Codex 不支持的操作 */
@@ -288,6 +290,10 @@ export function reduce(s: State, a: Action): State {
     case "usage": return { ...s, usage: { tps: e.tokensPerSecond, cache: e.cacheHitRate, used: e.contextUsed, limit: e.contextLimit,
       ...(e.totals ? { totals: e.totals } : s.usage?.totals ? { totals: s.usage.totals } : {}),
       ...(e.turnTotals ? { turnTotals: e.turnTotals } : s.usage?.turnTotals ? { turnTotals: s.usage.turnTotals } : {}) } };
+    case "context.breakdown": {
+      const b = normalizeContextBreakdown(e.breakdown);
+      return b ? { ...s, context: { breakdown: b, at: t } } : s;
+    }
     case "turn.finished": {
       const ap = s.approval;
       const isActive = !s.activeTurnId || s.activeTurnId === e.turnId;

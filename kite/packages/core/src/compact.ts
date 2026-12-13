@@ -42,7 +42,8 @@ export function cutIndex(messages: ChatMessage[], keep = KEEP_USER_TURNS): numbe
   const users = messages.flatMap((m, i) => (m.role === "user" && !isSummary(m) ? [i] : []));
   return users.length > keep ? users[users.length - keep]! : 0;
 }
-const isSummary = (m: ChatMessage) => m.role === "user" && typeof m.content === "string" && m.content.startsWith(SUMMARY_PREFIX);
+/** 是不是压缩生成的交接摘要（上下文分段 /context 也用） */
+export const isSummary = (m: ChatMessage) => m.role === "user" && typeof m.content === "string" && m.content.startsWith(SUMMARY_PREFIX);
 
 /** 把消息渲染成给总结用的纯文本，工具输出只留头尾，避免总结请求自己也爆 */
 export function renderForSummary(messages: ChatMessage[], maxChars = 60000): string {

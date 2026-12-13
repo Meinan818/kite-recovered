@@ -136,7 +136,9 @@ export type Command =
    * turnIndex 是回合序号（0 起，用户原话开的回合；合成注入不算），缺席 = 整段复制。
    * 成功时 handle 返回新 sessionId；回合越界/原会话忙时发 error notice 并返回 undefined。
    */
-  | { type: "session.fork"; sessionId: string; turnIndex?: number };
+  | { type: "session.fork"; sessionId: string; turnIndex?: number }
+  /** 上下文分段（/context）：内核回一条 context.breakdown（只读，不改会话） */
+  | { type: "session.context"; sessionId: string };
 
 /** 子 agent 模式：explore 只读探索（读/搜/网页），general 通用（可改文件、跑命令，沿用主会话权限） */
 export type AgentMode = "explore" | "general";
@@ -220,6 +222,8 @@ export type KiteEvent = Base & (
   | { type: "agent.finished"; agentId: string; status: Exclude<AgentStatus, "running">; summary: string; durationMs: number }
   /** 检查点清单（新到旧）：checkpoint.list / create / rewind 后发，前端据此画列表 */
   | { type: "checkpoints.updated"; checkpoints: CheckpointInfo[] }
+  /** session.context 的回答：上下文各段占多少（见 context-breakdown.ts） */
+  | { type: "context.breakdown"; breakdown: ContextBreakdown }
   /** 倒带完成：恢复/删除/保留计数 + 历史怎么处理的（截断 / 恢复快照 / 分支不一致重置） */
   | { type: "checkpoint.rewound"; checkpointId: string; safetyCheckpointId?: string; restored: number; deleted: number; kept: number; history: "truncated" | "restored" | "reset" }
 );
@@ -291,4 +295,6 @@ export type KiteEventType = KiteEvent["type"];
 export interface Goal { goalId: string; title: string; status: "active" | "paused" | "done"; sessionIds: string[] }
 export * from "./items.ts";
 export * from "./turn-summary.ts";
+export * from "./context-breakdown.ts";
+import type { ContextBreakdown } from "./context-breakdown.ts";
 import type { TurnSummary } from "./turn-summary.ts";

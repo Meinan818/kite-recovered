@@ -4949,3 +4949,31 @@ html.kite-electron .kset-nav .kset-back { -webkit-app-region: no-drag; }
 .tail-p.warn { color: var(--accent); }
 .tail-p.warn > svg { color: var(--accent); }
 .tail + .turnacts { margin-top: 2px; }
+
+/* ---------- 上下文分段面板（/context）：纯色实底、灰阶分段，快到压缩线才用点缀橙；进场只动 transform/opacity ---------- */
+.ctxp { margin: 8px 2px 0; padding: 12px 14px 12px; border-radius: var(--r-md); background: var(--s1); border: 1px solid var(--line-2); font-size: 12.5px; color: var(--t2); animation: km-in 160ms var(--ease-out) both; }
+.ctxp-hd { display: flex; align-items: center; gap: 7px; height: 22px; color: var(--t3); }
+.ctxp-t { color: var(--t1); font-weight: 500; font-size: 13px; }
+.ctxp-n { font: 12px var(--mono); color: var(--t2); font-variant-numeric: tabular-nums; }
+.ctxp-n i { font-style: normal; color: var(--t4); margin-left: 6px; }
+.ctxp-n.hot, .ctxp-n.hot i { color: var(--accent); }
+.ctxp-x { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 6px; color: var(--t4); transition: background-color 0.12s, color 0.12s; }
+.ctxp-x:hover { background: var(--s2); color: var(--t1); }
+.ctxp-empty { padding: 10px 0 4px; color: var(--t4); }
+.ctxp-bar { position: relative; display: flex; gap: 2px; height: 10px; margin: 10px 0 12px; border-radius: 6px; background: var(--s2); overflow: hidden; }
+.ctxp-bar > span { height: 100%; flex: none; }
+.ctxp-bar > em { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--t4); opacity: 0.7; }
+.ctxp-rows { display: grid; gap: 3px; }
+.ctxp-r { display: grid; grid-template-columns: 10px 1fr auto 56px; align-items: center; gap: 8px; height: 22px; }
+.ctxp-r > b { width: 8px; height: 8px; }
+.ctxp-r.free > b { background: var(--s2); box-shadow: inset 0 0 0 1px var(--line-3); }
+.ctxp-r .l { color: var(--t2); }
+.ctxp-r .v { font: 12px var(--mono); color: var(--t1); text-align: right; font-variant-numeric: tabular-nums; }
+.ctxp-r .p { font: 12px var(--mono); color: var(--t4); text-align: right; font-variant-numeric: tabular-nums; }
+.ctxp-r.free .l, .ctxp-r.free .v { color: var(--t3); }
+.ctxp-ft { display: flex; flex-direction: column; gap: 2px; margin-top: 10px; font-size: 11.5px; line-height: 16px; color: var(--t4); }
+.ctxp-act { display: flex; align-items: center; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line-2); font-size: 12px; color: var(--t3); }
+.ctxp-act .hot { color: var(--accent); }
+.ctxp-btn { height: 24px; padding: 0 10px; border-radius: 6px; background: var(--s2); color: var(--t1); font-size: 12px; transition: background-color 0.12s; }
+.ctxp-btn:hover { background: var(--s3); }
+.vial { cursor: pointer; }

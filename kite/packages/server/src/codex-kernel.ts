@@ -19,7 +19,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { resolve as resolvePath } from "node:path";
-import { TurnFacts, historyEvent, historyTurnsOf, pageOf, type HistoryPage, titleOf, cleanSessionTitle, latestThoughtTitle, type Listener, type SessionSnapshot } from "@kite/core";
+import { TurnFacts, contextBreakdown, contextLimitForModel, historyEvent, historyTurnsOf, pageOf, type HistoryPage, titleOf, cleanSessionTitle, latestThoughtTitle, type Listener, type SessionSnapshot } from "@kite/core";
 import { migrateModelId, normalizeEffort, normalizeSandboxMode, type Command, type Effort, type FileChange, type KiteEvent, type ModelRef, type PermissionMode, type SandboxMode, type StepKind } from "@kite/protocol";
 import type { ChatMessage } from "@kite/providers";
 
@@ -81,6 +81,8 @@ interface CSession {
   queue: string[];
   /** 本回合账本（读/改/验证/用时）→ turn.finished.summary，口径同自研引擎 */
   facts?: TurnFacts;
+  /** codex 上一次报的上下文用量与窗口（/context 用） */
+  ctx?: { used: number; limit: number };
 }
 
 /** Kite 权限档 → codex approvalPolicy */
@@ -214,6 +216,15 @@ export class CodexKernel {
       case "sandbox.set": s.sandboxMode = normalizeSandboxMode(cmd.mode); this.emit(s, { type: "sandbox.updated", mode: s.sandboxMode }); this.emitSettings(s); return;
       // 界面每回合结束会自动要检查点清单：Codex 会话没有 Kite 检查点，静默回空表，不刷提示
       case "checkpoint.list": this.emit(s, { type: "checkpoints.updated", checkpoints: [] }); return;
+      case "session.context": {
+        // Codex 的系统提示、工具定义、AGENTS.md 拼在 Codex 进程内部，Kite 看不到字节：只给对话历史这一段 + 真实用量
+        const b = contextBreakdown({ systemPrompt: "", tools: [], messages: s.messages, limit: s.ctx?.limit ?? contextLimitForModel(s.model.model), measured: s.ctx?.used });
+        this.emit(s, { type: "context.breakdown", breakdown: {
+          ...b, parts: b.parts.filter((p) => p.key === "history"),
+          note: "Codex 引擎：系统提示、工具定义和 AGENTS.md 在 Codex 内部拼装，拿不到分段，只列对话历史；已用取 Codex 上报的真实值",
+        } });
+        return;
+      }
       default:
         this.emit(s, { type: "notice", level: "info", text: `Codex 引擎暂不支持「${UNSUPPORTED[cmd.type] ?? cmd.type}」。需要的话在 设置 → 模型与引擎 切回 Kite 自研，再开新对话。` });
         return;
@@ -322,6 +333,7 @@ export class CodexKernel {
       case "thread/tokenUsage/updated": {
         const u = p.tokenUsage; if (!u?.last) return;
         const input = Number(u.last.inputTokens) || 0, cached = Number(u.last.cachedInputTokens) || 0;
+        s.ctx = { used: input + (Number(u.last.outputTokens) || 0), limit: Number(u.modelContextWindow) || 128_000 };
         this.emit(s, {
           type: "usage", tokensPerSecond: 0, cacheHitRate: input ? cached / input : 0,
           contextUsed: input + (Number(u.last.outputTokens) || 0), contextLimit: Number(u.modelContextWindow) || 128_000,

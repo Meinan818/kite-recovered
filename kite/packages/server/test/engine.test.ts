@@ -102,6 +102,14 @@ test("Codex 正常一轮：思考 → 命令 → 审批 → 输出 → 回答 �
     assert.equal(done.summary.reads, 1); assert.equal(done.summary.edits, 0); assert.equal(done.summary.verification, "none");
     assert.ok(done.summary.durationMs >= 0);
     assert.ok(types.indexOf("turn.started") < types.indexOf("approval.request") && types.indexOf("approval.request") < types.indexOf("turn.finished"));
+    // /context：Codex 只给对话历史一段 + 说明，已用取 Codex 上报的真实值
+    await router.handle({ type: "session.context", sessionId: id });
+    const cb = events.find((e) => e.type === "context.breakdown" && e.sessionId === id);
+    assert.ok(cb && cb.type === "context.breakdown");
+    assert.deepEqual(cb.breakdown.parts.map((p) => p.key), ["history"]);
+    assert.ok(cb.breakdown.parts[0]!.tokens > 0);
+    assert.ok((cb.breakdown.measured ?? 0) > 0 && cb.breakdown.limit > 0);
+    assert.match(cb.breakdown.note ?? "", /Codex/);
     // 存盘：引擎与线程 id 跟着走，历史有一问一答
     const snap = router.snapshot(id);
     assert.equal(snap.engine, "codex");

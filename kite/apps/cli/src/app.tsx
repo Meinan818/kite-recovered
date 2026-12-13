@@ -9,7 +9,7 @@ import { agentsMdFiles } from "@kite/core";
 import { formatStatus } from "./status.ts";
 import type { CheckpointInfo, Command, Effort, KiteEvent, ModelRef, PermissionMode } from "@kite/protocol";
 import { parseSlash, suggest, COMMANDS } from "./slash.ts";
-import { reduce, initialState, addUserMessage, addNotice, clearEntries, restoreEntries, resolveApproval, formatUsage, type UiState } from "./state.ts";
+import { reduce, initialState, addUserMessage, addNotice, wantContext, clearEntries, restoreEntries, resolveApproval, formatUsage, type UiState } from "./state.ts";
 import { expandMentions, suggestFiles, completeMention } from "./mentions.ts";
 import { drawScreen, toAnsiLines, makeChalk, phaseOf, type RecentSession, type ScreenModel } from "./screen/index.ts";
 import { gatherProject, type ProjectInfo } from "./project.ts";
@@ -68,12 +68,13 @@ type Action =
   | { type: "event"; e: KiteEvent } | { type: "user"; text: string } | { type: "notice"; text: string; level?: "info" | "error" }
   | { type: "clear" } | { type: "restore"; messages: { role: string; content?: string; toolCalls?: unknown[] }[] } | { type: "approved"; id: string }
   /** 切到另一个会话（/resume、/fork）：状态整表重置再按存盘历史重画，旧会话的步骤/改动不串过来 */
-  | { type: "switch"; snap: SessionSnapshot };
+  | { type: "switch"; snap: SessionSnapshot } | { type: "want-context" };
 const rootReducer = (s: UiState, a: Action): UiState => {
   if (a.type === "switch") {
     const base = restoreEntries(initialState(a.snap.cwd), a.snap.messages);
     return { ...base, sessionId: a.snap.id, title: a.snap.title, model: a.snap.model, effort: a.snap.effort, permission: a.snap.permission, mode: a.snap.mode ?? "normal", sandbox: a.snap.sandboxMode ?? "workspace-write" };
   }
+  if (a.type === "want-context") return wantContext(s);
   return a.type === "event" ? reduce(s, a.e) : a.type === "approved" ? resolveApproval(s, a.id) : a.type === "user" ? addUserMessage(s, a.text) : a.type === "clear" ? clearEntries(s) : a.type === "restore" ? restoreEntries(s, a.messages) : addNotice(s, a.text, a.level);
 };
 
@@ -270,6 +271,11 @@ export function App(props: AppProps) {
         say(formatStatus(state, { agentsMd, ...(mcp ? { mcp } : {}), kernel: props.onLink ? "shared" : "standalone" }));
         break;
       }
+      case "context":
+        // 分段由内核算（系统提示用冻结的那份、工具按本会话可用的），回来是 context.breakdown 事件
+        dispatch({ type: "want-context" });
+        cmd({ type: "session.context", sessionId: sid });
+        break;
       case "toggle-diff": setShowDiff((v) => !v); break;
       case "undo": cmd({ type: "changes.revert", sessionId: sid }); break;
       case "compact":

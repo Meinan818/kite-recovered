@@ -125,3 +125,23 @@ test("回合尾一行：turn.finished.summary 存到回合上（坏数据丢掉�
   s2 = reduce(s2, ev({ type: "turn.finished", turnId: "t2", reason: "done", summary: { reads: 1 } }));
   assert.equal(s2.turns[0]!.summary, undefined);
 });
+
+test("上下文分段：context.breakdown 存进状态（坏数据丢）；ContextPanel 画每段一行 + 剩余，过 80% 标 hot，Codex 不给压缩按钮", async () => {
+  const React = await import("react");
+  (globalThis as { React?: unknown }).React = React;
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { ContextPanel } = await import("../src/ContextPanel.tsx");
+  seq = 0;
+  const b = { limit: 100_000, measured: 85_000, parts: [{ key: "system", tokens: 2000 }, { key: "tools", tokens: 5000 }, { key: "agents", tokens: 800 }, { key: "history", tokens: 70_000 }, { key: "summary", tokens: 3000 }] };
+  let s = reduce(initial, ev({ type: "context.breakdown", breakdown: b }));
+  assert.deepEqual(s.context?.breakdown, b);
+  assert.equal(reduce(initial, ev({ type: "context.breakdown", breakdown: { parts: [] } })).context, undefined);
+  const html = renderToStaticMarkup(React.createElement(ContextPanel, { breakdown: s.context!.breakdown, onClose: () => {}, onCompact: () => {} }));
+  for (const l of ["系统提示", "工具定义", "AGENTS.md", "对话历史", "压缩摘要", "剩余", "85.0k / 100k", "15.0k", "压缩上下文", "快到自动压缩线了"]) assert.ok(html.includes(l), l);
+  assert.match(html, /class="ctxp-n hot"/);
+  assert.doesNotMatch(html, /backdrop-filter|blur/);
+  const codex = renderToStaticMarkup(React.createElement(ContextPanel, { breakdown: { limit: 1000, parts: [{ key: "history", tokens: 10 }], note: "Codex 说明" }, onClose: () => {} }));
+  assert.ok(codex.includes("Codex 说明")); assert.ok(!codex.includes("压缩上下文")); assert.ok(!codex.includes("hot"));
+  const empty = renderToStaticMarkup(React.createElement(ContextPanel, { loading: true, onClose: () => {} }));
+  assert.ok(empty.includes("正在统计"));
+});

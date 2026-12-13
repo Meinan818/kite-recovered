@@ -24,6 +24,7 @@ import { Icon, Canvas, Rich, prettyModel, PERMISSION_LABEL, basename } from "./u
 import { Elapsed } from "./Elapsed.tsx";
 import { drawMeter, drawMini, drawLogo, drawCursor, drawVial } from "./pixels.ts";
 import { TurnList, InlineDiff, CODEX_NO_REVERT } from "./Thread.tsx";
+import { ContextPanel } from "./ContextPanel.tsx";
 import { Counts } from "./DiffCard.tsx";
 import { APPROVAL_OPTIONS } from "./process.ts";
 import { Panel, type TabIx } from "./Panel.tsx";
@@ -125,6 +126,10 @@ export function App() {
   const [, force] = useReducer((x: number) => x + 1, 0);
   const [text, setText] = useState("");
   const [usageOpen, setUsageOpen] = useState(false);
+  /** 上下文分段面板（/context）：开着时回合结束自动刷新 */
+  const [ctxOpen, setCtxOpen] = useState(false);
+  const ctxOpenRef = useRef(false);
+  ctxOpenRef.current = ctxOpen;
   /** 回合虚拟滚动窗口（perf.ts TurnWindow）：DOM 里最多挂 MAX_DOM_TURNS 个回合，两头随滚动移动 */
   const [turnWin, setTurnWin] = useState<TurnWindow>(LATEST_WINDOW);
   const winRef = useRef(turnWin); winRef.current = turnWin;
@@ -482,7 +487,7 @@ export function App() {
     // 回合结束刷新检查点清单（本回合开始建的那个要能立刻倒带）
     if (e.type === "turn.finished" && !DEMO && sid.current) send({ type: "checkpoint.list", sessionId: sid.current });
     if (e.type === "changes.updated") { changesRef.current = e.files; refreshTree(); }
-    if (e.type === "turn.finished") { refreshTree(); maybeAutoVerify(e.reason); }
+    if (e.type === "turn.finished") { refreshTree(); maybeAutoVerify(e.reason); if (ctxOpenRef.current) askContext(); }
   };
   const demoEmit = (e: Timed["e"], at = now()) => onEvent({ sessionId: "demo", seq: ++u.seq, at: Date.now(), ...e } as KiteEvent, at);
   const pump = () => {
@@ -609,6 +614,18 @@ export function App() {
       .catch(() => {});
   }, [s.cwd]);
 
+  /** 打开/刷新上下文分段：演示模式按演示会话现编一份（数据都是模拟的） */
+  const askContext = () => {
+    if (DEMO) {
+      const limit = sRef.current.usage?.limit ?? 128000;
+      const hist = sRef.current.turns.reduce((n, x) => n + 40 + x.answer.length + x.steps.length * 900, 0);
+      demoEmit({ type: "context.breakdown", breakdown: { limit, parts: [
+        { key: "system", tokens: 2140 }, { key: "tools", tokens: 5310 }, { key: "agents", tokens: 1750 }, { key: "history", tokens: hist }, { key: "summary", tokens: 0 }] } });
+      return;
+    }
+    if (sid.current) send({ type: "session.context", sessionId: sid.current });
+  };
+  const toggleContext = () => setCtxOpen((v) => { if (!v) askContext(); return !v; });
   const send = (c: Command) => {
     if (!api.current) { if (!DEMO) toast("还没连上内核，这条指令没发出去", true); return; }
     void api.current.send(c).catch((e) => toast(`指令没发出去：${e instanceof Error ? e.message : e}`, true));
@@ -1340,6 +1357,7 @@ export function App() {
     { id: "c-model", group: "命令", title: "切换模型", sub: model, icon: "model", run: () => openMenu() },
     { id: "c-settings", group: "命令", title: "设置", sub: "通用 / 模型与引擎 / 权限 / 外观与桌宠", icon: "gear", kbd: ["Ctrl", ","], run: () => openSettings() },
     { id: "c-effort", group: "命令", title: "思考强度", sub: LEVELS[li]![0], icon: "lightning", kbd: ["Tab"], run: () => openPop() },
+    { id: "c-context", group: "命令", title: "上下文分段", sub: "/context · 系统提示/工具/AGENTS.md/历史/摘要各占多少", icon: "stack", run: () => { if (!ctxOpenRef.current) toggleContext(); else askContext(); } },
     { id: "c-compact", group: "命令", title: "压缩上下文", sub: "手动 /compact", icon: "file", run: () => { if (DEMO) toast("演示模式不能压缩"); else send({ type: "session.compact", sessionId: sid.current }); } },
     { id: "c-pets", group: "命令", title: "桌宠设置", sub: "设置 → 外观与桌宠", icon: "palette", run: () => openSettings("appearance", "pets") },
     { id: "c-theme", group: "命令", title: u.theme.name === "dark" ? "切到浅色主题" : "切到深色主题", icon: u.theme.name === "dark" ? "sun" : "moon", run: () => setTimeout(flipTheme, 200) },
@@ -1574,7 +1592,7 @@ export function App() {
                 onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false); }}
                 onDrop={(e) => { if (!e.dataTransfer.files.length) return; e.preventDefault(); setDragOver(false); void addAttachments(e.dataTransfer.files); }}>
                 {/* 上下文试管：输入框左侧内沿一根细液面（替代上下文环） */}
-                <span className="vial" title={s.usage ? `上下文 ${Math.round(ctxPct)}% · ${s.usage.used.toLocaleString()} / ${s.usage.limit.toLocaleString()} tok · 到 80% 自动压缩` : "上下文 0%"}>
+                <span className="vial" role="button" tabIndex={-1} onClick={toggleContext} title={"点开看上下文分段 · " + (s.usage ? `上下文 ${Math.round(ctxPct)}% · ${s.usage.used.toLocaleString()} / ${s.usage.limit.toLocaleString()} tok · 到 80% 自动压缩` : "上下文 0%")}>
                   <Canvas w={14} h={Math.max(24, u.compH - 20)} draw={(x) => drawVial(x, 14, Math.max(24, u.compH - 20), t, ctxPct / 100, busy)} deps={ctxPct > 0 ? [t, ctxPct, busy] : NO_DEPS} />
                 </span>
                 <div className="cin">
@@ -1624,6 +1642,11 @@ export function App() {
                 </div>
               </div>
             </div>
+            {ctxOpen && (
+              <ContextPanel breakdown={s.context?.breakdown} loading={!s.context}
+                onClose={() => setCtxOpen(false)}
+                onCompact={s.engine === "codex" ? undefined : () => { if (DEMO) toast("演示模式不能压缩"); else send({ type: "session.compact", sessionId: sid.current }); }} />
+            )}
             {usageOpen && s.usage?.totals && (
               <div className="foot" style={{ opacity: footOpacity, flexWrap: "wrap", rowGap: 2 }}>
                 {s.usage.turnTotals && s.usage.turnTotals.calls !== s.usage.totals.calls && <span>{usageLine("本回合", s.usage.turnTotals)}</span>}
@@ -1646,6 +1669,7 @@ export function App() {
             )}
             <div className="foot footctl" style={{ opacity: footOpacity }}>
               <span><b>{s.usage ? s.usage.tps.toFixed(1) : "—"}</b> tok/s</span><span>缓存 <b>{s.usage ? Math.round(s.usage.cache * 100) : 0}%</b></span>
+              <button className={"fx petpill" + (ctxOpen ? " on" : "")} title="上下文分段（/context）：系统提示/工具/AGENTS.md/历史/摘要各占多少" onClick={toggleContext}>上下文 <b>{s.usage ? Math.round(ctxPct) : 0}%</b></button>
               {s.usage?.totals && <button className="fx petpill" title="点击展开/收起用量累计（花费为峰谷价估算）" onClick={() => setUsageOpen((v) => !v)}>累计 ↓<b>{s.usage.totals.outputTokens.toLocaleString()}</b>{s.usage.totals.costUsd !== undefined ? <> · <b>${s.usage.totals.costUsd < 0.01 ? s.usage.totals.costUsd.toFixed(4) : s.usage.totals.costUsd.toFixed(2)}</b></> : ""}</button>}
               <span className="grow" />
               {s.mode === "plan" && s.planProposed && !busy && <>

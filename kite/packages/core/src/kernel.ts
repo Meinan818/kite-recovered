@@ -20,6 +20,8 @@ import { forkMessages, forkTitleOf, turnStartIndexes } from "./fork.ts";
 import { historyEvent, historyTurnsOf, pageOf, type HistoryPage } from "./history.ts";
 import { planTool, PLAN_TOOL, enterPlan, leavePlan, rejectPlan, inheritPlan } from "./plan.ts";
 import { contextLimitForModel } from "./model-limit.ts";
+import { contextBreakdown } from "./context.ts";
+import { systemPrompt } from "./prompt.ts";
 import { appendCacheLedger, sealFrozen, verifyFrozen } from "./cache.ts";
 import { compactMessages, compactPolicy, cutIndex } from "./compact.ts";
 import { ToolRegistry as Registry } from "@kite/tools";
@@ -359,6 +361,18 @@ export class Kernel implements KernelLike {
       }
       case "session.compact": {
         await this.manualCompact(s);
+        return;
+      }
+      case "session.context": {
+        // 只读：用冻结的系统提示（还没冻结就现拼一份，不写回会话，免得提前冻结）
+        const breakdown = contextBreakdown({
+          systemPrompt: s.promptCache ?? systemPrompt(s.cwd, { permission: s.permission }),
+          tools: this.registryFor(s).specs(),
+          messages: s.messages,
+          limit: this.opts.contextLimit ?? contextLimitForModel(s.model.model),
+          measured: s.contextUsed,
+        });
+        this.emit(s, { type: "context.breakdown", breakdown });
         return;
       }
     }

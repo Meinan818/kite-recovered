@@ -14,6 +14,7 @@ export {
 } from "./sandbox.ts";
 export { ChangeTracker } from "./changes.ts";
 export { TurnFacts, readKeyOf } from "./turn-facts.ts";
+export { contextBreakdown, IMAGE_TOKENS, type ContextInput } from "./context.ts";
 export { CheckpointManager, DEFAULT_CHECKPOINT_LIMITS, type CheckpointLimits, type CheckpointManifest, type RewindOutcome } from "./checkpoint.ts";
 export { newSession, type Session } from "./session.ts";
 export { systemPrompt, describePermission, describeShell, FIXED_PROMPT, permissionDeltaText, renderAppendixDelta, type SystemPromptOptions } from "./prompt.ts";

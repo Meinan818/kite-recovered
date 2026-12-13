@@ -5,7 +5,7 @@
  * v2 新增：计划（plan）、命令实时输出（out）、输出速度流水（flow，画速度图用）、
  * 本回合工具调用计数（turn）、回合完成汇总条（done 条目）、带行号的 diff。
  */
-import { normalizeEffort, normalizeTurnSummary, type TurnSummary, normalizeSessionMode, normalizeSandboxMode, type KiteEvent, StepKind, FileChange, ModelRef, Effort, PermissionMode, PlanItem, SessionMode, UsageTotals, SandboxMode } from "@kite/protocol";
+import { normalizeEffort, normalizeTurnSummary, normalizeContextBreakdown, type TurnSummary, type ContextBreakdown, normalizeSessionMode, normalizeSandboxMode, type KiteEvent, StepKind, FileChange, ModelRef, Effort, PermissionMode, PlanItem, SessionMode, UsageTotals, SandboxMode } from "@kite/protocol";
 import { normalizeGoal, normalizeQueued, type GoalInfo } from "./extras.ts";
 import { isTurnStartMessage } from "@kite/core";
 
@@ -61,12 +61,16 @@ export type Entry =
   | { kind: "notice"; level: "info" | "error"; text: string }
   /** 计划第一次出现的位置：对话流里整块列一次，之后只在侧栏推进 */
   | { kind: "plan" }
+  /** /context：上下文各段占多少（内核 context.breakdown） */
+  | { kind: "context"; breakdown: ContextBreakdown }
   | DoneSummary;
 
 export interface ToolCounts { read: number; search: number; edit: number; run: number }
 
 export interface UiState {
   sessionId?: string;
+  /** 发过 /context、等内核回 context.breakdown（共享内核里别的界面要的分段不刷到这里） */
+  contextWanted?: boolean;
   /** 后台子 agent 的标题（agentId → 标题），完成提示用 */
   agentTitles?: Record<string, string>;
   cwd: string;
@@ -247,6 +251,9 @@ export function sessionTitle(text: string): string {
 }
 
 /** 界面自己要说的话（斜杠命令的结果、帮助），不经过内核 */
+/** /context 发出：等内核回分段 */
+export const wantContext = (s: UiState): UiState => ({ ...s, contextWanted: true });
+
 export function addNotice(s: UiState, text: string, level: "info" | "error" = "info"): UiState {
   return { ...s, entries: [...s.entries, { kind: "notice", level, text }] };
 }
@@ -432,6 +439,11 @@ export function reduce(s: UiState, e: KiteEvent): UiState {
         });
       }
       return { ...s, entries, busy: false, approval: undefined, finishedAt: e.at };
+    }
+    case "context.breakdown": {
+      if (!s.contextWanted) return s;
+      const b = normalizeContextBreakdown(e.breakdown);
+      return { ...s, contextWanted: false, entries: b ? [...s.entries, { kind: "context", breakdown: b }] : s.entries };
     }
     // 后台子 agent：先用一行提示表示（完整卡片留给后续界面）
     case "agent.started":

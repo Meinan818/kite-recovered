@@ -9,7 +9,7 @@ import type { Entry, StepEntry, DiffLine, DoneSummary } from "../state.ts";
 import { outputProgress, testsPassed } from "../state.ts";
 import { S, spin, liveTitle, ratio } from "./common.ts";
 import type { ScreenModel } from "./model.ts";
-import { turnSummaryParts, type TurnSummary } from "@kite/protocol";
+import { turnSummaryParts, contextUsedOf, contextEstimated, fmtTokens, pctOf, CONTEXT_PART_LABEL, type TurnSummary, type ContextBreakdown, type ContextPartKey } from "@kite/protocol";
 import { sidebarWidth } from "./model.ts";
 
 export interface Row {
@@ -110,6 +110,7 @@ export function buildRows(m: ScreenModel, width: number): Row[] {
         break;
       }
       case "done": doneRows(row, e, m, i === lastIdx); break;
+      case "context": gap(); contextRows(row, e.breakdown, width); row(); break;
       case "step": {
         // 探索组：连续的读/搜步骤收成一组
         if (e.stepKind === "read" || e.stepKind === "search") {
@@ -286,6 +287,32 @@ function doneRows(row: (s?: Seg[], o?: Omit<Row, "segs">) => void, e: DoneSummar
   row(segs, { slab: "mid", done: a });
   if (e.summary) row(turnTailSegs(e.summary), { slab: "mid", done: a });
   row([], { slab: "bot", done: a });
+}
+
+/** /context 分段：一条按比例着色的格子条 + 每段一行（灰阶分层；快到自动压缩线才用点缀橙） */
+const CTX_COLOR: Record<ContextPartKey, string> = { system: C.t2, tools: "#85858f", agents: "#5c5c66", history: C.t1, summary: "#44444d" };
+export function contextRows(row: (s?: Seg[], o?: Omit<Row, "segs">) => void, b: ContextBreakdown, width: number) {
+  const used = contextUsedOf(b), free = Math.max(0, b.limit - used);
+  const hot = b.limit > 0 && used / b.limit >= 0.8;
+  row([S("●", hot ? C.ac : C.t1), S(" 上下文", C.t1, { b: true }), S(`  ${fmtTokens(used)} / ${fmtTokens(b.limit)}`, hot ? C.ac : C.t2), S(`（${pctOf(used, b.limit)}）`, C.t3), S(b.measured !== undefined ? "  已用取上一次请求的真实值" : "  估算", C.t4)]);
+  const W = Math.max(10, Math.min(56, width - 8));
+  const bar: Seg[] = [];
+  let usedCells = 0;
+  for (const p of b.parts) {
+    const n = b.limit > 0 ? Math.min(W - usedCells, Math.max(p.tokens > 0 ? 1 : 0, Math.round((p.tokens / b.limit) * W))) : 0;
+    if (n > 0) { bar.push(S("█".repeat(n), CTX_COLOR[p.key])); usedCells += n; }
+  }
+  if (W - usedCells > 0) bar.push(S("·".repeat(W - usedCells), C.t5));
+  row(bar, { indent: 2 });
+  const lw = Math.max(...b.parts.map((p) => textWidth(CONTEXT_PART_LABEL[p.key])), 4);
+  const line = (dot: Seg, label: string, tokens: number) =>
+    row([dot, S(" " + label + " ".repeat(Math.max(0, lw - textWidth(label))), C.t2), S(fmtTokens(tokens).padStart(8), C.t1), S(pctOf(tokens, b.limit).padStart(8), C.t3)], { indent: 2 });
+  for (const p of b.parts) line(S("■", CTX_COLOR[p.key]), CONTEXT_PART_LABEL[p.key], p.tokens);
+  line(S("·", C.t4), "剩余", free);
+  const est = contextEstimated(b);
+  if (b.measured !== undefined && Math.abs(b.measured - est) > Math.max(2000, b.measured * 0.25))
+    wrapSegs([S(`分段按字数估算（合计 ${fmtTokens(est)}），和真实值有出入属正常`, C.t4)], width - 6).forEach((l) => row(l, { indent: 2 }));
+  if (b.note) wrapSegs([S(b.note, C.t4)], width - 6).forEach((l) => row(l, { indent: 2 }));
 }
 
 /** 回合尾一行（同桌面措辞）：读 3 · 改 2 · ✓ 已验证 · 12s；未验证/没过用点缀橙，其余灰 */
