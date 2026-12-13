@@ -22,6 +22,7 @@ import { resolve as resolvePath } from "node:path";
 import { historyTurnsOf, titleOf, cleanSessionTitle, latestThoughtTitle, type Listener, type SessionSnapshot } from "@kite/core";
 import { migrateModelId, normalizeEffort, normalizeSandboxMode, type Command, type Effort, type FileChange, type KiteEvent, type ModelRef, type PermissionMode, type SandboxMode, type StepKind } from "@kite/protocol";
 import type { ChatMessage } from "@kite/providers";
+import { evaluateCommand, suggestRules, addRules, matchDangerous, type CommandRule } from "@kite/tools";
 
 /** 去掉 Base 字段的事件草稿 */
 type Draft = KiteEvent extends infer E ? E extends KiteEvent ? Omit<E, "sessionId" | "seq" | "at"> : never : never;
@@ -78,6 +79,8 @@ interface CSession {
   approvals: Map<string, PendingApproval>;
   /** 本会话“都允许”过的审批类别 */
   alwaysAllow: Set<"command" | "file">;
+  /** 命令前缀规则（@kite/tools exec-policy）：命令的“总是允许”记在这里 */
+  commandRules: CommandRule[];
   queue: string[];
 }
 
@@ -222,7 +225,7 @@ export class CodexKernel {
   private newSession(id: string, cwd: string, model: ModelRef, effort: Effort): CSession {
     return {
       id, cwd, model, effort, permission: "ask", sandboxMode: "workspace-write", messages: [], log: [], seq: 0, answer: "",
-      steps: new Map(), answerStreamed: new Set(), changes: new Map(), approvals: new Map(), alwaysAllow: new Set(), queue: [],
+      steps: new Map(), answerStreamed: new Set(), changes: new Map(), approvals: new Map(), alwaysAllow: new Set(), commandRules: [], queue: [],
     };
   }
 
@@ -422,11 +425,15 @@ export class CodexKernel {
     if (req.method === "item/permissions/requestApproval") return { permissions: {}, scope: "turn" };
     if (!kind) throw Object.assign(new Error(`Kite 未实现服务端请求 ${req.method}`), { code: -32601 });
     if (!s || !s.running) return reply(false);
-    if (s.permission === "full-auto" || (kind === "file" && s.permission === "auto-edit") || s.alwaysAllow.has(kind)) return reply(true);
-
     const p = req.params ?? {};
     const rawCmd = typeof p.command === "string" ? p.command : Array.isArray(p.command) ? p.command.join(" ") : undefined;
     const command = rawCmd ? displayCommand(rawCmd) : undefined;
+    // 危险命令（强推/丢弃改动/下载即执行…）：任何档位都问，“总是允许”也不记（与自研引擎同一份清单）
+    const danger = kind === "command" && !!command && !!matchDangerous(command);
+    // 命令的“总是允许”按前缀规则记（npm test 开头允许），复合命令逐段判；以前按 kind 记，点一次放行所有命令
+    const remembered = kind === "command" ? !!command && evaluateCommand(command, s.commandRules).decision === "allow" : s.alwaysAllow.has(kind);
+    if (!danger && (s.permission === "full-auto" || (kind === "file" && s.permission === "auto-edit") || remembered)) return reply(true);
+
     const step = p.itemId ? s.steps.get(p.itemId) : undefined;
     const description = kind === "command"
       ? `运行命令${command ? ` ${short(command, 120)}` : ""}${p.reason ? `（${p.reason}）` : ""}`
@@ -434,10 +441,14 @@ export class CodexKernel {
     const approvalId = `appr_${randomUUID()}`;
     const allowed = await new Promise<{ allow: boolean; always: boolean }>((resolve) => {
       s.approvals.set(approvalId, { kind, resolve: (allow, always) => resolve({ allow, always }) });
-      this.emit(s, { type: "approval.request", approvalId, description, ...(command ? { command } : {}) });
+      this.emit(s, { type: "approval.request", approvalId, description, ...(command ? { command } : {}), ...(danger ? { danger: true } : {}) });
     });
-    if (allowed.allow && allowed.always) s.alwaysAllow.add(kind);
-    return reply(allowed.allow, allowed.always);
+    if (allowed.allow && allowed.always && !danger) {
+      if (kind === "command") { if (command) s.commandRules = addRules(s.commandRules, suggestRules(command)); }
+      else s.alwaysAllow.add(kind);
+    }
+    // 危险命令不把 acceptForSession 交给 Codex（它会按原命令整会话放行）
+    return reply(allowed.allow, allowed.always && !danger);
   }
 
   private finishTurn(s: CSession, reason: "done" | "interrupted" | "error", error?: string) {

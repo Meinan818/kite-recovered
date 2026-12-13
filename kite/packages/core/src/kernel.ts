@@ -6,7 +6,7 @@
 import { randomUUID } from "node:crypto";
 import type { ChatMessage, ImagePart, Provider } from "@kite/providers";
 import { readImages } from "./images.ts";
-import { closeExecSessions, createDefaultRegistry, type ToolRegistry } from "@kite/tools";
+import { closeExecSessions, createDefaultRegistry, suggestRules, addRules, describeRule, type ToolRegistry, type CommandRule } from "@kite/tools";
 import { migrateModelId, normalizeEffort, normalizeSandboxMode, normalizeSessionMode, type Command, type KiteEvent, type ModelRef, type SandboxMode } from "@kite/protocol";
 import { runTurn, type Draft, type TurnOutcome } from "./agent.ts";
 import {
@@ -25,6 +25,7 @@ import { ToolRegistry as Registry } from "@kite/tools";
 import { agentTools, childPrompt, summarize, type AgentRecord, SPAWN_AGENT, WAIT_AGENT } from "./subagents.ts";
 import { CheckpointManager, type CheckpointLimits } from "./checkpoint.ts";
 import { recordSessionUsage } from "./usage.ts";
+import { EventRecorder, pruneEventLogs } from "./replay.ts";
 import type { AgentMode } from "@kite/protocol";
 
 export interface KernelOptions {
@@ -57,6 +58,16 @@ export interface KernelOptions {
   maxRounds?: number;
   /** Goal 自动续跑总回合安全帽（默认见 goal.ts GOAL_MAX_TURNS）；到顶停下报告，resume 可继续 */
   goalMaxTurns?: number;
+  /**
+   * 预置命令前缀规则（配置里写的“npm test 开头允许 / rm 开头禁止”等），每个新会话都带上；
+   * 用户在会话里点“总是允许”再往上加。见 @kite/tools exec-policy。
+   */
+  commandRules?: CommandRule[];
+  /**
+   * 事件日志落盘目录（每个主会话一个 `<会话id>.jsonl`：回合输入、模型流事件、审批回复、全部事件），
+   * 用 replayTurn 能重现任一回合（见 replay.ts）。不给不落盘。
+   */
+  eventLogDir?: string;
 }
 
 const migrateRef = (m: ModelRef): ModelRef => m.provider.startsWith("deepseek") ? { ...m, model: migrateModelId(m.model) } : m;
@@ -116,6 +127,8 @@ export class Kernel implements KernelLike {
   private agents = new Map<string, AgentRecord>();
   /** 检查点管理器按会话挂 WeakMap，不往 Session 上加字段（与缓存/用量字段隔离） */
   private checkpointManagers = new WeakMap<Session, CheckpointManager>();
+  private recorders = new WeakMap<Session, EventRecorder>();
+  private eventLogPruned = false;
   /** 正在倒带的会话：期间不许发消息/再倒带，免得文件状态和历史对不上 */
   private rewinding = new WeakSet<Session>();
   /** 正在手动压缩的会话：期间不许再次触发（防并发压缩把历史写坏） */
@@ -151,6 +164,7 @@ export class Kernel implements KernelLike {
     if (cmd.type === "session.create") {
       const id = randomUUID();
       const s = newSession(id, cmd.cwd, migrateRef(cmd.model), normalizeEffort(cmd.effort));
+      if (this.opts.commandRules?.length) s.commandRules.push(...addRules([], this.opts.commandRules));
       this.sessions.set(id, s);
       this.emitSettings(s);
       return { sessionId: id };
@@ -182,7 +196,18 @@ export class Kernel implements KernelLike {
           : [...this.sessions.values()].find((c) => c.parent?.sessionId === s.id && c.pending.has(cmd.approvalId));
         const p = owner?.pending.get(cmd.approvalId);
         if (!owner || !p) return;
-        if (cmd.allow && cmd.always) owner.alwaysAllow.add(p.tool);
+        if (owner === s) this.recorders.get(s)?.approval(cmd.approvalId, cmd.allow, cmd.always);
+        if (cmd.allow && cmd.always) {
+          if (p.command !== undefined) {
+            // 命令按前缀规则记（每段一条），不按工具名放行所有命令；危险命令不记，下次照样问
+            if (p.danger) this.emit(owner, { type: "notice", level: "info", text: "危险命令不记“总是允许”，下次遇到还会问你" });
+            else {
+              const add = suggestRules(p.command);
+              owner.commandRules.splice(0, owner.commandRules.length, ...addRules(owner.commandRules, add));
+              if (add.length) this.emit(owner, { type: "notice", level: "info", text: `已记住：${add.map(describeRule).join("；")}（本会话有效）` });
+            }
+          } else owner.alwaysAllow.add(p.tool);
+        }
         p.resolve(cmd.allow);
         return;
       }
@@ -402,6 +427,7 @@ export class Kernel implements KernelLike {
     s.title = forkTitleOf(src.title ?? titleOf(src.messages), turnIndex);
     s.forkedFrom = { sessionId: src.id, ...(turnIndex !== undefined ? { turnIndex } : {}) };
     s.alwaysAllow = new Set(src.alwaysAllow);
+    s.commandRules = src.commandRules.map((r) => ({ prefix: [...r.prefix], decision: r.decision }));
     if (src.promptCache) { s.promptCache = src.promptCache; s.promptPermission = src.promptPermission; }
     s.lastRequestAt = src.lastRequestAt;
     this.sessions.set(id, s);
@@ -716,12 +742,31 @@ export class Kernel implements KernelLike {
     })().finally(() => { s.running = undefined; });
   }
 
+  /** 主会话的事件日志写入器（eventLogDir 打开时才有；子 agent 不单独落盘） */
+  private recorderOf(s: Session): EventRecorder | undefined {
+    if (!this.opts.eventLogDir || s.parent) return undefined;
+    let r = this.recorders.get(s);
+    if (!r) {
+      if (!this.eventLogPruned) { this.eventLogPruned = true; pruneEventLogs(this.opts.eventLogDir); }
+      r = new EventRecorder(this.opts.eventLogDir, s); this.recorders.set(s, r);
+    }
+    return r;
+  }
+
+  /** 把缓冲的事件日志写盘（测试/退出前调用；回合结束时会自动写） */
+  flushEventLogs(): void {
+    for (const s of this.sessions.values()) this.recorders.get(s)?.flush();
+  }
+
   private runOneTurn(s: Session, provider: Provider, text: string, images: ImagePart[], label?: string): Promise<TurnOutcome> {
+    const contextLimit = this.opts.contextLimit ?? contextLimitForModel(s.model.model);
+    const rec = this.recorderOf(s);
+    if (rec) { rec.turnStart(text, images.length, contextLimit, label); provider = rec.wrap(provider); }
     // 压缩模型解耦：单独配了且服务在，就用它；否则同主模型
     const cm = this.opts.compactModel;
     const compactProvider = cm ? this.opts.providers[cm.provider] : undefined;
     return runTurn({
-      session: s, provider, registry: this.registryFor(s), contextLimit: this.opts.contextLimit ?? contextLimitForModel(s.model.model),
+      session: s, provider, registry: this.registryFor(s), contextLimit,
       ...(this.opts.maxRounds ? { maxRounds: this.opts.maxRounds } : {}),
       emit: (d) => this.emit(s, d), newId: (p) => `${p}_${randomUUID().slice(0, 8)}`,
       ...(compactProvider && cm ? { compactProvider, compactModel: migrateRef(cm).model } : {}),
@@ -823,6 +868,7 @@ export class Kernel implements KernelLike {
     child.sandboxMode = parent.sandboxMode; // 沙箱档继承：read-only 的主会话不能靠 general 子 agent 绕过
     inheritPlan(parent, child); // 主会话在 Plan 里：子会话同样只读受限（general 的写会被拦，explore 本来只读）
     child.alwaysAllow = parent.alwaysAllow; // 用户对主会话点过的“总是允许”，子 agent 同样适用
+    child.commandRules = parent.commandRules; // 命令前缀规则同理（同一个数组，原地更新）
     this.sessions.set(child.id, child);
     let finish!: () => void;
     const r: AgentRecord = {
@@ -921,6 +967,7 @@ export class Kernel implements KernelLike {
       s.log.push(e);
       if (s.log.length > MAX_EVENT_LOG) s.log.splice(0, s.log.length - MAX_EVENT_LOG);
     }
+    if (!s.parent && this.opts.eventLogDir) this.recorderOf(s)?.event(e);
     for (const l of this.listeners) if (l.sessionId ? l.sessionId === s.id : !s.parent) l.fn(e);
     if (s.parent) this.relay(s, e);
   }

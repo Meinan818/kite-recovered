@@ -30,3 +30,4 @@ export { SessionStore, cleanSessionTitle, titleOf, type SessionSnapshot } from "
 export { planTool, normalizePlan, thoughtTitle, latestThoughtTitle, PLAN_TOOL, planBlockReason, enterPlan, leavePlan, rejectPlan, markPlanProposed, inheritPlan } from "./plan.ts";
 export { readImages, isImagePath, MAX_IMAGE_BYTES } from "./images.ts";
 export { agentTools, childPrompt, describeAgent, SPAWN_AGENT, WAIT_AGENT, MAX_RUNNING_AGENTS, type AgentRecord, type AgentHost } from "./subagents.ts";
+export { EventRecorder, pruneEventLogs, EVENT_LOG_KEEP_DAYS, readEventLog, replayTurn, normalizeEvents, describeReplay, EVENT_LOG_VERSION, type EventLog, type LoggedTurn, type LogRecord, type ReplayResult, type ReplayOptions, type Divergence } from "./replay.ts";

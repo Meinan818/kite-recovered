@@ -15,11 +15,12 @@
  * 明显越界/提权 ask），导出一落地自动改用工具层的，不用改内核。
  */
 import * as toolsNs from "@kite/tools";
+import { outsideWorkspace } from "@kite/tools";
 import type { Tool } from "@kite/tools";
 import type { SandboxMode } from "@kite/protocol";
 import type { Session } from "./session.ts";
 
-export interface SandboxVerdict { action: "allow" | "ask" | "deny"; reason?: string }
+export interface SandboxVerdict { action: "allow" | "ask" | "deny"; reason?: string; dangerous?: boolean }
 export type CheckCommandSandbox = (command: string, mode: SandboxMode, cwd: string) => SandboxVerdict;
 
 const fromTools = (toolsNs as { checkCommandSandbox?: unknown }).checkCommandSandbox;
@@ -39,6 +40,10 @@ export interface SandboxDecision {
   block?: string;
   /** 命令检查要求强制审批（绕过 full-auto/总是允许）；reason 给审批弹窗看 */
   forceAsk?: string;
+  /** 危险操作（git 强推、丢弃改动、写系统目录…）：任何档位都强制审批，审批卡标红 */
+  dangerous?: boolean;
+  /** 要写的工作区外绝对路径：批准后只对这一次调用放行（ToolContext.approvedOutside） */
+  outside?: string[];
 }
 
 /**
@@ -61,6 +66,13 @@ export function sandboxDecision(
     if (!tool || tool.risk === "read") return {};
     return { block: blocked(`工具 ${name}（${tool.risk === "write" ? "写" : "执行"}类操作）`) };
   }
+  // 写类工具写工作区外（含链接绕出）：任何可写档位都强制审批，批准后只放行这一次、这几个路径。
+  // 以前是工具里直接拒绝、没有批准通道；现在“不许写项目外，除非用户批准”。
+  if (tool?.risk === "write") {
+    const outside = writeTargets(name, args).map((p) => outsideWorkspace(s.cwd, p)).filter((p): p is string => !!p);
+    if (outside.length)
+      return { forceAsk: `写工作区外的文件：${outside.join("、")}（不在检查点范围内，倒带撤销不了）`, dangerous: true, outside };
+  }
   // workspace-write：工作区内放行，越界才问（对齐 Codex 默认档）。
   // 写文件工具本身已拒绝工作区外路径（resolveInside）；这里补上“动 .git / .kite”和“外部 MCP 工具”两类越界。
   if (mode === "workspace-write") {
@@ -78,9 +90,10 @@ export function sandboxDecision(
     catch { verdict = { action: "ask", reason: "命令沙箱检查出错，保守起见请用户确认" }; }
     if (verdict.action === "deny")
       return { block: `沙箱拦截：命令被拒绝执行${verdict.reason ? `（${verdict.reason}）` : ""}。不要换个写法重试同一件事；确有必要请向用户说明。` };
-    if (verdict.action === "ask" && mode === "workspace-write")
-      return { forceAsk: verdict.reason ?? "命令可能越出工作区或有风险" };
-    // full-access 的 ask 不拦（用户已全权放行），只有 deny 生效
+    // 危险命令（verdict.dangerous）：full-access 也强制审批；普通越界 ask 只在 workspace-write 问
+    if (verdict.action === "ask" && (mode === "workspace-write" || verdict.dangerous))
+      return { forceAsk: verdict.reason ?? "命令可能越出工作区或有风险", ...(verdict.dangerous ? { dangerous: true } : {}) };
+    // full-access 的普通 ask 不拦（用户已全权放行），只有 deny 和危险命令生效
   }
   return {};
 }

@@ -10,7 +10,7 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { Kernel, SessionStore, contextLimitForModel } from "@kite/core";
 import { createServer, writeLock, removeLock, discover, lockPath, EngineRouter, codexConnector, normalizeEngine } from "@kite/server";
-import { resolveFromDisk, kiteHome, configPath, saveKeyToConfigFile, loadConfigFile, type Resolved } from "./config.ts";
+import { resolveFromDisk, kiteHome, eventLogOpt, configPath, saveKeyToConfigFile, loadConfigFile, type Resolved } from "./config.ts";
 import { demoProvider, demoRegistry } from "./demo.ts";
 import { wireMcp } from "./mcp.ts";
 
@@ -52,7 +52,7 @@ export async function runServe(argv: string[]): Promise<void> {
   const kernel = new Kernel({
     providers, ...(a.demo ? { registry: demoRegistry() } : mcp?.registry ? { registry: mcp.registry } : {}),
     ...(resolved?.compactModel ? { compactModel: resolved.compactModel } : {}),
-    ...(a.demo ? {} : { cacheLedgerDir: join(kiteHome(), "cache-ledger") }),
+    ...(a.demo ? {} : { cacheLedgerDir: join(kiteHome(), "cache-ledger"), ...eventLogOpt() }),
   });
   // 引擎路由（非 demo）：新会话按配置/界面选 Codex（默认）或自研；Codex 起不来自动回退并提示
   let engineFromFile: "kite" | "codex" | undefined;

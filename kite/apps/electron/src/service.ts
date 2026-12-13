@@ -95,6 +95,8 @@ export async function startLocalService(o: LocalOptions): Promise<ServiceHandle>
     providers, ...(mcp.registry ? { registry: mcp.registry } : {}),
     ...(compactModel ? { compactModel } : {}),
     cacheLedgerDir: path.join(o.home, "cache-ledger"),
+    // 会话事件日志（可回放，见 core/replay.ts）；KITE_EVENT_LOG=0 关闭
+    ...(process.env.KITE_EVENT_LOG === "0" ? {} : { eventLogDir: path.join(o.home, "events") }),
   });
   // 引擎路由：新会话按设置选 Codex / 自研；起不来自动回退。
   // 找 codex：设置里的路径 → 安装包 <resources>/codex/ → 用户目录 ~/.kite/codex-bin/<版本>/ → node_modules（开发）→ PATH。

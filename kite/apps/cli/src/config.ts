@@ -129,6 +129,9 @@ export function parseMcpServers(raw: unknown): { servers: Record<string, McpServ
 
 /** Kite 的家目录：配置、会话都放这里 */
 export const kiteHome = (env: NodeJS.ProcessEnv = process.env) => env.KITE_HOME ?? join(homedir(), ".kite");
+/** 会话事件日志目录（可回放，见 @kite/core replay.ts）；KITE_EVENT_LOG=0 关闭 */
+export const eventLogOpt = (env: NodeJS.ProcessEnv = process.env): { eventLogDir?: string } =>
+  env.KITE_EVENT_LOG === "0" ? {} : { eventLogDir: join(kiteHome(env), "events") };
 export const configPath = (env: NodeJS.ProcessEnv = process.env) => env.KITE_CONFIG ?? join(homedir(), ".kite", "config.json");
 
 /** 读配置文件；不存在返回 undefined，写坏了抛出带路径的中文错误 */
@@ -293,7 +296,9 @@ export const HELP = `Kite — 你自己的 coding agent
 子命令：kite serve（只起后台服务）、kite exec "任务"（非交互，同样默认走共享服务）、
         kite providers（列出已配置的模型服务）、kite providers test [服务名]（拉模型列表测连接，不打印 key）、
         kite mcp（列出已配置的 MCP 服务及连接状态）、kite worktree new|merge|discard [名字]（git worktree 隔离）、
-        kite cache [会话id]（看缓存命中率与压缩决策记录）
+        kite cache [会话id]（看缓存命中率与压缩决策记录）、
+        kite replay <会话id> [--turn N --cwd 目录]（列出/回放会话里的某一回合，比对事件是否一致；
+        日志在 ~/.kite/events，KITE_EVENT_LOG=0 关闭记录）
 配置：~/.kite/config.json（多个模型服务、可在界面里 /model 切换；
       "compactModel": "服务/模型" 可单独指定上下文压缩用的模型，不配则同主模型；
       "mcpServers": { "名字": { "command": "npx", "args": ["-y", "某-mcp"] } } 或 { "名字": { "url": "https://…" } }

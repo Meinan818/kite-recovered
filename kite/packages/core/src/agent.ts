@@ -6,7 +6,7 @@
 import type { ImagePart, Provider, ChatMessage, ToolCall, Usage } from "@kite/providers";
 import { ProviderError, humanizeError } from "@kite/providers";
 import type { ToolRegistry, Tool } from "@kite/tools";
-import { resolveInside, clipMiddle } from "@kite/tools";
+import { resolveInside, clipMiddle, evaluateCommand, describeRule, type CommandRule } from "@kite/tools";
 import type { KiteEvent, PermissionMode, StepKind } from "@kite/protocol";
 import type { Session } from "./session.ts";
 import { systemPrompt, permissionDeltaText, renderAppendixDelta } from "./prompt.ts";
@@ -20,6 +20,7 @@ import { LoopGuard } from "./loop-guard.ts";
 import { pruneStaleToolResults, isContextOverflowError, PRUNE_HARD } from "./prune.ts";
 import { EvidenceTracker, type Verification } from "./evidence.ts";
 import { recoverTextToolCalls, repairLooseJson, flushableLength } from "./tool-recovery.ts";
+import { ToolErrorLedger, toolErrorFeedback, REPEAT_ERROR_LIMIT, classifyToolError } from "./tool-errors.ts";
 
 /** 去掉 sessionId/seq/at 的事件草稿（内核发出时补上） */
 export type Draft = KiteEvent extends infer E ? (E extends unknown ? Omit<E, "sessionId" | "seq" | "at"> : never) : never;
@@ -94,9 +95,19 @@ export interface TurnOutcome {
 }
 export const kindOf = (tool: string): StepKind => KIND_BY_TOOL[tool] ?? "other";
 
-/** 这次调用要不要先问用户 */
-export function needsApproval(mode: PermissionMode, tool: Tool, alwaysAllow: Set<string>): boolean {
-  if (tool.risk === "read" || alwaysAllow.has(tool.name)) return false;
+/** 带 shell 命令参数的工具：“总是允许”按命令前缀规则记，不按工具名 */
+export const COMMAND_TOOLS = new Set(["run_command", "exec_start"]);
+
+/**
+ * 这次调用要不要先问用户。
+ * 命令类工具（带 command）：不看 alwaysAllow 里的工具名，改看命令前缀规则——
+ * 每段命令都有 allow 规则才免问（最严的说了算，见 @kite/tools exec-policy）。
+ */
+export function needsApproval(mode: PermissionMode, tool: Tool, alwaysAllow: Set<string>, command?: string, rules?: readonly CommandRule[]): boolean {
+  if (tool.risk === "read") return false;
+  if (command !== undefined && COMMAND_TOOLS.has(tool.name)) {
+    if (evaluateCommand(command, rules ?? []).decision === "allow") return false;
+  } else if (alwaysAllow.has(tool.name)) return false;
   if (mode === "full-auto") return false;
   if (mode === "auto-edit") return tool.risk === "exec";
   return true; // ask：写和执行都要问
@@ -130,6 +141,8 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
     const loopGuard = new LoopGuard();
     // 验证证据：改了代码没通过验证就不让悄悄收尾（见 evidence.ts）
     const evidence = new EvidenceTracker();
+    // 工具失败账本：同一错误（不要求连续）出现次数，结构化反馈与重复上限用（见 tool-errors.ts）
+    const errors = new ToolErrorLedger();
     let verifyGateUsed = false;
     const planDoneNow = () => s.planItems?.filter((i) => i.status === "done").length ?? 0;
     const maxRounds = deps.maxRounds ?? DEFAULT_MAX_ROUNDS;
@@ -214,7 +227,7 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
       let loopWarn: string | undefined;
       for (const call of result.toolCalls) {
         if (abort.signal.aborted) throw new DOMException("interrupted", "AbortError");
-        const r = await runToolCall(deps, call, abort.signal);
+        const r = await runToolCall(deps, call, abort.signal, errors);
         stats.toolCalls++;
         if (r.acted) stats.acted = true;
         if (r.changed) stats.changedFiles++;
@@ -237,6 +250,8 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
           lastErrorKey = errorKey;
           const stuckWhy = sameError >= STUCK_SAME_ERROR
             ? `卡住了：工具 ${call.name} 连续 ${sameError} 次报同一个错误（${(r.errorText ?? "").slice(0, 120)}），已停下避免空转`
+            : (r.errorCount ?? 0) >= REPEAT_ERROR_LIMIT
+            ? `卡住了：工具 ${call.name} 本回合第 ${r.errorCount} 次遇到同样的失败（${classifyToolError(r.errorText ?? "").label}：${(r.errorText ?? "").slice(0, 120)}），换了别的操作也没绕开，已停下`
             : sameCall >= STUCK_SAME_CALL
               ? `卡住了：工具 ${call.name} 同参数连续调用 ${sameCall} 次没有进展，已停下避免空转`
               : undefined;
@@ -453,12 +468,14 @@ async function modelRound(deps: TurnDeps, turnId: string, signal: AbortSignal, a
 /** 一次工具调用的结果摘要（停滞检测/清单门用）：acted=成功 write/exec，changed=有文件改动 */
 interface ToolCallResult {
   acted: boolean; changed: boolean; isError: boolean; errorText?: string;
+  /** 本回合同样的失败第几次（不要求连续；tool-errors.ts） */
+  errorCount?: number;
   /** 工具真的执行过才有（被拦截/拒绝的没有）：验证证据用 */
   exec?: { paths: string[]; exitCode?: number; head: string };
 }
 
 /** 执行一次工具调用：开步骤 → Plan/沙箱拦截 → （审批）→ 执行 → 收步骤 → 更新改动 */
-async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal): Promise<ToolCallResult> {
+async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal, errors: ToolErrorLedger = new ToolErrorLedger()): Promise<ToolCallResult> {
   const { session: s, registry, emit, newId } = deps;
   const tool = registry.get(call.name);
   const stepId = newId("step");
@@ -467,8 +484,11 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal):
   const finish = (summary: string, ok: boolean, stats?: { added: number; removed: number }, exitCode?: number) =>
     emit({ type: "step.finished", stepId, summary, ok, ...(stats ? { stats } : {}), ...(exitCode !== undefined ? { exitCode } : {}), durationMs: Date.now() - t0 });
   // 入历史前统一过总上限兜底截断（见 MAX_TOOL_RESULT_CHARS）
+  // 失败结果带结构化反馈：错误类型 + 下一步建议 + 本回合第几次同样失败（见 tool-errors.ts）
+  let errorCount = 0;
   const reply = (content: string, isError?: boolean) => {
-    const body = isError ? `[工具执行失败] ${content}` : content;
+    if (isError) errorCount = errors.record(call.name, content);
+    const body = isError ? toolErrorFeedback(call.name, clipMiddle(content, MAX_TOOL_RESULT_CHARS - 400, "工具结果"), errorCount) : content;
     s.messages.push({ role: "tool", callId: call.id, content: clipMiddle(body, MAX_TOOL_RESULT_CHARS, "工具结果"), ...(isError ? { isError } : {}) });
   };
 
@@ -480,7 +500,7 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal):
   const blockedResult = (reason: string, summary: string): ToolCallResult => {
     reply(reason, true);
     finish(summary, false);
-    return { acted: false, changed: false, isError: true, errorText: reason.slice(0, 160) };
+    return { acted: false, changed: false, isError: true, errorText: reason.slice(0, 160), errorCount };
   };
 
   // Plan 模式真拦截：审批之前先判，full-auto / 总是允许都绕不过；被拦不执行，
@@ -493,16 +513,27 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal):
   const sandbox = sandboxDecision(s, call.name, tool, args);
   if (sandbox.block) return blockedResult(sandbox.block, "沙箱拦截，未执行");
 
-  if (tool && (sandbox.forceAsk || needsApproval(s.permission, tool, s.alwaysAllow))) {
+  // 命令前缀规则里的 deny（用户/配置写的“rm 开头禁止”）：不执行，审批档再高也绕不过
+  const command = tool && COMMAND_TOOLS.has(tool.name) && typeof args.command === "string" ? args.command as string : undefined;
+  if (command !== undefined) {
+    const policy = evaluateCommand(command, s.commandRules);
+    if (policy.decision === "deny") {
+      const hit = policy.segments.find((x) => x.decision === "deny")?.rule;
+      return blockedResult(`命令被用户规则禁止（${hit ? describeRule(hit) : "deny"}），没有执行。不要换个写法绕过；确有必要请向用户说明。`, "规则禁止，未执行");
+    }
+  }
+
+  if (tool && (sandbox.forceAsk || needsApproval(s.permission, tool, s.alwaysAllow, command, s.commandRules))) {
     const approvalId = newId("appr");
     const allowed = await new Promise<boolean>((resolve) => {
-      s.pending.set(approvalId, { tool: tool.name, resolve });
+      s.pending.set(approvalId, { tool: tool.name, ...(command !== undefined ? { command } : {}), ...(sandbox.dangerous ? { danger: true } : {}), resolve });
       let description = title;
       try { description = tool.describeForApproval?.(args) ?? title; } catch { /* 同上 */ }
       if (sandbox.forceAsk) description = `沙箱检查要求确认（${sandbox.forceAsk}）：${description}`;
       emit({
         type: "approval.request", approvalId, description,
         ...(typeof args.command === "string" ? { command: args.command } : {}),
+        ...(sandbox.dangerous ? { danger: true } : {}),
       });
     });
     s.pending.delete(approvalId);
@@ -510,7 +541,7 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal):
       const msg = signal.aborted ? "已中断" : "用户拒绝了这个操作";
       reply(`${msg}，没有执行。请换个办法，或先向用户说明原因。`, true);
       finish(signal.aborted ? "已中断" : "已拒绝", false);
-      return { acted: false, changed: false, isError: true, errorText: msg };
+      return { acted: false, changed: false, isError: true, errorText: msg, errorCount };
     }
   }
 
@@ -530,6 +561,8 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal):
 
   const res = await registry.execute(call.name, call.args, {
     cwd: s.cwd, signal, sessionId: s.id, readCache: s.readCache,
+    // 用户刚批准的工作区外写入：只对这一次调用、这几个路径放行
+    ...(sandbox.outside?.length ? { approvedOutside: new Set(sandbox.outside) } : {}),
     onOutput: (chunk) => emit({ type: "terminal.output", stepId, chunk }),
       onBrowserFrame: (url, imageBase64) => emit({ type: "browser.frame", url, imageBase64 }),
   });
@@ -550,7 +583,7 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal):
     acted: !res.isError && !!tool && tool.risk !== "read",
     changed: !!res.change,
     isError: !!res.isError,
-    ...(res.isError ? { errorText: res.content.slice(0, 160) } : {}),
+    ...(res.isError ? { errorText: res.content.slice(0, 160), errorCount } : {}),
     exec: {
       paths: (res.changes ?? (res.change ? [res.change] : [])).map((c) => c.path),
       ...(res.exitCode !== undefined ? { exitCode: res.exitCode } : {}),

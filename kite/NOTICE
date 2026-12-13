@@ -63,6 +63,11 @@ own header.
    release (sha256 pinned in packages/codex-host/src/release.ts) and ships it
    as resources/codex/codex-app-server.exe, with Codex's LICENSE and NOTICE in
    resources/codex/ and resources/licenses/openai-codex/.
+   Written by Kite after Codex's design (TypeScript rewrite, no Rust code
+   copied; MODIFIED by Kite, 2026-12-14, see file header):
+     - packages/tools/src/exec-policy.ts — command prefix rules with
+       allow/ask/deny, compound commands (&&, ;, |) split and judged per
+       segment with the strictest decision winning (codex-rs/execpolicy)
 
 4. ripgrep — https://github.com/BurntSushi/ripgrep
    Copyright (c) Andrew Gallant. License: MIT or Unlicense (dual)
@@ -93,6 +98,12 @@ own header.
        drop-and-retry-once correction (from src/api/reasoning-repetition.ts)
      - packages/codex-host/src/home.ts — autoCompactLimitFor uses the same
        window − output reserve − safety margin arithmetic
+     - packages/tools/src/sandbox.ts — DANGEROUS_COMMANDS (forced-approval
+       tier: force push incl. -f/+refspec forms, reset --hard, clean -f,
+       download-and-execute incl. PowerShell iwr|iex, base64|sh, sudo
+       destructive, killall/pkill -9, DROP/TRUNCATE TABLE, publish) is a
+       smaller rewrite of src/agent/approval-risk.ts DANGEROUS_BASH_PATTERNS
+       and src/tools/destructive-patterns.ts (MODIFIED by Kite, 2026-12-14)
    Written by Kite after Tianshu's design, with Tianshu's parameters
    (2026-12-10; MODIFIED, see file headers): packages/core/src/cache.ts
    (appendixDelta, CacheAdvisor thresholds), packages/core/src/tool-recovery.ts

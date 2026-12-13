@@ -2892,6 +2892,9 @@ button.ib:hover {
 .appr .cmd span {
   color: var(--t3);
 }
+/* 危险操作（强推/丢弃改动/写系统目录/写工作区外）：标题与命令框用删除色提醒 */
+.appr.danger .h { color: var(--del); }
+.appr.danger .cmd { box-shadow: inset 0 0 0 1px var(--del); }
 .appr .ds {
   margin-top: 10px;
   font-size: 12.5px;

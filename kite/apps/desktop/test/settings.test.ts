@@ -128,7 +128,8 @@ test("审批卡停在输入框上方：卡片错峰浮入 / 淡出（approvalPha
   // App 里输入框不再随审批变形：.cin 不再按审批淡出、.comp 不再被拉高
   const app = src("App.tsx");
   assert.equal(app.includes("apCinV"), false);
-  assert.ok(app.includes('className="appr docked"'));
+  assert.ok(app.includes('"appr docked"'));
+  assert.ok(app.includes('(apShown.danger ? " danger" : "")'), "危险操作审批卡标红");
 });
 
 test("权限菜单不盖住审批卡：从卡片上沿往上开", () => {

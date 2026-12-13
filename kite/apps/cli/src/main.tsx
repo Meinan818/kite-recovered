@@ -7,7 +7,7 @@ import { Kernel, SessionStore, readCacheLedger, formatCacheLedger } from "@kite/
 import type { KernelLike } from "@kite/core";
 import { connectShared } from "./shared.ts";
 import { App } from "./app.tsx";
-import { parseArgs, resolveFromDisk, kiteHome, HELP } from "./config.ts";
+import { parseArgs, resolveFromDisk, kiteHome, eventLogOpt, HELP } from "./config.ts";
 import { demoProvider, demoRegistry, demoRecent, makeDemoProject } from "./demo.ts";
 import { wireMcp, discoverSkillsSafe, runMcpCmd, runWorktree, type McpWiring } from "./mcp.ts";
 import { withSkillsAppendix } from "./extras.ts";
@@ -39,6 +39,11 @@ if (process.argv[2] === "providers") {
   const { runProvidersCmd } = await import("./providers-cmd.ts");
   process.exit(await runProvidersCmd(process.argv.slice(3)));
 }
+if (process.argv[2] === "replay") {
+  // 会话回放：读 ~/.kite/events/<会话id>.jsonl，重跑某一回合并比对事件（@kite/core replay.ts）
+  const { runReplayCmd } = await import("./replay-cmd.ts");
+  process.exit(await runReplayCmd(process.argv.slice(3)));
+}
 if (process.argv[2] === "cache") {
   // 缓存诊断：每轮命中率 + CacheAdvisor 决策（~/.kite/cache-ledger/*.jsonl）
   const entries = readCacheLedger(join(kiteHome(), "cache-ledger"),
@@ -69,7 +74,7 @@ if (process.argv[2] === "exec") {
   k ??= new Kernel({
     providers, ...(ea.demo ? { registry: demoRegistry() } : mcp?.registry ? { registry: mcp.registry } : {}),
     ...(compactModel ? { compactModel } : {}),
-    ...(ea.demo ? {} : { cacheLedgerDir: join(kiteHome(), "cache-ledger") }),
+    ...(ea.demo ? {} : { cacheLedgerDir: join(kiteHome(), "cache-ledger"), ...eventLogOpt() }),
   });
   // 技能清单拼在任务前面（appendix 增量，不进系统提示词）
   if (!ea.demo) ea.prompt = withSkillsAppendix(ea.prompt, await discoverSkillsSafe(ea.cwd));
@@ -124,7 +129,7 @@ if (!kernel && !args.demo) mcp = await wireMcp(mcpServers, { configErrors: mcpCo
 kernel ??= new Kernel({
   providers, ...(contextLimit ? { contextLimit } : {}), ...(args.demo ? { registry: demoRegistry() } : mcp?.registry ? { registry: mcp.registry } : {}),
   ...(compactModel ? { compactModel } : {}),
-  ...(args.demo ? {} : { cacheLedgerDir: join(kiteHome(), "cache-ledger") }),
+  ...(args.demo ? {} : { cacheLedgerDir: join(kiteHome(), "cache-ledger"), ...eventLogOpt() }),
 });
 const skills = args.demo ? [] : await discoverSkillsSafe(cwd);
 let version = "0.0.1";

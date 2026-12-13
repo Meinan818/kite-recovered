@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { Tool, ToolContext } from "../types.ts";
-import { resolveInside, display } from "../paths.ts";
+import { resolveWritable, display } from "../paths.ts";
 import { locate, matchEol } from "../fuzzy.ts";
 import { diffLines } from "../diff.ts";
 import { invalidateReadCache } from "./files.ts";
@@ -197,9 +197,9 @@ async function planAll(sections: Section[], ctx: ToolContext): Promise<Plan[]> {
   const touched = new Map<string, string>(); // abs → 首次出现的相对路径（查重用）
   const plans: Plan[] = [];
   for (const s of sections) {
-    const abs = resolveInside(ctx.cwd, s.path); // 越界/链接绕出工作区直接抛，与 edit_file 同一道锁
+    const abs = resolveWritable(ctx, s.path); // 越界/链接绕出工作区直接抛，与 edit_file 同一道锁
     const rel = display(ctx.cwd, abs);
-    const moveAbs = s.moveTo ? resolveInside(ctx.cwd, s.moveTo) : undefined;
+    const moveAbs = s.moveTo ? resolveWritable(ctx, s.moveTo) : undefined;
     const moveRel = moveAbs ? display(ctx.cwd, moveAbs) : undefined;
     for (const [a, r] of [[abs, rel], ...(moveAbs ? [[moveAbs, moveRel!] as const] : [])]) {
       if (touched.has(a)) throw new Error(`patch 里 ${r} 被操作了不止一次（同一文件请合并成一个段、多个 hunk），整批未落盘`);

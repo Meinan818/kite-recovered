@@ -1,0 +1,167 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { Provider, StreamEvent } from "@kite/providers";
+import { ProviderError } from "@kite/providers";
+import type { KiteEvent } from "@kite/protocol";
+import { Kernel, readEventLog, replayTurn, normalizeEvents, describeReplay } from "../src/index.ts";
+
+function scripted(rounds: (StreamEvent[] | (() => never))[]): Provider {
+  let i = 0;
+  return {
+    id: "fake",
+    async *stream() {
+      const r = rounds[i++] ?? [{ type: "text", text: "(完)" }, { type: "done", stopReason: "end" }];
+      if (typeof r === "function") r();
+      for (const e of r as StreamEvent[]) yield e;
+    },
+  };
+}
+const done = (r: "end" | "tool_use"): StreamEvent => ({ type: "done", stopReason: r });
+const call = (id: string, name: string, args: unknown): StreamEvent => ({ type: "tool_call", call: { id, name, args } });
+const usage: StreamEvent = { type: "usage", usage: { inputTokens: 100, outputTokens: 10, cachedTokens: 40 } };
+
+async function record(rounds: Parameters<typeof scripted>[0], texts: string[], permission: "ask" | "full-auto" = "ask") {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "kite-replay-"));
+  const cwd = path.join(root, "work");
+  const logDir = path.join(root, "logs");
+  await fs.mkdir(cwd);
+  const kernel = new Kernel({ providers: { fake: scripted(rounds) }, eventLogDir: logDir, checkpoints: false, subagents: false });
+  const events: KiteEvent[] = [];
+  const { sessionId } = (await kernel.handle({ type: "session.create", cwd, model: { provider: "fake", model: "m" }, effort: "high" }))!;
+  kernel.subscribe((e) => {
+    events.push(e);
+    if (e.type === "approval.request") void kernel.handle({ type: "approval.reply", sessionId, approvalId: e.approvalId, allow: true });
+  });
+  await kernel.handle({ type: "session.setPermission", sessionId, mode: permission });
+  for (const text of texts) { await kernel.handle({ type: "message.send", sessionId, text }); await kernel.idle(sessionId); }
+  kernel.flushEventLogs();
+  const file = path.join(logDir, `${sessionId}.jsonl`);
+  return { root, cwd, file, events, sessionId };
+}
+
+const freshDir = async (root: string, name: string, files: Record<string, string> = {}) => {
+  const d = path.join(root, name);
+  await fs.mkdir(d, { recursive: true });
+  for (const [f, c] of Object.entries(files)) await fs.writeFile(path.join(d, f), c);
+  return d;
+};
+
+const ROUNDS = (): Parameters<typeof scripted>[0] => [
+  // 回合 1：思考 → 写文件 → 跑命令读回来 → 回答
+  [{ type: "reasoning", text: "先写个文件。\n" }, call("c1", "write_file", { path: "a.txt", content: "hello\n" }), usage, done("tool_use")],
+  [call("c2", "run_command", { command: `node -e "process.stdout.write(require('fs').readFileSync('a.txt','utf8'))"` }), usage, done("tool_use")],
+  [{ type: "text", text: "写好了，内容是 hello。" }, usage, done("end")],
+  // 回合 2：改文件 → 回答
+  [call("c3", "edit_file", { path: "a.txt", old_string: "hello", new_string: "world" }), usage, done("tool_use")],
+  [{ type: "text", text: "改好了。" }, usage, done("end")],
+];
+
+test("事件日志落盘：每回合输入/模型流/审批/事件都在，JSONL 一行一条", async () => {
+  const r = await record(ROUNDS(), ["写个文件", "改成 world"]);
+  const lines = readFileSync(r.file, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(lines[0].kind, "session");
+  const kinds = new Set(lines.map((l) => l.kind));
+  for (const k of ["session", "turn", "model", "approval", "event"]) assert.ok(kinds.has(k), `缺 ${k}`);
+  const log = readEventLog(r.file);
+  assert.equal(log.turns.length, 2);
+  assert.equal(log.turns[0]!.model.length, 3);
+  assert.equal(log.turns[1]!.model.length, 2);
+  assert.equal(log.turns[0]!.approvals.length, 2); // 写文件 + 跑命令（询问档）
+  assert.equal(log.turns[1]!.historyBefore.length > 0, true);
+  assert.ok(log.turns[0]!.system, "记下了实际发出的系统提示");
+  // 第二回合的历史是增量拼出来的：与第一回合结束时一致（用户消息 + 3 次助手 + 2 个工具结果）
+  assert.equal(log.turns[1]!.historyBefore.filter((m) => m.role === "user").length, 1);
+  assert.equal(log.turns[0]!.events.at(-1)!.type, "turn.finished");
+});
+
+test("回放重现一轮：新工作区里重跑第 1、2 回合，事件逐条一致、请求指纹一致、文件结果一致", async () => {
+  const r = await record(ROUNDS(), ["写个文件", "改成 world"]);
+  const log = readEventLog(r.file);
+  const w0 = await freshDir(r.root, "replay0");
+  const res0 = await replayTurn(log, 0, { cwd: w0 });
+  assert.ok(res0.ok, describeReplay(res0));
+  assert.equal(res0.modelCalls, 3);
+  assert.equal(await fs.readFile(path.join(w0, "a.txt"), "utf8"), "hello\n");
+  assert.ok(res0.actual.some((e) => e.type === "terminal.output" && /hello/.test(String(e.chunk))));
+  // 第 2 回合：工作区给回合开始前的状态
+  const w1 = await freshDir(r.root, "replay1", { "a.txt": "hello\n" });
+  const res1 = await replayTurn(log, 1, { cwd: w1 });
+  assert.ok(res1.ok, describeReplay(res1));
+  assert.equal(await fs.readFile(path.join(w1, "a.txt"), "utf8"), "world\n");
+  assert.match(describeReplay(res1), /回放一致/);
+});
+
+test("回放能抓到行为变化：工作区不同 → 报请求分歧和第一处不同的事件", async () => {
+  const r = await record(ROUNDS(), ["写个文件", "改成 world"]);
+  const log = readEventLog(r.file);
+  const w = await freshDir(r.root, "empty"); // 第 2 回合开始前本该有 a.txt，这里没有 → edit_file 失败
+  const res = await replayTurn(log, 1, { cwd: w });
+  assert.equal(res.ok, false);
+  assert.ok(res.divergences.some((d) => d.kind === "request"), describeReplay(res));
+  const ev = res.divergences.find((d) => d.kind === "event");
+  assert.ok(ev, "应报事件分歧");
+  assert.match(describeReplay(res), /当时：.*\n.*回放：/);
+  // 只看事件（ignoreRequests）时仍能指出事件差异
+  const res2 = await replayTurn(log, 1, { cwd: await freshDir(r.root, "empty2"), ignoreRequests: true });
+  assert.ok(!res2.divergences.some((d) => d.kind === "request"));
+  assert.ok(res2.divergences.some((d) => d.kind === "event"));
+});
+
+test("模型报错也能回放：错误照原样重现（人话一致）", async () => {
+  const r = await record([() => { throw new ProviderError(401, '{"error":"invalid api key"}'); }], ["hi"], "full-auto");
+  const fin = r.events.find((e) => e.type === "turn.finished") as Extract<KiteEvent, { type: "turn.finished" }>;
+  assert.equal(fin.reason, "error");
+  const log = readEventLog(r.file);
+  assert.ok(log.turns[0]!.model[0]!.error);
+  const res = await replayTurn(log, 0, { cwd: await freshDir(r.root, "e") });
+  assert.ok(res.ok, describeReplay(res));
+  const rf = res.events.find((e) => e.type === "turn.finished") as Extract<KiteEvent, { type: "turn.finished" }>;
+  assert.equal(rf.error, fin.error);
+});
+
+test("读日志：坏行（断电半行）跳过；不是日志/版本不对明确报错；越界回合报错", async () => {
+  const r = await record([[{ type: "text", text: "嗨" }, done("end")]], ["hi"], "full-auto");
+  const text = readFileSync(r.file, "utf8") + '{"kind":"event","event":{"type":"answer.de';
+  assert.equal(readEventLog(text).turns.length, 1);
+  assert.throws(() => readEventLog('{"kind":"event"}\n'), /缺 session 头/);
+  assert.throws(() => readEventLog(text.replace('"v":1', '"v":99')), /版本 99/);
+  await assert.rejects(replayTurn(readEventLog(text), 5, { cwd: r.cwd }), /没有第 5 回合/);
+});
+
+test("归一化：id 按出现顺序编号、去时间、Windows 工作区路径（\\ 与 /）都换成 <cwd>、终端分块合并", () => {
+  const cwd = "C:\\Users\\me\\proj";
+  const ev = (o: object) => ({ sessionId: "s", seq: 1, at: 123, ...o }) as unknown as KiteEvent;
+  const a = normalizeEvents([
+    ev({ type: "step.started", stepId: "step_abc", kind: "run" }),
+    ev({ type: "terminal.output", stepId: "step_abc", chunk: "C:\\Users\\me\\proj\\a.txt " }),
+    ev({ type: "terminal.output", stepId: "step_abc", chunk: "C:/Users/me/proj/b.txt" }),
+    ev({ type: "step.finished", stepId: "step_abc", summary: "思考了 3 秒", ok: true, durationMs: 3100 }),
+    ev({ type: "session.updated", cwd }),
+  ], cwd);
+  const b = normalizeEvents([
+    ev({ type: "step.started", stepId: "step_zzz", kind: "run" }),
+    ev({ type: "terminal.output", stepId: "step_zzz", chunk: "C:\\Users\\me\\proj\\a.txt C:/Users/me/proj/b.txt" }),
+    ev({ type: "step.finished", stepId: "step_zzz", summary: "思考了 9 秒", ok: true, durationMs: 9 }),
+  ], cwd);
+  assert.deepEqual(a, b);
+  assert.equal(a[1]!.chunk, "<cwd>\\a.txt <cwd>/b.txt");
+  assert.equal(a[0]!.stepId, "#1");
+  assert.equal("at" in a[0]!, false);
+});
+
+test("日志保留：超过保留天数的会话日志被清掉，新的留着", async () => {
+  const { pruneEventLogs } = await import("../src/index.ts");
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "kite-evlog-"));
+  await fs.writeFile(path.join(dir, "old.jsonl"), "{}\n");
+  await fs.writeFile(path.join(dir, "new.jsonl"), "{}\n");
+  await fs.writeFile(path.join(dir, "keep.txt"), "x");
+  const old = new Date(Date.now() - 30 * 86_400_000);
+  await fs.utimes(path.join(dir, "old.jsonl"), old, old);
+  assert.equal(pruneEventLogs(dir, 14), 1);
+  assert.deepEqual((await fs.readdir(dir)).sort(), ["keep.txt", "new.jsonl"]);
+  assert.equal(pruneEventLogs(path.join(dir, "nope")), 0);
+});

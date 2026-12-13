@@ -1411,7 +1411,7 @@ export function App() {
             <div className={"shell" + (busyK > 0.01 ? " busy" : "") + (apK > 0.01 ? " ask" : "")}>
               {/* 审批卡（Codex 式）：停在输入框正上方，输入框照常能打字——说明要做什么，命令 / diff 预览，竖排带编号选项（1/2/3、↑↓、回车、Esc；输入框有字时用 Alt+1/2/3） */}
               {apShown && apK > 0.001 && (apOpen || apCardV > 0) && (
-                <div className="appr docked" ref={apprRef} role="dialog" aria-label="审批" style={{ opacity: apCardV, transform: `translateY(${apDock.cardY.toFixed(2)}px)`, visibility: apCardV <= 0 ? "hidden" : undefined, pointerEvents: s.approval ? undefined : "none" }}>
+                <div className={"appr docked" + (apShown.danger ? " danger" : "")} ref={apprRef} role="dialog" aria-label="审批" style={{ opacity: apCardV, transform: `translateY(${apDock.cardY.toFixed(2)}px)`, visibility: apCardV <= 0 ? "hidden" : undefined, pointerEvents: s.approval ? undefined : "none" }}>
                   <div className="h"><Icon name="shield" size={15} color={THEME.accent} /><span><Rich text={apTitle} /></span></div>
                   {apDesc && <div className="ds">{apDesc}</div>}
                   {apShown.command && <div className="cmd"><span>$</span> {apShown.command}</div>}
