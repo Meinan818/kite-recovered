@@ -6,7 +6,7 @@
 import type { ImagePart, Provider, ChatMessage, ToolCall, Usage } from "@kite/providers";
 import { ProviderError, humanizeError } from "@kite/providers";
 import type { ToolRegistry, Tool } from "@kite/tools";
-import { resolveInside, clipMiddle } from "@kite/tools";
+import { resolveInside, clipMiddle, syntaxReport } from "@kite/tools";
 import type { KiteEvent, PermissionMode, StepKind } from "@kite/protocol";
 import type { Session } from "./session.ts";
 import { systemPrompt, permissionDeltaText, renderAppendixDelta } from "./prompt.ts";
@@ -65,6 +65,8 @@ export interface TurnDeps {
    * 用户改了 hooks.json 下一回合就生效。
    */
   hooks?: HookEngine;
+  /** 编辑类工具写入后做快速语法检查（TS/JS/JSON/Python），错误附在工具结果后；默认开，false 关 */
+  syntaxCheck?: boolean;
   newId(prefix: string): string;
 }
 
@@ -639,6 +641,14 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal, 
   // PostToolUse 钩子：工具已经跑完（撤不回），反馈/补充上下文追加在工具结果后面给模型
   {
     const extra: string[] = [];
+    // 改完马上给语法诊断（syntax-check.ts）：只查本次真改过的文件，错误附在结果后，不回滚
+    const changedPaths = (res.changes ?? (res.change ? [res.change] : [])).map((c) => c.path);
+    if (deps.syntaxCheck !== false && !res.isError && changedPaths.length && tool?.risk === "write") {
+      try {
+        const report = await syntaxReport(s.cwd, changedPaths);
+        if (report) extra.push(report);
+      } catch { /* 检查器自己出事不影响工具结果 */ }
+    }
     if (preHookContext) extra.push(`[PreToolUse 钩子补充] ${preHookContext}`);
     if (tool && deps.hooks) {
       const agg = await runHooks(deps, "PostToolUse", {

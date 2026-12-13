@@ -96,7 +96,10 @@ own header.
    Written by Kite after Tianshu's design, with Tianshu's parameters
    (2026-12-10; MODIFIED, see file headers): packages/core/src/cache.ts
    (appendixDelta, CacheAdvisor thresholds), packages/core/src/tool-recovery.ts
-   (DSML text tool-call recovery). Flow reference only:
+   (DSML text tool-call recovery), packages/tools/src/syntax-check.ts
+   (2026-12-14: parse in a worker thread with a soft timeout and a
+   two-strike circuit breaker, after Tianshu src/tools/syntax-check.ts; Kite
+   uses the TypeScript parser instead of esbuild). Flow reference only:
    packages/providers/src/selfcheck.ts (Tianshu's deepseek-wire-probe steps).
    Tianshu's CVM theory documents (CC BY-NC-ND 4.0) are not used in Kite.
    Kite is not an official Tianshu release and is not endorsed by Tianshu.

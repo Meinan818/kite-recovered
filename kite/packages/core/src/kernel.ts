@@ -64,6 +64,8 @@ export interface KernelOptions {
    * 子 agent 会话也跑同一套钩子（它们同样调工具）。
    */
   hooks?: boolean | ((cwd: string) => HookEngine | undefined);
+  /** 编辑后快速语法检查（TS/JS/JSON/Python），默认开；false 关闭 */
+  syntaxCheck?: boolean;
 }
 
 const migrateRef = (m: ModelRef): ModelRef => m.provider.startsWith("deepseek") ? { ...m, model: migrateModelId(m.model) } : m;
@@ -737,6 +739,7 @@ export class Kernel implements KernelLike {
     const hooks = this.hooksFor(s.cwd);
     return runTurn({
       ...(hooks ? { hooks } : {}),
+      ...(this.opts.syntaxCheck === false ? { syntaxCheck: false } : {}),
       session: s, provider, registry: this.registryFor(s), contextLimit: this.opts.contextLimit ?? contextLimitForModel(s.model.model),
       ...(this.opts.maxRounds ? { maxRounds: this.opts.maxRounds } : {}),
       emit: (d) => this.emit(s, d), newId: (p) => `${p}_${randomUUID().slice(0, 8)}`,

@@ -29,7 +29,8 @@
     "electronVersion": "45.7.0",
     "asarUnpack": [
       "node_modules/playwright-core/**",
-      "node_modules/@lydell/**"
+      "node_modules/@lydell/**",
+      "node_modules/typescript/**"
     ],
     "extraResources": [
       {
