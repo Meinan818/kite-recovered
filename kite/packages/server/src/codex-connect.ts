@@ -26,7 +26,8 @@ interface CodexHostModule {
     locate?: CodexLocateOptions;
     env?: NodeJS.ProcessEnv;
     log?: (line: string) => void;
-  }): Promise<{ client: CodexRpc; codex: { bin: string; source: string }; init: { userAgent?: string }; close(): Promise<void> }>;
+    verifyGate?: boolean;
+  }): Promise<{ client: CodexRpc; codex: { bin: string; source: string }; init: { userAgent?: string }; verifyStateDir?: string; close(): Promise<void> }>;
   locateCodex(o: CodexLocateOptions): { bin: string; source: CodexSourceId };
   CODEX_SOURCE_LABEL: Record<CodexSourceId, string>;
   CODEX_VERSION: string;
@@ -65,6 +66,8 @@ export interface CodexConnectOptions {
   /** 估上下文窗口（不给按 128K） */
   contextWindow?: (model: string) => number;
   log?: (line: string) => void;
+  /** 验证门（Codex Stop 钩子），默认开；false 关 */
+  verifyGate?: boolean;
 }
 
 const loadHost = async () => (await import("@kite/codex-host" as string)) as CodexHostModule;
@@ -102,11 +105,16 @@ export function codexConnector(o: CodexConnectOptions): CodexConnect {
         return { ...(known ?? {}), slug, contextWindow: o.contextWindow?.(slug) ?? known?.contextWindow ?? 128_000 };
       }),
       approvalPolicy: "untrusted",
+      // 验证门：改了代码没跑通验证就让 Codex 再干一轮（最多一次），见 codex-host/src/verify-gate.ts
+      verifyGate: o.verifyGate !== false,
       locate: locateOpts(o),
       ...(o.env ? { env: o.env } : {}),
       ...(o.log ? { log: o.log } : {}),
     });
-    return { rpc: host.client, close: () => host.close(), label: `${host.codex.bin}（${host.init.userAgent ?? "codex"}）` };
+    return {
+      rpc: host.client, close: () => host.close(), label: `${host.codex.bin}（${host.init.userAgent ?? "codex"}）`,
+      ...(host.verifyStateDir ? { verifyStateDir: host.verifyStateDir } : {}),
+    };
   };
 }
 

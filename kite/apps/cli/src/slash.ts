@@ -20,6 +20,7 @@ export const COMMANDS: SlashInfo[] = [
   { name: "/queue", desc: "忙时排队：/queue <话> 排到当前回合结束后作为新回合（Alt+回车同效）" },
   { name: "/sandbox", desc: "沙箱档位：/sandbox read-only|workspace-write|full-access（只读/工作区可写/完全访问，与审批档独立）" },
   { name: "/skills", desc: "列出已发现的技能" },
+  { name: "/hooks", desc: "生命周期钩子：/hooks 列出（含待审阅的项目钩子）· /hooks trust 信任项目钩子" },
   { name: "/mcp", desc: "列出 MCP 服务连接状态（配置在 ~/.kite/config.json 的 mcpServers）" },
   { name: "/worktree", desc: "git worktree 隔离：/worktree new [名字] · /worktree merge [名字] · /worktree discard [名字]" },
   { name: "/fork", desc: "从某回合分叉新会话（原会话不动）：/fork 整段复制 · /fork 2 截到第 2 回合" },
@@ -63,6 +64,7 @@ export type SlashResult =
   | { type: "sandbox-status" }
   | { type: "skills" }
   | { type: "mcp" }
+  | { type: "hooks"; action: "list" | "trust" }
   /** worktree：discard 破坏性，confirmed=false 时只出确认说明 */
   | { type: "worktree"; action: "new" | "merge" | "discard"; arg?: string; confirmed: boolean }
   /** 分叉：turn 是回合序号（1 起，用户口径）；缺席整段复制 */
@@ -149,6 +151,9 @@ export function parseSlash(line: string, models: ModelRef[]): SlashResult {
     }
     case "/skills": case "/skill": return { type: "skills" };
     case "/mcp": return { type: "mcp" };
+    case "/hooks": case "/hook":
+      if (!arg) return { type: "hooks", action: "list" };
+      return arg === "trust" ? { type: "hooks", action: "trust" } : { type: "error", text: "用法：/hooks 列出钩子 · /hooks trust 信任项目里待审阅的钩子" };
     case "/worktree": {
       const parts = arg.split(/\s+/).filter(Boolean);
       const sub = parts[0];

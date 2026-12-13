@@ -6,7 +6,7 @@
 import type { ImagePart, Provider, ChatMessage, ToolCall, Usage } from "@kite/providers";
 import { ProviderError, humanizeError } from "@kite/providers";
 import type { ToolRegistry, Tool } from "@kite/tools";
-import { resolveInside, clipMiddle } from "@kite/tools";
+import { resolveInside, clipMiddle, syntaxReport } from "@kite/tools";
 import type { KiteEvent, PermissionMode, StepKind } from "@kite/protocol";
 import type { Session } from "./session.ts";
 import { systemPrompt, permissionDeltaText, renderAppendixDelta } from "./prompt.ts";
@@ -20,6 +20,8 @@ import { LoopGuard } from "./loop-guard.ts";
 import { pruneStaleToolResults, isContextOverflowError, PRUNE_HARD } from "./prune.ts";
 import { EvidenceTracker, type Verification } from "./evidence.ts";
 import { recoverTextToolCalls, repairLooseJson, flushableLength } from "./tool-recovery.ts";
+import { HookEngine, TOOL_ALIASES, hookToolName, hookPermissionMode, hookContextMessage, hookToolInput, fromHookToolInput, type HookAggregate, type HookEvent } from "./hooks.ts";
+import { isTurnStartMessage } from "./fork.ts";
 
 /** 去掉 sessionId/seq/at 的事件草稿（内核发出时补上） */
 export type Draft = KiteEvent extends infer E ? (E extends unknown ? Omit<E, "sessionId" | "seq" | "at"> : never) : never;
@@ -58,7 +60,52 @@ export interface TurnDeps {
   compactModel?: string;
   /** 缓存 ledger 落盘回调（内核注入；不给只记会话内存） */
   onCacheLedger?: (entry: CacheLedgerEntry) => void;
+  /**
+   * 生命周期钩子（hooks.ts）：不给就不跑任何钩子。内核每回合按会话 cwd 重新加载，
+   * 用户改了 hooks.json 下一回合就生效。
+   */
+  hooks?: HookEngine;
+  /** 编辑类工具写入后做快速语法检查（TS/JS/JSON/Python），错误附在工具结果后；默认开，false 关 */
+  syntaxCheck?: boolean;
   newId(prefix: string): string;
+}
+
+/** Stop 钩子单回合最多续几轮：脚本该看 stop_hook_active 自己放行，这里再兜一道防死循环 */
+export const MAX_STOP_HOOK_CONTINUES = 3;
+/** 已经跑过 SessionStart 钩子的会话（本进程内）；未信任钩子提示过的会话 */
+const hookSessionStarted = new WeakSet<Session>();
+const hookUntrustedWarned = new WeakSet<Session>();
+
+/** 每个钩子输入都带的公共字段（Codex/CC 口径；transcript_path 暂无） */
+function hookCommon(deps: TurnDeps, turnId: string): Record<string, unknown> {
+  const s = deps.session;
+  return {
+    session_id: s.id, transcript_path: null, cwd: s.cwd, model: s.model.model, turn_id: turnId,
+    permission_mode: hookPermissionMode(s.permission, s.mode),
+  };
+}
+
+/** 钩子坏了/有话对用户说：发提示，不挡回合 */
+function reportHook(deps: TurnDeps, agg: HookAggregate): void {
+  for (const e of agg.errors) deps.emit({ type: "notice", level: "error", text: `钩子出错（不影响继续）：${e}` });
+  for (const m of agg.systemMessages) deps.emit({ type: "notice", level: "info", text: m });
+}
+
+/** 跑一个事件的钩子；钩子层任何意外都吞掉变成提示（钩子不许把回合拖死） */
+async function runHooks(deps: TurnDeps, event: HookEvent, input: Record<string, unknown>, o: { matchValue?: string; aliases?: string[]; signal?: AbortSignal } = {}): Promise<HookAggregate | undefined> {
+  const hooks = deps.hooks;
+  if (!hooks || !hooks.has(event)) return undefined;
+  try {
+    const agg = await hooks.run(event, input, {
+      cwd: deps.session.cwd, ...o,
+      onStatus: (text) => deps.emit({ type: "notice", level: "info", text: `钩子：${text}` }),
+    });
+    reportHook(deps, agg);
+    return agg;
+  } catch (e) {
+    deps.emit({ type: "notice", level: "error", text: `钩子出错（不影响继续）：${event} ${e instanceof Error ? e.message : String(e)}` });
+    return undefined;
+  }
 }
 
 /**
@@ -116,7 +163,31 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
   // 回合内切档只挂起（见 modelRound 不再追加），到这里才合并——冻结前缀一个字节不动。
   mergeAppendixAtBoundary(deps);
   await deps.onTurnStart?.(turnId);
-  s.messages.push({ role: "user", content: text, ...(images?.length ? { images } : {}) });
+  if (deps.hooks) {
+    // 项目里有没信任的钩子：每个会话提示一次（不跑它们）
+    if (deps.hooks.set.untrusted.length && !hookUntrustedWarned.has(s)) {
+      hookUntrustedWarned.add(s);
+      emit({ type: "notice", level: "info", text: `项目里有 ${deps.hooks.set.untrusted.length} 个钩子还没被信任，没有运行（在 CLI 输入 /hooks 查看，/hooks trust 信任后才会跑）` });
+    }
+    // SessionStart：本进程里这个会话第一次开回合时跑（startup / resume / fork）
+    if (!hookSessionStarted.has(s)) {
+      hookSessionStarted.add(s);
+      for (const e of deps.hooks.set.errors) emit({ type: "notice", level: "error", text: `钩子配置有误（已跳过）：${e}` });
+      const source = s.forkedFrom ? "fork" : s.messages.some(isTurnStartMessage) ? "resume" : "startup";
+      const agg = await runHooks(deps, "SessionStart", { ...hookCommon(deps, turnId), source }, { matchValue: source, signal: abort.signal });
+      if (agg?.context) s.messages.push({ role: "user", content: hookContextMessage("SessionStart", agg.context) });
+    }
+    // UserPromptSubmit：可拦下这句话（不进历史、不发模型），也可补上下文
+    const agg = await runHooks(deps, "UserPromptSubmit", { ...hookCommon(deps, turnId), prompt: text }, { signal: abort.signal });
+    if (agg?.block || agg?.stop) {
+      const why = `这句话被 UserPromptSubmit 钩子拦下，没有发给模型：${agg.block ?? agg.stop}`;
+      emit({ type: "turn.finished", turnId, reason: "error", error: why });
+      s.abort = undefined;
+      return { kind: "error", error: why, ...stats };
+    }
+    s.messages.push({ role: "user", content: text, ...(images?.length ? { images } : {}) });
+    if (agg?.context) s.messages.push({ role: "user", content: hookContextMessage("UserPromptSubmit", agg.context) });
+  } else s.messages.push({ role: "user", content: text, ...(images?.length ? { images } : {}) });
 
   try {
     // 压缩（历史重写）只在用户回合边界做，回合内绝不重写历史（天枢纪律）：
@@ -133,6 +204,7 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
     // 验证证据：改了代码没通过验证就不让悄悄收尾（见 evidence.ts）
     const evidence = new EvidenceTracker();
     let verifyGateUsed = false;
+    let stopHookContinues = 0;
     const planDoneNow = () => s.planItems?.filter((i) => i.status === "done").length ?? 0;
     const maxRounds = deps.maxRounds ?? DEFAULT_MAX_ROUNDS;
     for (let round = 0; round < maxRounds; round++) {
@@ -208,48 +280,74 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
           s.messages.push({ role: "user", content: evidence.reminderText() });
           continue;
         }
+        // Stop 钩子：用户脚本可要求再干一轮（decision:block / 退出码 2，理由当成续轮提示）；
+        // stop_hook_active=true 表示本回合已被 Stop 续过，脚本应据此放行；内核再兜 MAX_STOP_HOOK_CONTINUES 次上限
+        if (deps.hooks && !abort.signal.aborted && stopHookContinues < MAX_STOP_HOOK_CONTINUES) {
+          const agg = await runHooks(deps, "Stop", {
+            ...hookCommon(deps, turnId), stop_hook_active: stopHookContinues > 0, last_assistant_message: result.text || null,
+          }, { signal: abort.signal });
+          if (agg?.block && !agg.stop && !abort.signal.aborted) {
+            stopHookContinues++;
+            emit({ type: "notice", level: "info", text: `Stop 钩子要求再干一轮：${agg.block.slice(0, 120)}` });
+            s.messages.push({ role: "user", content: `<system-reminder>\n（Stop 钩子要求继续这一回合，先别收尾）\n${agg.block}\n</system-reminder>` });
+            continue;
+          }
+        }
         const note = evidence.summaryNotice();
         if (note) emit({ type: "notice", level: "info", text: note });
         emit({ type: "turn.finished", turnId, reason: "done" });
         return { kind: "done", ...stats, verification: st };
       }
       let loopWarn: string | undefined;
-      for (const call of result.toolCalls) {
+      // 相邻的只读并发安全调用一批并发跑（见 parallelBatches），结果按模型发出的顺序回填历史；
+      // 其余调用一个一个跑。每批跑完马上按原顺序做统计/证据/防打转（打转了就不再跑后面的批）。
+      for (const batch of parallelBatches(deps, result.toolCalls)) {
         if (abort.signal.aborted) throw new DOMException("interrupted", "AbortError");
-        const r = await runToolCall(deps, call, abort.signal);
-        stats.toolCalls++;
-        if (r.acted) stats.acted = true;
-        if (r.changed) stats.changedFiles++;
-        // 验证证据：记文件改动与命令退出码（只记真的执行过的调用）
-        if (r.exec) {
-          if (r.exec.paths.length) { evidence.recordChange(r.exec.paths); for (const p of r.exec.paths) touched.add(p); }
-          const cmd = typeof (call.args as any)?.command === "string" ? (call.args as any).command as string : "";
-          if (call.name === "run_command") evidence.recordCommand(cmd, r.exec.exitCode);
-          else if (call.name === "exec_start") evidence.recordExecStart(cmd, r.exec.head);
-          else if (call.name === "exec_poll") evidence.recordExecExit(String((call.args as any)?.id ?? ""), r.exec.exitCode);
+        let ran: Array<[ToolCall, ToolCallResult]>;
+        if (batch.length === 1) ran = [[batch[0]!, await runToolCall(deps, batch[0]!, abort.signal, turnId)]];
+        else {
+          const sinks = batch.map(() => [] as ChatMessage[]);
+          const rs = await Promise.all(batch.map((c, k) => runToolCall(deps, c, abort.signal, turnId, sinks[k])));
+          for (const sink of sinks) s.messages.push(...sink);
+          ran = batch.map((c, k) => [c, rs[k]!]);
         }
-        {
-          // 轮询类工具同参数连发是正常等待，不算原地打转
-          const pollLike = call.name === "exec_poll" || call.name === "wait_agent";
-          const callKey = pollLike ? "" : `${call.name}:${JSON.stringify(call.args ?? {})}`;
-          sameCall = callKey && callKey === lastCallKey ? sameCall + 1 : 1;
-          lastCallKey = callKey;
-          const errorKey = r.isError ? `${call.name}:${r.errorText ?? ""}` : "";
-          sameError = errorKey && errorKey === lastErrorKey ? sameError + 1 : errorKey ? 1 : 0;
-          lastErrorKey = errorKey;
-          const stuckWhy = sameError >= STUCK_SAME_ERROR
-            ? `卡住了：工具 ${call.name} 连续 ${sameError} 次报同一个错误（${(r.errorText ?? "").slice(0, 120)}），已停下避免空转`
-            : sameCall >= STUCK_SAME_CALL
-              ? `卡住了：工具 ${call.name} 同参数连续调用 ${sameCall} 次没有进展，已停下避免空转`
-              : undefined;
-          const loop = stuckWhy ? ({ kind: "ok" } as const) : loopGuard.record(call.name, call.args, { changed: r.changed, planDone: planDoneNow() });
-          if (loop.kind === "warn") loopWarn = loop.text;
-          const stopWhy = stuckWhy ?? (loop.kind === "stop" ? loop.why : undefined);
-          if (stopWhy) {
-            // 本轮剩余未执行的工具调用补结果，历史才完整（同中断处理）
-            patchDanglingToolCalls(s.messages);
-            emit({ type: "turn.finished", turnId, reason: "error", error: stopWhy });
-            return { kind: "stuck", error: stopWhy, ...stats };
+        for (const [call, r] of ran) {
+          stats.toolCalls++;
+          if (r.acted) stats.acted = true;
+          if (r.changed) stats.changedFiles++;
+          // 验证证据：记文件改动与命令退出码（只记真的执行过的调用）
+          if (r.exec) {
+            // touched：回合中途出错时告诉用户哪些文件已改（real-1 Gemini 真测）
+            if (r.exec.paths.length) { evidence.recordChange(r.exec.paths); for (const p of r.exec.paths) touched.add(p); }
+            const cmd = typeof (call.args as any)?.command === "string" ? (call.args as any).command as string : "";
+            // 退出码 0 但输出里有失败签名（管道吞了退出码）：按失败记
+            if (call.name === "run_command") evidence.recordCommand(cmd, r.exec.failureSignature ? 1 : r.exec.exitCode);
+            else if (call.name === "exec_start") evidence.recordExecStart(cmd, r.exec.head);
+            else if (call.name === "exec_poll") evidence.recordExecExit(String((call.args as any)?.id ?? ""), r.exec.exitCode);
+          }
+          {
+            // 轮询类工具同参数连发是正常等待，不算原地打转
+            const pollLike = call.name === "exec_poll" || call.name === "wait_agent";
+            const callKey = pollLike ? "" : `${call.name}:${JSON.stringify(call.args ?? {})}`;
+            sameCall = callKey && callKey === lastCallKey ? sameCall + 1 : 1;
+            lastCallKey = callKey;
+            const errorKey = r.isError ? `${call.name}:${r.errorText ?? ""}` : "";
+            sameError = errorKey && errorKey === lastErrorKey ? sameError + 1 : errorKey ? 1 : 0;
+            lastErrorKey = errorKey;
+            const stuckWhy = sameError >= STUCK_SAME_ERROR
+              ? `卡住了：工具 ${call.name} 连续 ${sameError} 次报同一个错误（${(r.errorText ?? "").slice(0, 120)}），已停下避免空转`
+              : sameCall >= STUCK_SAME_CALL
+                ? `卡住了：工具 ${call.name} 同参数连续调用 ${sameCall} 次没有进展，已停下避免空转`
+                : undefined;
+            const loop = stuckWhy ? ({ kind: "ok" } as const) : loopGuard.record(call.name, call.args, { changed: r.changed, planDone: planDoneNow() });
+            if (loop.kind === "warn") loopWarn = loop.text;
+            const stopWhy = stuckWhy ?? (loop.kind === "stop" ? loop.why : undefined);
+            if (stopWhy) {
+              // 本轮剩余未执行的工具调用补结果，历史才完整（同中断处理）
+              patchDanglingToolCalls(s.messages);
+              emit({ type: "turn.finished", turnId, reason: "error", error: stopWhy });
+              return { kind: "stuck", error: stopWhy, ...stats };
+            }
           }
         }
       }
@@ -467,22 +565,53 @@ async function modelRound(deps: TurnDeps, turnId: string, signal: AbortSignal, a
 interface ToolCallResult {
   acted: boolean; changed: boolean; isError: boolean; errorText?: string;
   /** 工具真的执行过才有（被拦截/拒绝的没有）：验证证据用 */
-  exec?: { paths: string[]; exitCode?: number; head: string };
+  exec?: { paths: string[]; exitCode?: number; head: string; failureSignature?: boolean };
+}
+
+/** 一批里最多并发几个 */
+export const MAX_PARALLEL_TOOLS = 8;
+
+/**
+ * 把一轮的工具调用切成批：相邻的「并发安全」调用（工具声明 parallelSafe、只读、不用审批）合成一批并发跑，
+ * 其余每个单独一批、按原顺序串行。有 PreToolUse 钩子时一律串行（钩子可能要求弹审批、改写参数）。
+ * 思路参考 Codex codex-rs/core/src/tools/parallel.rs（可并发的拿读锁、其余拿写锁），按 Kite 的回合结构重写。
+ */
+export function parallelBatches(deps: Pick<TurnDeps, "session" | "registry" | "hooks">, calls: ToolCall[]): ToolCall[][] {
+  const { session: s, registry } = deps;
+  const serialOnly = !!deps.hooks?.has("PreToolUse");
+  const safe = (c: ToolCall): boolean => {
+    if (serialOnly) return false;
+    const t = registry.get(c.name);
+    return !!t && t.parallelSafe === true && t.risk === "read" && !needsApproval(s.permission, t, s.alwaysAllow);
+  };
+  const out: ToolCall[][] = [];
+  let cur: ToolCall[] = [];
+  for (const c of calls) {
+    if (safe(c)) {
+      cur.push(c);
+      if (cur.length >= MAX_PARALLEL_TOOLS) { out.push(cur); cur = []; }
+      continue;
+    }
+    if (cur.length) { out.push(cur); cur = []; }
+    out.push([c]);
+  }
+  if (cur.length) out.push(cur);
+  return out;
 }
 
 /** 执行一次工具调用：开步骤 → Plan/沙箱拦截 → （审批）→ 执行 → 收步骤 → 更新改动 */
-async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal): Promise<ToolCallResult> {
+async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal, turnId = "", sink?: ChatMessage[]): Promise<ToolCallResult> {
   const { session: s, registry, emit, newId } = deps;
   const tool = registry.get(call.name);
   const stepId = newId("step");
   const t0 = Date.now();
-  const args = (call.args ?? {}) as Record<string, any>;
+  let args = (call.args ?? {}) as Record<string, any>;
   const finish = (summary: string, ok: boolean, stats?: { added: number; removed: number }, exitCode?: number) =>
     emit({ type: "step.finished", stepId, summary, ok, ...(stats ? { stats } : {}), ...(exitCode !== undefined ? { exitCode } : {}), durationMs: Date.now() - t0 });
   // 入历史前统一过总上限兜底截断（见 MAX_TOOL_RESULT_CHARS）
   const reply = (content: string, isError?: boolean) => {
     const body = isError ? `[工具执行失败] ${content}` : content;
-    s.messages.push({ role: "tool", callId: call.id, content: clipMiddle(body, MAX_TOOL_RESULT_CHARS, "工具结果"), ...(isError ? { isError } : {}) });
+    (sink ?? s.messages).push({ role: "tool", callId: call.id, content: clipMiddle(body, MAX_TOOL_RESULT_CHARS, "工具结果"), ...(isError ? { isError } : {}) });
   };
 
   emit({ type: "step.started", stepId, kind: kindOf(call.name) });
@@ -506,13 +635,33 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal):
   const sandbox = sandboxDecision(s, call.name, tool, args);
   if (sandbox.block) return blockedResult(sandbox.block, "沙箱拦截，未执行");
 
-  if (tool && (sandbox.forceAsk || needsApproval(s.permission, tool, s.alwaysAllow))) {
+  // PreToolUse 钩子：可拒绝（不执行）、可改写参数（allow+updatedInput）、可要求弹审批（ask）、可补上下文
+  let hookAsk = false, preHookContext: string | undefined;
+  if (tool && deps.hooks) {
+    const agg = await runHooks(deps, "PreToolUse", {
+      ...hookCommon(deps, turnId), tool_name: hookToolName(call.name), kite_tool_name: call.name, tool_use_id: call.id, tool_input: hookToolInput(args),
+    }, { matchValue: call.name, aliases: TOOL_ALIASES[call.name] ?? [], signal });
+    if (agg?.block) return blockedResult(`被 PreToolUse 钩子拦下，没有执行：${agg.block}`, "钩子拦截，未执行");
+    if (agg?.updatedInput) {
+      // 改写后的参数写回调用本身：历史里记的就是实际执行的参数（如实）；改写后再过一遍 Plan/沙箱拦截
+      args = fromHookToolInput(agg.updatedInput, args);
+      call.args = args;
+      const reblock = planBlockReason(s, call.name, tool, args) ?? sandboxDecision(s, call.name, tool, args).block;
+      if (reblock) return blockedResult(reblock, "拦截，未执行");
+      try { emit({ type: "step.title", stepId, title: tool.title(args) }); } catch { /* 标题失败不影响 */ }
+    }
+    hookAsk = agg?.permission === "ask";
+    preHookContext = agg?.context;
+  }
+
+  if (tool && (sandbox.forceAsk || hookAsk || needsApproval(s.permission, tool, s.alwaysAllow))) {
     const approvalId = newId("appr");
     const allowed = await new Promise<boolean>((resolve) => {
       s.pending.set(approvalId, { tool: tool.name, resolve });
       let description = title;
       try { description = tool.describeForApproval?.(args) ?? title; } catch { /* 同上 */ }
       if (sandbox.forceAsk) description = `沙箱检查要求确认（${sandbox.forceAsk}）：${description}`;
+      else if (hookAsk) description = `钩子要求确认：${description}`;
       emit({
         type: "approval.request", approvalId, description,
         ...(typeof args.command === "string" ? { command: args.command } : {}),
@@ -546,6 +695,30 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal):
     onOutput: (chunk) => emit({ type: "terminal.output", stepId, chunk }),
       onBrowserFrame: (url, imageBase64) => emit({ type: "browser.frame", url, imageBase64 }),
   });
+  // PostToolUse 钩子：工具已经跑完（撤不回），反馈/补充上下文追加在工具结果后面给模型
+  {
+    const extra: string[] = [];
+    // 改完马上给语法诊断（syntax-check.ts）：只查本次真改过的文件，错误附在结果后，不回滚
+    const changedPaths = (res.changes ?? (res.change ? [res.change] : [])).map((c) => c.path);
+    if (deps.syntaxCheck !== false && !res.isError && changedPaths.length && tool?.risk === "write") {
+      try {
+        const report = await syntaxReport(s.cwd, changedPaths);
+        if (report) extra.push(report);
+      } catch { /* 检查器自己出事不影响工具结果 */ }
+    }
+    if (preHookContext) extra.push(`[PreToolUse 钩子补充] ${preHookContext}`);
+    if (tool && deps.hooks) {
+      const agg = await runHooks(deps, "PostToolUse", {
+        ...hookCommon(deps, turnId), tool_name: hookToolName(call.name), kite_tool_name: call.name, tool_use_id: call.id,
+        tool_input: hookToolInput(args), tool_response: clipMiddle(res.content, 20_000, "工具输出"),
+        is_error: !!res.isError, ...(res.exitCode !== undefined ? { exit_code: res.exitCode } : {}),
+      }, { matchValue: call.name, aliases: TOOL_ALIASES[call.name] ?? [], signal });
+      if (agg?.block) extra.push(`[PostToolUse 钩子反馈，请先处理] ${agg.block}`);
+      if (agg?.stop) extra.push(`[PostToolUse 钩子要求停下] ${agg.stop}`);
+      if (agg?.context) extra.push(`[PostToolUse 钩子补充] ${agg.context}`);
+    }
+    if (extra.length) res.content = `${res.content}\n\n${extra.join("\n\n")}`;
+  }
   if (call.name === PLAN_TOOL && !res.isError) {
     const items = normalizePlan(call.args);
     s.planItems = items; // 清单常驻会话：Goal 清单门据此判完成（任何模式都记）
@@ -567,6 +740,7 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal):
     exec: {
       paths: (res.changes ?? (res.change ? [res.change] : [])).map((c) => c.path),
       ...(res.exitCode !== undefined ? { exitCode: res.exitCode } : {}),
+      ...(res.failureSignature ? { failureSignature: true } : {}),
       head: res.content.slice(0, 200),
     },
   };
@@ -655,6 +829,15 @@ async function maybeCompact(deps: TurnDeps, signal: AbortSignal): Promise<void> 
   // 更不许以红色“无需压缩”警告刷屏（用户真机反馈）。
   if (cutIndex(s.messages, compactPolicy(limit).keepUserTurns) <= 0) return;
   if ((s.compactCooldownTurns ?? 0) > 0) { s.compactCooldownTurns!--; return; }
+  // PreCompact 钩子：continue:false（或阻断）= 这次不压缩
+  const pre = await runHooks(deps, "PreCompact", {
+    session_id: s.id, transcript_path: null, cwd: s.cwd, model: s.model.model, trigger: "auto",
+  }, { matchValue: "auto", signal });
+  if (pre?.stop || pre?.block) {
+    emit({ type: "notice", level: "info", text: `PreCompact 钩子要求这次不压缩：${pre.stop ?? pre.block}` });
+    s.compactCooldownTurns = 5;
+    return;
+  }
   const stepId = newId("step"), t0 = Date.now();
   emit({ type: "step.started", stepId, kind: "other" });
   emit({ type: "step.title", stepId, title: "正在压缩上下文" });

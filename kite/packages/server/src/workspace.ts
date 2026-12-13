@@ -6,7 +6,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
-import { loadPty, shellFor, stripAnsi, type PtyProcess } from "@kite/tools";
+import { killProcessTree, loadPty, shellFor, stripAnsi, type PtyProcess } from "@kite/tools";
 
 const SKIP_DIRS = new Set(["node_modules", ".git"]);
 const MAX_TREE = 2000;
@@ -212,7 +212,7 @@ export class TermManager {
     if (!pid) return;
     if (s.ptyProc) try { s.ptyProc.kill(); } catch { /* 已死 */ }
     if (process.platform === "win32") {
-      spawn("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true });
+      void killProcessTree(pid, "win32");
     } else {
       try { process.kill(-pid, "SIGTERM"); } catch { try { s.child?.kill("SIGTERM"); } catch { /* 已死 */ } }
       setTimeout(() => { if (s.running) { try { process.kill(-pid, "SIGKILL"); } catch { /* 已死 */ } } }, 3000).unref();

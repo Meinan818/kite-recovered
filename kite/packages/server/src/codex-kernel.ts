@@ -18,8 +18,9 @@
  * 这里只按结构用 request / onAnyNotification / setServerRequestHandler / on("close")。
  */
 import { randomUUID } from "node:crypto";
-import { resolve as resolvePath } from "node:path";
-import { historyTurnsOf, titleOf, cleanSessionTitle, latestThoughtTitle, type Listener, type SessionSnapshot } from "@kite/core";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join as joinPath, resolve as resolvePath } from "node:path";
+import { historyTurnsOf, titleOf, cleanSessionTitle, latestThoughtTitle, EvidenceTracker, type Listener, type SessionSnapshot } from "@kite/core";
 import { migrateModelId, normalizeEffort, normalizeSandboxMode, type Command, type Effort, type FileChange, type KiteEvent, type ModelRef, type PermissionMode, type SandboxMode, type StepKind } from "@kite/protocol";
 import type { ChatMessage } from "@kite/providers";
 
@@ -39,6 +40,11 @@ export interface CodexConnection {
   close(): Promise<void>;
   /** 日志/状态里显示（例如 codex 二进制路径与版本） */
   label?: string;
+  /**
+   * 验证门（codex-host verify-gate.ts）已就绪时：回合证据写到 <verifyStateDir>/<threadId>.json，
+   * Codex 的 Stop 钩子读它决定要不要再干一轮。没有就不写（验证门不生效）。
+   */
+  verifyStateDir?: string;
 }
 
 /** 按模型服务拿一条 codex 连接（一个模型服务一个 app-server 进程 + 桥） */
@@ -79,7 +85,35 @@ interface CSession {
   /** 本会话“都允许”过的审批类别 */
   alwaysAllow: Set<"command" | "file">;
   queue: string[];
+  /** 本回合验证证据（改了代码之后有没有通过的测试/类型检查/构建），同自研引擎 evidence.ts */
+  evidence?: EvidenceTracker;
+  /** 本回合验证门已经续过一轮 */
+  gateFired?: boolean;
 }
+
+/**
+ * Codex 包装过的命令 → 里面真正的命令（判“是不是验证命令”用）：
+ * bash -lc '…'、Windows 的 powershell.exe -Command "…"、cmd.exe /c "…"。
+ */
+export function innerCommand(cmd: string): string {
+  const t = displayCommand(cmd).trim();
+  const ps = /^(?:"[^"]*(?:powershell|pwsh)(?:\.exe)?"|\S*(?:powershell|pwsh)(?:\.exe)?)\s+(?:-\w+\s+)*-(?:Command|c)\s+(['"]?)([\s\S]*)\1$/i.exec(t);
+  if (ps) return ps[2]!;
+  const cmdExe = /^(?:"[^"]*cmd(?:\.exe)?"|\S*cmd(?:\.exe)?)\s+(?:\/\w\s+)*\/c\s+(['"]?)([\s\S]*)\1$/i.exec(t);
+  if (cmdExe) return cmdExe[2]!;
+  return t;
+}
+
+/** 写验证门的回合证据文件（钩子脚本读）；写不进去就算了，钩子读不到会放行 */
+export function writeGateState(dir: string, threadId: string, st: { turnId?: string; status: string; reason?: string }): void {
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(joinPath(dir, `${threadId.replace(/[^A-Za-z0-9_.-]/g, "_")}.json`), JSON.stringify({ ...st, at: Date.now() }));
+  } catch { /* 忽略 */ }
+}
+
+/** 钩子运行记录是不是 Kite 的验证门（来源是 Kite 生成的 CODEX_HOME/hooks.json 的 Stop 钩子） */
+const isKiteGateRun = (run: any) => run?.eventName === "stop" && run?.source === "user" && /[\\/]hooks\.json$/i.test(String(run?.sourcePath ?? ""));
 
 /** Kite 权限档 → codex approvalPolicy */
 export function approvalPolicyOf(p: PermissionMode): "untrusted" | "on-request" | "never" {
@@ -248,6 +282,7 @@ export class CodexKernel {
     if (s.running) { this.emit(s, { type: "notice", level: "error", text: "上一个任务还在进行，先等它结束或中断" }); return; }
     const turnId = `turn_${randomUUID()}`;
     s.turnId = turnId; s.codexTurnId = undefined; s.interruptWanted = false; s.answer = "";
+    s.evidence = new EvidenceTracker(); s.gateFired = false;
     s.running = new Promise<void>((r) => { s.done = r; });
     s.messages.push({ role: "user", content: text });
     s.title ??= cleanSessionTitle(titleOf(s.messages));
@@ -285,7 +320,20 @@ export class CodexKernel {
     const s = this.sessionOf(p);
     if (!s) return;
     switch (method) {
-      case "turn/started": if (p?.turn?.id) s.codexTurnId ??= p.turn.id; if (s.interruptWanted) this.interrupt(s); return;
+      case "turn/started":
+        if (p?.turn?.id) s.codexTurnId ??= p.turn.id;
+        if (s.interruptWanted) this.interrupt(s);
+        this.saveGate(s);
+        return;
+      case "hook/completed": {
+        // 验证门拦下收尾 = Codex 会再干一轮：和自研引擎同一句提示
+        if (isKiteGateRun(p?.run) && p.run.status === "blocked" && !s.gateFired) {
+          s.gateFired = true;
+          const st = s.evidence?.status();
+          this.emit(s, { type: "notice", level: "info", text: st === "failed" ? "最近一次验证没通过，让它先处理再收尾" : "改了代码但还没跑验证，让它先验证再收尾" });
+        }
+        return;
+      }
       case "item/started": return this.itemStarted(s, p.item ?? {});
       case "item/completed": return this.itemCompleted(s, p.item ?? {});
       case "item/reasoning/textDelta":
@@ -329,6 +377,18 @@ export class CodexKernel {
         return this.finishTurn(s, reason, reason === "error" ? codexErrorText(t.error?.message) : undefined);
       }
     }
+  }
+
+  /** 把本回合证据写给验证门（连接开了验证门才写） */
+  private saveGate(s: CSession) {
+    const dir = s.conn?.verifyStateDir;
+    if (!dir || !s.threadId || !s.evidence) return;
+    const status = s.evidence.status();
+    writeGateState(dir, s.threadId, {
+      ...(s.codexTurnId ? { turnId: s.codexTurnId } : {}),
+      status,
+      ...(status === "unverified" || status === "failed" ? { reason: s.evidence.reminderText() } : {}),
+    });
   }
 
   private itemStarted(s: CSession, item: any) {
@@ -384,6 +444,7 @@ export class CodexKernel {
         return;
       }
       case "commandExecution": {
+        if (item.status !== "declined") { s.evidence?.recordCommand(innerCommand(String(item.command ?? "")), typeof item.exitCode === "number" ? item.exitCode : undefined); this.saveGate(s); }
         if (!st.streamed && item.aggregatedOutput) this.emit(s, { type: "terminal.output", stepId: st.stepId, chunk: String(item.aggregatedOutput) });
         const code = typeof item.exitCode === "number" ? item.exitCode : undefined;
         const cmd = short(displayCommand(String(item.command ?? "")));
@@ -404,6 +465,7 @@ export class CodexKernel {
           this.emit(s, { type: "changes.updated", files: [...s.changes.values()], stepId: st.stepId, stepChange: { path, ...st2, diff } });
         }
         const paths = (item.changes ?? []).map((c: any) => String(c.path ?? ""));
+        if (ok && paths.length) { s.evidence?.recordChange(paths); this.saveGate(s); }
         this.emit(s, { type: "step.finished", stepId: st.stepId, summary: ok ? (paths.length === 1 ? `修改了 ${paths[0]}` : `修改了 ${paths.length} 个文件`) : item.status === "declined" ? "已拒绝" : "修改失败", ok, ...(ok ? { stats: { added, removed } } : {}), durationMs: ms });
         return;
       }
@@ -447,6 +509,9 @@ export class CodexKernel {
     for (const [id, p] of s.approvals) { s.approvals.delete(id); p.resolve(false, false); }
     if (s.answer) s.messages.push({ role: "assistant", content: s.answer });
     if (reason === "error" && error && s.shownError !== error) this.emit(s, { type: "notice", level: "error", text: error });
+    // 回合结束如实标“未验证/验证没过”（同自研引擎）；只在正常收尾时说，出错/中断另有提示
+    const note = reason === "done" ? s.evidence?.summaryNotice() : undefined;
+    if (note) this.emit(s, { type: "notice", level: "info", text: note });
     s.shownError = undefined;
     this.emit(s, { type: "turn.finished", turnId: s.turnId, reason, ...(error ? { error } : {}) });
     const done = s.done;

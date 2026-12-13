@@ -15,6 +15,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import type { Tool, ToolContext, ToolResult } from "../types.ts";
 import { resolveInside } from "../paths.ts";
 import { shellFor } from "./shell.ts";
+import { killProcessTree } from "../kill-tree.ts";
 import { OutputDecoder, shortCommand } from "../decode.ts";
 import { loadPty, ptyLoadError, stripAnsi, type PtyProcess } from "../pty.ts";
 
@@ -115,8 +116,7 @@ export class ExecSessionManager {
     try {
       const pid = s.ptyProc?.pid ?? s.child?.pid;
       if (s.ptyProc) try { s.ptyProc.kill(); } catch { /* 已死 */ }
-      if (process.platform === "win32") { if (pid) spawn("taskkill", ["/pid", String(pid), "/t", "/f"]); }
-      else if (pid) process.kill(-pid, "SIGKILL");
+      if (pid) void killProcessTree(pid);
     } catch { try { s.ptyProc?.kill(); s.child?.kill("SIGKILL"); } catch { /* 已死 */ } }
   }
   private info(s: Session): ExecSessionInfo {

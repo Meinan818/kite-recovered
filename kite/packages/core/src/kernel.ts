@@ -9,6 +9,7 @@ import { readImages } from "./images.ts";
 import { closeExecSessions, createDefaultRegistry, type ToolRegistry } from "@kite/tools";
 import { migrateModelId, normalizeEffort, normalizeSandboxMode, normalizeSessionMode, type Command, type KiteEvent, type ModelRef, type SandboxMode } from "@kite/protocol";
 import { runTurn, type Draft, type TurnOutcome } from "./agent.ts";
+import { HookEngine } from "./hooks.ts";
 import {
   newGoal, publicGoal, goalStartText, judgeGoalTurn,
   goalSetNote, goalPausedNote, goalClearedNote, goalDoneNote, goalStuckNote,
@@ -57,6 +58,14 @@ export interface KernelOptions {
   maxRounds?: number;
   /** Goal 自动续跑总回合安全帽（默认见 goal.ts GOAL_MAX_TURNS）；到顶停下报告，resume 可继续 */
   goalMaxTurns?: number;
+  /**
+   * 生命周期钩子（hooks.ts）。true = 每回合按会话 cwd 从 ~/.kite/hooks.json（KITE_HOME 可改）
+   * 与项目 .kite/hooks.json、.codex/hooks.json（需信任）加载；也可传函数自己给；默认不跑（测试/评测不受用户钩子影响）。
+   * 子 agent 会话也跑同一套钩子（它们同样调工具）。
+   */
+  hooks?: boolean | ((cwd: string) => HookEngine | undefined);
+  /** 编辑后快速语法检查（TS/JS/JSON/Python），默认开；false 关闭 */
+  syntaxCheck?: boolean;
 }
 
 const migrateRef = (m: ModelRef): ModelRef => m.provider.startsWith("deepseek") ? { ...m, model: migrateModelId(m.model) } : m;
@@ -716,11 +725,21 @@ export class Kernel implements KernelLike {
     })().finally(() => { s.running = undefined; });
   }
 
+  /** 每回合重新加载钩子（改了 hooks.json 下一回合生效）；加载出错不挡回合 */
+  private hooksFor(cwd: string): HookEngine | undefined {
+    const h = this.opts.hooks;
+    if (!h) return undefined;
+    try { return typeof h === "function" ? h(cwd) : HookEngine.load(cwd); } catch { return undefined; }
+  }
+
   private runOneTurn(s: Session, provider: Provider, text: string, images: ImagePart[], label?: string): Promise<TurnOutcome> {
     // 压缩模型解耦：单独配了且服务在，就用它；否则同主模型
     const cm = this.opts.compactModel;
     const compactProvider = cm ? this.opts.providers[cm.provider] : undefined;
+    const hooks = this.hooksFor(s.cwd);
     return runTurn({
+      ...(hooks ? { hooks } : {}),
+      ...(this.opts.syntaxCheck === false ? { syntaxCheck: false } : {}),
       session: s, provider, registry: this.registryFor(s), contextLimit: this.opts.contextLimit ?? contextLimitForModel(s.model.model),
       ...(this.opts.maxRounds ? { maxRounds: this.opts.maxRounds } : {}),
       emit: (d) => this.emit(s, d), newId: (p) => `${p}_${randomUUID().slice(0, 8)}`,

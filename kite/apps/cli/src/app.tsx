@@ -15,6 +15,7 @@ import { FrameWriter, type FrameOut } from "./screen/writer.ts";
 import { decideSend, formatGoal, formatSkills, withSkillsAppendix, SANDBOX_LABEL, type SkillInfo } from "./extras.ts";
 import { discoverSkillsSafe, formatMcpStatus, runWorktree, type McpStatus } from "./mcp.ts";
 import { formatResumeList, pickResume, resumeEntries } from "./sessions.ts";
+import { hooksCommand } from "./hooks-cmd.ts";
 
 const EFFORTS: Effort[] = ["off", "low", "high", "max"];
 
@@ -307,6 +308,9 @@ export function App(props: AppProps) {
           skillsRef.current ??= await discoverSkillsSafe(cwdRef.current);
           say(formatSkills(skillsRef.current));
         })();
+        break;
+      case "hooks":
+        try { say(hooksCommand(cwdRef.current, r.action)); } catch (e) { say(`钩子操作失败：${e instanceof Error ? e.message : String(e)}`, "error"); }
         break;
       case "mcp":
         say(props.mcpStatus ? formatMcpStatus(props.mcpStatus, props.mcpStatus.length > 0)

@@ -174,7 +174,8 @@ test("整改1：Windows 命令参数构造保留引号（跨平台可测）", as
   const cmd = 'node -e "require(\'fs\').renameSync(\'a\',\'b\')"';
   const win = shellFor(cmd, "win32", "C:\\Windows\\System32\\cmd.exe");
   assert.equal(win.cmd, "C:\\Windows\\System32\\cmd.exe");
-  assert.deepEqual(win.args, ["/d", "/s", "/c", cmd]);
+  // 外包一层引号：/s 剥掉的是这一对，命令自己的引号原样保留
+  assert.deepEqual(win.args, ["/d", "/s", "/c", `"${cmd}"`]);
   assert.equal(win.windowsVerbatimArguments, true);
   const lin = shellFor(cmd, "linux");
   assert.deepEqual(lin.args, ["-c", cmd]);
