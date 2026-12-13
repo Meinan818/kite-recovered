@@ -24,7 +24,7 @@ import { Elapsed } from "./Elapsed.tsx";
 import { drawMeter, drawMini, drawLogo, drawCursor, drawVial } from "./pixels.ts";
 import { TurnList, InlineDiff, CODEX_NO_REVERT } from "./Thread.tsx";
 import { Counts } from "./DiffCard.tsx";
-import { APPROVAL_OPTIONS } from "./process.ts";
+import { APPROVAL_OPTIONS, approvalRememberHint } from "./process.ts";
 import { Panel, type TabIx } from "./Panel.tsx";
 import { AUTOVERIFY_KEY, parseAutoVerify, shouldAutoVerify, verifySignature, looksLikeTestRun, type VerifyState } from "./sidebar.ts";
 import { Palette, type PalItem, type PalState } from "./Palette.tsx";
@@ -1422,7 +1422,7 @@ export function App() {
                     {APPROVAL_OPTIONS.map((o, i) => (
                       <button key={o.key} role="option" aria-selected={apUi.current.sel === i} className={"opt" + (apUi.current.sel === i ? " sel" : "") + (i === 2 ? " no" : "")}
                         onMouseEnter={() => { apUi.current.sel = i; kick(300); }} onClick={() => pickApproval(i)}>
-                        <span className="k">{o.key}</span><span className="l">{o.label}</span><span className="hn">{text.trim() && i < 2 ? `Alt+${o.key}` : o.hint}</span>
+                        <span className="k">{o.key}</span><span className="l">{o.label}</span><span className="hn">{text.trim() && i < 2 ? `Alt+${o.key}` : i === 1 ? approvalRememberHint(apShown) ?? o.hint : o.hint}</span>
                       </button>
                     ))}
                     {apUi.current.reasonOpen && (

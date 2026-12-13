@@ -441,7 +441,8 @@ export class CodexKernel {
     const approvalId = `appr_${randomUUID()}`;
     const allowed = await new Promise<{ allow: boolean; always: boolean }>((resolve) => {
       s.approvals.set(approvalId, { kind, resolve: (allow, always) => resolve({ allow, always }) });
-      this.emit(s, { type: "approval.request", approvalId, description, ...(command ? { command } : {}), ...(danger ? { danger: true } : {}) });
+      this.emit(s, { type: "approval.request", approvalId, description, ...(command ? { command } : {}), ...(danger ? { danger: true } : {}),
+        ...(kind === "command" && command && !danger ? { remember: suggestRules(command).map((r) => `${r.prefix.join(" ")} 开头`).join("、") } : {}) });
     });
     if (allowed.allow && allowed.always && !danger) {
       if (kind === "command") { if (command) s.commandRules = addRules(s.commandRules, suggestRules(command)); }

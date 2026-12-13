@@ -48,6 +48,8 @@ test("总是允许按命令前缀记：同前缀免问，别的命令和复合�
   const asked = t.approvals().map((a) => a.command);
   assert.deepEqual(asked, ['node -e "console.log(1)"', "echo hi", 'node -e "console.log(3)" && node -v']);
   assert.ok(t.events.some((e) => e.type === "notice" && /已记住：node -e 开头允许/.test(e.text)));
+  assert.equal(t.approvals()[0]!.remember, "node -e 开头");
+  assert.equal(t.approvals()[2]!.remember, "node -e 开头、node -v 开头");
 });
 
 test("旧行为回归：点过一次“总是允许”后，不再放行所有命令（以前按工具名 run_command 记）", async () => {
@@ -90,7 +92,7 @@ test("危险命令：full-access + full-auto 也强制审批、标红；点“�
   await t.run();
   const a = t.approvals();
   assert.equal(a.length, 2);
-  assert.ok(a.every((x) => x.danger === true));
+  assert.ok(a.every((x) => x.danger === true && x.remember === undefined));
   assert.match(a[0]!.description, /危险命令/);
 });
 

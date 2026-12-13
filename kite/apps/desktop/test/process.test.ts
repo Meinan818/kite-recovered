@@ -39,3 +39,12 @@ test("时长格式", () => {
   assert.equal(fmtDuration(120), "2 分");
   assert.equal(fmtDuration(3720), "1 小时 2 分");
 });
+
+test("审批卡“本会话都允许”说明：命令按前缀规则讲清记成什么；危险操作明说不会记住", async () => {
+  const { approvalRememberHint } = await import("../src/process.ts");
+  assert.equal(approvalRememberHint({ command: "npm test -- -w", remember: "npm test 开头" }), "npm test 开头的命令不再询问");
+  assert.equal(approvalRememberHint({ command: "git push -f", danger: true }), "危险操作不会记住，下次仍会询问");
+  assert.equal(approvalRememberHint({ danger: true }), "危险操作不会记住，下次仍会询问");
+  assert.equal(approvalRememberHint({}), undefined); // 写文件等非命令：用默认说明
+  assert.equal(approvalRememberHint(undefined), undefined);
+});

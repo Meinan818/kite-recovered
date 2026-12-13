@@ -6,7 +6,7 @@
 import type { ImagePart, Provider, ChatMessage, ToolCall, Usage } from "@kite/providers";
 import { ProviderError, humanizeError } from "@kite/providers";
 import type { ToolRegistry, Tool } from "@kite/tools";
-import { resolveInside, clipMiddle, evaluateCommand, describeRule, type CommandRule } from "@kite/tools";
+import { resolveInside, clipMiddle, evaluateCommand, describeRule, suggestRules, type CommandRule } from "@kite/tools";
 import type { KiteEvent, PermissionMode, StepKind } from "@kite/protocol";
 import type { Session } from "./session.ts";
 import { systemPrompt, permissionDeltaText, renderAppendixDelta } from "./prompt.ts";
@@ -534,6 +534,7 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal, 
         type: "approval.request", approvalId, description,
         ...(typeof args.command === "string" ? { command: args.command } : {}),
         ...(sandbox.dangerous ? { danger: true } : {}),
+        ...(command !== undefined && !sandbox.dangerous ? { remember: suggestRules(command).map((r) => `${r.prefix.join(" ")} 开头`).join("、") } : {}),
       });
     });
     s.pending.delete(approvalId);
