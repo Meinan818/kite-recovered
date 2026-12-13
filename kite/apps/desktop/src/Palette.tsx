@@ -7,13 +7,12 @@ import { useEffect, useRef } from "react";
 import { isComposingKey } from "./keys.ts";
 import { fuzzy, highlight } from "./fuzzy.ts";
 import { eo, prog, lerp, Spring } from "./anim.ts";
-import { Icon, Canvas } from "./ui.tsx";
-import { drawCrabArt } from "./pixels.ts";
+import { Icon } from "./ui.tsx";
 import type { IconName } from "./icons.ts";
 import { SPRING, THEME } from "./theme.ts";
 import { spr } from "./anim.ts";
+import { EmptyArt } from "./empty.tsx";
 
-const NO_DEPS: readonly unknown[] = [];
 
 export interface PalItem { id: string; group: "命令" | "会话" | "文件"; title: string; sub?: string; icon: IconName; kbd?: string[]; run: () => void }
 export interface PalState { open: boolean; at: number; closeAt: number; q: string; sel: number; selAt: number; y: Spring }
@@ -97,7 +96,7 @@ export function Palette({ st, t, items, onQuery, onMove, onRun, onClose }: {
           })}
           {!list.length && (
             <div className="palnone">
-              <Canvas className="palnone-art" w={52} h={36} draw={drawCrabArt} deps={NO_DEPS} />
+              <EmptyArt className="palnone-art" />
               <div className="palnone-t">没有找到“{st.q}”</div>
               <div className="palnone-d">换个关键词，或按 Esc 回去直接问 Kite</div>
             </div>

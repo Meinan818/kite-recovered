@@ -10,6 +10,7 @@ import type { CheckpointInfo, FileChange } from "@kite/protocol";
 import { DiffBody, StatusMark, Counts, type CommentHooks } from "./DiffCard.tsx";
 import { statusOf, diffDigest, sumFiles, type ReviewFile, type ReviewComment } from "./review.ts";
 import { Icon, basename, dirname } from "./ui.tsx";
+import { EmptyArt, PIXEL_EMPTY } from "./empty.tsx";
 
 export type ReviewScope = "turn" | "uncommitted" | "branch";
 const SCOPES: [ReviewScope, string, string][] = [
@@ -195,8 +196,8 @@ function ReviewViewInner(p: ReviewProps) {
         ) : g?.loading && !g.files.length && scope !== "turn" ? (
           <div className="kr-empty"><span>读取中…</span></div>
         ) : !files.length ? (
-          <div className="kr-empty">
-            <Icon name="diff" size={18} color="currentColor" />
+          <div className={"kr-empty" + (PIXEL_EMPTY ? " pix" : "")}>
+            {PIXEL_EMPTY ? <EmptyArt /> : <Icon name="diff" size={18} color="currentColor" />}
             <b>{scope === "turn" ? "这一轮还没有改文件" : scope === "uncommitted" ? "没有未提交的改动" : "和主分支没有差别"}</b>
             <span>{scope === "turn" ? (p.changes.length ? "本会话更早的改动在“未提交”里" : "agent 改文件后，每一处差异都会出现在这里") : "工作区是干净的"}</span>
             {scope === "turn" && p.changes.length > 0 && <button className="kd-btn" onClick={() => setScope("uncommitted")}>看未提交</button>}

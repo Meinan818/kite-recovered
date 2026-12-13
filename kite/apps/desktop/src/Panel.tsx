@@ -16,6 +16,7 @@ import { CRAB } from "@kite/assets";
 import { CRAB_MAP, THEME } from "./theme.ts";
 import type { IconName } from "./icons.ts";
 import { ReviewView, type ReviewProps } from "./Review.tsx";
+import { EmptyArt, PIXEL_EMPTY } from "./empty.tsx";
 
 export type TabIx = 0 | 1 | 2 | 3 | 4 | 5;
 const TABS: [IconName, string][] = [["folder", "文件"], ["globe", "浏览器"], ["diff", "审阅"], ["term", "终端"], ["plus", "首页"], ["branch", "并行"]];
@@ -224,7 +225,7 @@ function WorktreeView({ cwd, demo }: Pick<PanelProps, "cwd" | "demo">) {
 }
 
 function Empty({ icon, title, sub }: { icon: IconName; title: string; sub: string }) {
-  return <div className="empty"><span className="eic"><Icon name={icon} size={18} color={THEME.icon} /></span><b>{title}</b><span>{sub}</span></div>;
+  return <div className={"empty" + (PIXEL_EMPTY ? " pix" : "")}><EmptyArt icon={icon} /><b>{title}</b><span>{sub}</span></div>;
 }
 
 function BrowserView({ browser, browsing, t, demo }: Pick<PanelProps, "browser" | "browsing" | "t" | "demo">) {

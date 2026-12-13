@@ -19,10 +19,9 @@ import { QuickKey } from "./ModelService.tsx";
 import { ProviderManager, CREDITS } from "./Setup.tsx";
 import { drawMiniPreview, MINI_PREVIEW } from "./PetSettings.tsx";
 import type { PetPrefs } from "./pets.ts";
-import { drawCrabArt } from "./pixels.ts";
 import type { ThemeName } from "./theme.ts";
+import { EmptyArt } from "./empty.tsx";
 
-const NO_DEPS: readonly unknown[] = [];
 
 export interface SettingsProps {
   open: boolean;
@@ -140,7 +139,7 @@ export function Settings(p: SettingsProps) {
             <h1>搜索“{q.trim()}”</h1>
             {!hits.rows.size && (
               <div className="kset-empty">
-                <Canvas className="kset-empty-art" w={52} h={36} draw={drawCrabArt} deps={NO_DEPS} />
+                <EmptyArt className="kset-empty-art" />
                 <div className="kset-empty-t">没找到“{q.trim()}”相关的设置</div>
                 <div className="kset-empty-d">换个说法试试，或者点一个常用的：</div>
                 <div className="kset-sugs">

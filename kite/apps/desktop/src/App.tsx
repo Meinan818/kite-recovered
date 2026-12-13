@@ -20,6 +20,7 @@ import { demoScript, DEMO_PROMPT, DEMO_WORKSPACE, MODELS, modelName, type ModelI
 import { now, setVirtual } from "./clock.ts";
 import { Spring, eo, lerp, prog, spr, clamp, approvalPhase } from "./anim.ts";
 import { Icon, Canvas, Rich, prettyModel, PERMISSION_LABEL, basename } from "./ui.tsx";
+import { modelIcon } from "./icons.ts";
 import { Elapsed } from "./Elapsed.tsx";
 import { drawMeter, drawMini, drawLogo, drawCursor, drawVial } from "./pixels.ts";
 import { TurnList, InlineDiff, CODEX_NO_REVERT } from "./Thread.tsx";
@@ -83,7 +84,7 @@ interface UI {
   cur: { x: number; y: number; at: number; shown: number; downs: number[] };
   expanded: Set<string>; folds: Map<string, { open: boolean; at: number }>;
   queue: Timed[]; seq: number; demo?: DemoRun; focusFile?: string;
-  winW: number; chatH: number; dockH: number; compH: number;
+  winW: number; chatH: number; dockH: number; compH: number; compBot?: number;
   /** 滚动锚定：stick=贴底跟随新内容；distBottom=当前距底 px；progTop=lerp 上次自己写的 scrollTop（区分程序滚动与用户滚动） */
   stick: boolean; distBottom: number; progTop: number; prevTop: number; scrollRaf: number; scrollLast: number;
   /** 往上加载更早一页前的滚动量（提交后据此钉住视口，见 perf.ts anchoredTop） */
@@ -148,6 +149,8 @@ export function App() {
   /** 右下角通知（最多 3 条，普通 8 秒、错误常驻） */
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastSeq = useRef(0);
+  // 演示模式的会话也能右键 / ⋯ 重命名、删除（只改本地，不连内核），方便看菜单和对话框
+  const [demoSess, setDemoSess] = useState(() => DEMO_WORKSPACE.sessions.map((x, i) => ({ ...x, id: `demo-${i}` })));
   const [realSessions, setRealSessions] = useState<{ id: string; title: string; cwd: string; savedAt?: number; turns?: number }[]>([]);
   const [realTree, setRealTree] = useState<string[]>([]);
   const [closedProjects, setClosedProjects] = useState<Set<string>>(new Set());
@@ -640,16 +643,16 @@ export function App() {
       .catch((e) => toast(`打开会话失败：${e instanceof Error ? e.message : e}`, true));
   };
   const renameSession = (id: string, name: string) => {
-    if (DEMO) { toast("演示数据不能重命名"); return; }
     const title = name.trim();
     if (!title) return;
+    if (DEMO) { setDemoSess((prev) => prev.map((x) => x.id === id ? { ...x, name: title } : x)); toast("会话已重命名（演示）"); return; }
     void fetch(`${apiBase()}/api/session/rename${apiQ("?")}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: id, title }) })
       .then(async (r) => { const j = await r.json().catch(() => ({})) as { error?: string }; if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`); })
       .then(() => { setRealSessions((prev) => prev.map((x) => x.id === id ? { ...x, title } : x)); toast("会话已重命名"); })
       .catch((e) => toast(`重命名失败：${e instanceof Error ? e.message : e}`, true));
   };
   const deleteSession = (id: string, name: string) => {
-    if (DEMO) { toast("演示数据不能删除"); return; }
+    if (DEMO) { setDemoSess((prev) => prev.filter((x) => x.id !== id)); setSessMenu(undefined); toast(`已删除「${name}」（演示）`); return; }
     if (id === sid.current && sRef.current.busy) { toast("当前回合还在进行，等它结束或中断后再删除", true); return; }
     void fetch(`${apiBase()}/api/session/delete${apiQ("?")}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: id }) })
       .then(async (r) => { const j = await r.json().catch(() => ({})) as { error?: string }; if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`); })
@@ -1033,6 +1036,7 @@ export function App() {
     if (chatRef.current) u.chatH = chatRef.current.offsetHeight;
     if (dockRef.current) u.dockH = dockRef.current.offsetHeight;
     if (compRef.current) u.compH = compRef.current.offsetHeight; // 审批卡停在输入框上方，输入框高度不再被它改
+    if (compRef.current && dockRef.current) u.compBot = compRef.current.getBoundingClientRect().bottom - dockRef.current.getBoundingClientRect().top; // 欢迎页：输入框下沿离 dock 上沿多远（上面有提示条时输入框会被推下去）
     if (apprRef.current) apUi.current.h = apprRef.current.offsetHeight; // 审批卡按内容长高（命令 / diff 预览 / 说明框）
     const el = scroller.current; if (!el) return;
     if (u.moreAnchor) { // 上面插进了更早一页：保持距底距离，视口里的内容不动
@@ -1076,7 +1080,6 @@ export function App() {
   // 模型列表较长时优先往上开，避免在欢迎页/窄窗口下溢出屏幕
   const menuDown = popDown && models.length <= 4;
   const menuDir = menuDown ? -1 : 1;
-  const menuAt: React.CSSProperties = menuDown ? { top: u.compH + 14, bottom: "auto", transformOrigin: "20% 0" } : { bottom: "calc(100% + 14px)", top: "auto", transformOrigin: "20% 100%" };
   const min_ = prog(t, u.menu.at, 0.24), mout = u.menu.closeAt > u.menu.at ? prog(t, u.menu.closeAt, 0.16) : 0, ms = eo(min_) * (1 - eo(mout));
   const pulses = petPulses(s);
   const palV = u.pal.open ? eo(prog(t, u.pal.at, 0.28)) : u.pal.closeAt > 0 ? 1 - eo(prog(t, u.pal.closeAt, 0.18)) : 0;
@@ -1122,6 +1125,9 @@ export function App() {
   const centerOff = Math.max(0, u.chatH - 16 - u.dockH - Math.round(u.chatH * (372 / 810)));
   const dockY = -(1 - wk) * centerOff;
   const dockTop = u.chatH - 16 - u.dockH + dockY;
+  // 浮层最高不超出对话区（上下各留 8px）；放不下列表内部滚动（look-1：欢迎页 8 个模型往上开时第一行被顶出屏幕）
+  const menuMaxH = Math.max(160, Math.round(menuDown ? u.chatH - (dockTop + u.compH + 14) - 8 : dockTop - 14 - 8));
+  const menuAt: React.CSSProperties = { ...(menuDown ? { top: u.compH + 14, bottom: "auto", transformOrigin: "20% 0" } : { bottom: "calc(100% + 14px)", top: "auto", transformOrigin: "20% 100%" }), maxHeight: menuMaxH };
 
   // 输入框光边：干活时橙色旋转光边 + 暖光晕；等审批时整圈变橙
   const busyStart = last?.userAt ?? -9;
@@ -1173,11 +1179,11 @@ export function App() {
   // 轻提示
 
   const sessions = DEMO
-    ? DEMO_WORKSPACE.sessions
+    ? demoSess
     : realSessions.map((x) => ({ id: x.id, name: cleanTitle(x.title || "未命名会话") || "未命名会话", meta: x.savedAt ? new Date(x.savedAt).toLocaleDateString() : "", state: "idle" as const }));
   // Codex 习惯：左栏按项目分组；当前项目排最前，当前会话单独渲染在最上面。
   const sessionGroups = (() => {
-    if (DEMO) return [{ name: DEMO_WORKSPACE.project, items: sessions.map((x) => ({ id: undefined, name: x.name, meta: x.meta, state: x.state })) }];
+    if (DEMO) return [{ name: DEMO_WORKSPACE.project, items: sessions.map((x) => ({ id: x.id as string | undefined, name: x.name, meta: x.meta, state: x.state })) }];
     const map = new Map<string, { id?: string; name: string; meta: string; state: string }[]>();
     for (const x of realSessions) {
       if (x.id === sid.current) continue; // 当前会话单独渲染，避免重复
@@ -1281,7 +1287,8 @@ export function App() {
                           onContextMenu={(e) => { e.preventDefault(); setSessMenu({ id: x.id!, name: x.name, at: { x: e.clientX, y: e.clientY } }); }}>
                           <span className={"dot" + (x.state === "review" ? " rev" : "")} />
                           <button className="nm" style={{ textAlign: "left" }} onClick={() => openSession(x.id!)} title="打开这个会话">{x.name}</button>
-                          <button className="sessfork" aria-haspopup="menu" aria-expanded={sessMenu?.id === x.id}
+                          {x.meta && <span className="meta">{x.meta}</span>}
+                          <button className={"sessfork" + (x.meta ? " ov" : "")} aria-haspopup="menu" aria-expanded={sessMenu?.id === x.id}
                             onClick={(e) => { e.stopPropagation(); const el = e.currentTarget; setSessMenu((m) => m?.id === x.id ? undefined : { id: x.id!, name: x.name, anchor: el }); }} title="会话操作：重命名 / 删除 / 复制（也可右键）"><Icon name="dots" size={16} color="currentColor" /></button>
                         </div>
                       ) : (
@@ -1314,12 +1321,35 @@ export function App() {
             </div>
           )}
           {wOut < 1 && (
-            <div className="wchips" style={{ top: dockTop + u.compH + 16, opacity: (1 - wOut) * (1 - Math.max(ps, ms)), pointerEvents: Math.max(ps, ms) > 0.05 ? "none" : undefined, transform: `translateX(-50%) translateY(${20 * wOut}px)` }}>
+            <div className="wchips" style={{ top: dockTop + (u.compBot ?? u.compH) + 16, opacity: (1 - wOut) * (1 - Math.max(ps, ms)), pointerEvents: Math.max(ps, ms) > 0.05 ? "none" : undefined, transform: `translateX(-50%) translateY(${20 * wOut}px)` }}>
               {["修一个 bug", "加个新功能", "补测试"].map((a, i) => (
                 <button key={a} className="wchip" style={{ opacity: eo(prog(t, 0.15 + i * 0.06, 0.4)) }} onClick={() => { setText(a + "："); ta.current?.focus(); }}>{a}</button>
               ))}
             </div>
           )}
+
+          {/* 欢迎页输入框下方：本项目最近会话（最多 3 条，放不下就少放），没有就给一行快捷键提示；样式同侧栏行，开始对话随欢迎内容淡出 */}
+          {wOut < 1 && (() => {
+            const top = dockTop + (u.compBot ?? u.compH) + 16 + 30 + 28, room = Math.floor((u.chatH - top - 24 - 24) / 30);
+            const rec = (sessionGroups.find((g) => g.name === project)?.items ?? []).slice(0, Math.min(3, room));
+            const vis = (1 - wOut) * (1 - Math.max(ps, ms));
+            if (room < 1) return null;
+            return (
+              <div className="wrecent" style={{ top, width: Math.min(cw, 520), opacity: vis * eo(prog(t, 0.3, 0.4)), pointerEvents: vis < 0.95 ? "none" : undefined, transform: `translateX(-50%) translateY(${20 * wOut}px)` }}>
+                {rec.length > 0 ? <>
+                  <div className="wr-hd"><span>最近会话</span><button onClick={openPal} title="搜索全部会话（Ctrl K）">全部<Icon name="caretR" size={10} color="currentColor" /></button></div>
+                  {rec.map((x) => (
+                    <button key={x.id ?? x.name} className="wr-row" title={x.id ? "打开这个会话" : "演示数据"} onClick={() => { if (x.id) openSession(x.id); }}>
+                      <Icon name="chatText" size={16} color="currentColor" /><span className="nm">{x.name}</span>
+                      <span className="meta">{x.meta}</span>
+                    </button>
+                  ))}
+                </> : (
+                  <div className="wr-keys"><span><span className="kbd">Ctrl K</span>搜索</span><span><span className="kbd">Ctrl ,</span>设置</span><span><span className="kbd">Tab</span>思考强度</span></div>
+                )}
+              </div>
+            );
+          })()}
 
           <div className="scroll" ref={scroller} style={{ visibility: sent ? "visible" : "hidden" }}
             onScroll={(e) => {
@@ -1382,9 +1412,10 @@ export function App() {
                       return (
                         <button key={m.provider + "/" + m.model} className={"mrow" + (hov ? " hv" : "") + (on ? " on" : "")} style={{ opacity: clamp(ts), transform: `translateY(${(1 - ts) * 6}px)` }}
                           onPointerMove={() => { if (u.menu.hv !== i) moveMenu(i); }} onClick={() => pickModel(i)}>
+                          <Icon name={modelIcon(m.tag)} size={16} color="currentColor" />
                           <span className="mname">{m.name}</span>
-                          <span className="mmeta">{m.provider}{ctx ? ` · ${ctx}` : ""}{m.tag ? ` · ${m.tag}` : ""}</span>
-                          {on && <Icon name="checkCircle" size={13} color={THEME.accent} />}
+                          <span className="mmeta">{m.provider}{ctx ? ` · ${ctx}` : ""}</span>
+                          <span className="mcheck">{on && <Icon name="checkLine" size={14} color="currentColor" />}</span>
                         </button>
                       );
                     })}
@@ -1631,19 +1662,21 @@ export function App() {
         <Dialog open={!!sessDialog} onClose={() => setSessDialog(undefined)} dismissOnBackdrop={dlgShown.kind !== "delete"} label={dlgShown.kind === "rename" ? "重命名会话" : "删除会话"}>
             {((sessDialog: NonNullable<typeof dlgShown>) => sessDialog.kind === "rename" ? <>
               <b>重命名会话</b>
-              <input autoFocus value={sessDialog.value} maxLength={120}
+              <input autoFocus value={sessDialog.value} maxLength={120} onFocus={(e) => e.currentTarget.select()} placeholder="会话名称"
                 onChange={(e) => setSessDialog({ ...sessDialog, value: e.target.value })}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.nativeEvent.isComposing && sessDialog.value.trim()) { const d = sessDialog; setSessDialog(undefined); renameSession(d.id, d.value); }
                 }} />
               <div className="dlgbtns">
+                <span className="dlghint"><span className="kbd">Enter</span>保存<span className="kbd">Esc</span>取消</span>
                 <button className="b sm" onClick={() => setSessDialog(undefined)}>取消</button>
                 <button className="b sm pri" disabled={!sessDialog.value.trim()} onClick={() => { const d = sessDialog; setSessDialog(undefined); renameSession(d.id, d.value); }}>保存</button>
               </div>
             </> : <>
-              <b>删除会话</b>
-              <p>删除「{sessDialog.name}」？这会删除存盘和冻结快照，不可恢复。</p>
+              <b className="dlgtitle"><Icon name="trash" size={16} color={THEME.accent} /><span>删除「{sessDialog.name}」？</span></b>
+              <p>对话记录和改动快照会一起删掉，删了就找不回来。项目里的文件不受影响。</p>
               <div className="dlgbtns">
+                <span className="dlghint"><span className="kbd">Enter</span>删除<span className="kbd">Esc</span>取消</span>
                 <button className="b sm" onClick={() => setSessDialog(undefined)}>取消</button>
                 <button className="b sm danger" autoFocus onClick={() => { const d = sessDialog; setSessDialog(undefined); deleteSession(d.id, d.name); }}>删除</button>
               </div>

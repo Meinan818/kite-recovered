@@ -1,7 +1,7 @@
 /** 小部件：图标、富文本（反引号→代码）、逐帧重画的画布。 */
 import { useLayoutEffect, useRef, type CSSProperties, type ReactNode } from "react";
 import { ICON_PATHS, type IconName } from "./icons.ts";
-import { THEME } from "./theme.ts";
+import { THEME, themeName } from "./theme.ts";
 
 export function Icon({ name, size = 14, color, style, className }: { name: IconName; size?: number; color?: string; style?: CSSProperties; className?: string }) {
   return (
@@ -31,7 +31,7 @@ export function Canvas({ w, h, draw, deps, className, style }: { w: number; h: n
   useLayoutEffect(() => {
     const c = ref.current; if (!c) return;
     const dpr = Math.max(1, Math.round(window.devicePixelRatio || 1));
-    const key = deps ? [w, h, dpr, ...deps] : null;
+    const key = deps ? [w, h, dpr, themeName(), ...deps] : null; // 换主题要重画（像素色取自当前主题）
     const prev = last.current;
     if (key && prev && prev.length === key.length && key.every((v, i) => Object.is(v, prev[i]))) return;
     last.current = key;
