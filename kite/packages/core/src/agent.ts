@@ -17,6 +17,7 @@ import { PLAN_TOOL, normalizePlan, latestThoughtTitle, planBlockReason, markPlan
 import { sandboxDecision } from "./sandbox.ts";
 import { STUCK_SAME_CALL, STUCK_SAME_ERROR } from "./goal.ts";
 import { LoopGuard } from "./loop-guard.ts";
+import { detectTextRepeat } from "./text-repeat.ts";
 import { pruneStaleToolResults, isContextOverflowError, PRUNE_HARD } from "./prune.ts";
 import { EvidenceTracker, type Verification } from "./evidence.ts";
 import { recoverTextToolCalls, repairLooseJson, flushableLength } from "./tool-recovery.ts";
@@ -130,6 +131,9 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
     const answerState: AnswerState = { emitted: false, glue: false };
     // 回合内防原地转圈（指纹重复 + ABAB 振荡；有进展一票否决），见 loop-guard.ts
     const loopGuard = new LoopGuard();
+    // 跨轮文本复读保护：每轮带工具的助手文本留底，命中先提醒一次，提醒后再复读 2 轮就停
+    const roundTexts: string[] = [];
+    let repeatWarned = false, repeatAfterWarn = 0;
     // 验证证据：改了代码没通过验证就不让悄悄收尾（见 evidence.ts）
     const evidence = new EvidenceTracker();
     let verifyGateUsed = false;
@@ -214,6 +218,20 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
         return { kind: "done", ...stats, verification: st };
       }
       let loopWarn: string | undefined;
+      if (result.text) {
+        roundTexts.push(result.text);
+        if (detectTextRepeat(roundTexts).repeating) {
+          if (!repeatWarned) {
+            repeatWarned = true;
+            loopWarn = "你最近几轮说的话几乎一样，没有新进展。换个办法，或者直接把已知结论告诉用户并说明还缺什么，不要再重复同样的内容。";
+          } else if (++repeatAfterWarn >= 2) {
+            patchDanglingToolCalls(s.messages);
+            const stopWhy = "卡住了：模型连续多轮重复同样的内容，提醒后仍没有新进展，已停下避免空转（可换个说法或换模型重试）";
+            emit({ type: "turn.finished", turnId, reason: "error", error: stopWhy });
+            return { kind: "stuck", error: stopWhy, ...stats };
+          }
+        }
+      }
       for (const call of result.toolCalls) {
         if (abort.signal.aborted) throw new DOMException("interrupted", "AbortError");
         const r = await runToolCall(deps, call, abort.signal);

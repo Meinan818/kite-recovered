@@ -124,3 +124,26 @@ test("回合内有进展不误停：每读几次就改一次文件，跑 40 轮�
   assert.equal(fin.reason, "done", fin.error);
   assert.ok(!t.provider.requests.some((r) => r.messages.some((m: any) => m.role === "user" && /原地打转/.test(m.content))));
 });
+
+test("跨轮文本复读：每轮都在写同一段话（工具参数各不相同）→ 先提醒、再复读 2 轮就停；换着说不误停", async () => {
+  const same = "我先看一下项目结构，然后再决定怎么改，目前还需要继续确认一些细节，所以先读文件再说，这件事需要一步一步来。";
+  const rounds: StreamEvent[][] = Array.from({ length: 20 }, (_, i) =>
+    [{ type: "text", text: same }, call(`w${i}`, "write_file", { path: "a.txt", content: `v${i}` }), done("tool_use")] as StreamEvent[]);
+  const t = await setup(rounds);
+  await t.kernel.handle({ type: "message.send", sessionId: t.sessionId, text: "做" });
+  await t.kernel.idle(t.sessionId);
+  const fin = t.events.find((e) => e.type === "turn.finished") as any;
+  assert.equal(fin.reason, "error");
+  assert.match(fin.error, /重复同样的内容/);
+  assert.ok(t.provider.requests.length <= 8, `调了 ${t.provider.requests.length} 轮`);
+  assert.ok(t.provider.requests.at(-1)!.messages.some((m: any) => m.role === "user" && /几乎一样/.test(m.content)), "提醒进了请求");
+
+  const varied: StreamEvent[][] = Array.from({ length: 8 }, (_, i) =>
+    [{ type: "text", text: `第${i}步：处理文件编号${i * 7919}，检查内容${"甲乙丙丁戊己庚辛"[i]}的差异并记录第${i * 31}项结论，然后继续往下走。` }, call(`v${i}`, "write_file", { path: "a.txt", content: `x${i}` }), done("tool_use")] as StreamEvent[]);
+  varied.push([{ type: "text", text: "完成" }, done("end")]);
+  const u = await setup(varied);
+  await u.kernel.handle({ type: "message.send", sessionId: u.sessionId, text: "做" });
+  await u.kernel.idle(u.sessionId);
+  const fin2 = u.events.find((e) => e.type === "turn.finished") as any;
+  assert.equal(fin2.reason, "done");
+});
