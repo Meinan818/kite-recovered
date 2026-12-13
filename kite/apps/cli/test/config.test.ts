@@ -144,3 +144,8 @@ test("网页版存 key：写进 config.json（0600），保留其它服务，没
   const r = resolveConfig(loadConfigFile(file), {});
   assert.ok(r.usable.some((m) => m.provider === "deepseek"));
 });
+
+test("gemini 预设不写 models 时默认 gemini-4-hydrogen / gemini-3.5-flash", () => {
+  const r = resolveConfig({ providers: { gemini: { preset: "gemini", apiKey: "k" } } }, {});
+  assert.deepEqual(r.models.map((m) => m.model), ["gemini-4-hydrogen", "gemini-3.5-flash"]);
+});

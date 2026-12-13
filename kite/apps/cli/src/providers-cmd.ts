@@ -8,7 +8,7 @@ import { configPath, listConfiguredProviders, loadConfigFile, type ConfiguredPro
 export const PROVIDERS_HELP = `用法：kite providers            列出已配置的模型服务（不打印 key）
       kite providers test       逐个拉模型列表测连接（报模型数和耗时）
       kite providers test <服务名>  只测一个
-预设：deepseek / openai / anthropic / openrouter（config.json 里写 "preset" 即可，地址自动填）；
+预设：deepseek / openai / anthropic / openrouter / gemini / gemini-openai（config.json 里写 "preset" 即可，地址自动填）；
 自定义中转站写 kind + baseUrl。模型名以服务商 /models 实际返回为准，测完把要用的写进 models。`;
 
 export interface ProvidersCmdDeps {

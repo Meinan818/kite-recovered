@@ -93,6 +93,11 @@ export function clampToWindow(maxTokens: number, estInputTokens: number, windowT
   return Math.max(MIN_MAX_TOKENS, Math.min(maxTokens, DEEPSEEK_MAX_OUTPUT, room));
 }
 
+/** Google Gemini 的 OpenAI 兼容端点 */
+export function isGeminiHost(baseUrl: string): boolean {
+  return /(^|\.)generativelanguage\.googleapis\.com$/i.test(safeHost(baseUrl));
+}
+
 function safeHost(u: string): string { try { return new URL(u).hostname; } catch { return ""; } }
 
 /**
@@ -104,7 +109,7 @@ function safeHost(u: string): string { try { return new URL(u).hostname; } catch
  */
 export type ReasoningEcho = "auto" | "echo" | "strip";
 
-export function toOpenAIMessages(messages: ChatMessage[], echo: ReasoningEcho = "auto"): unknown[] {
+export function toOpenAIMessages(messages: ChatMessage[], echo: ReasoningEcho = "auto", opts: { gemini?: boolean } = {}): unknown[] {
   return messages.map((m) => {
     switch (m.role) {
       case "assistant": {
@@ -114,7 +119,12 @@ export function toOpenAIMessages(messages: ChatMessage[], echo: ReasoningEcho = 
           content: m.content || null,
           ...(reasoning !== undefined ? { reasoning_content: reasoning } : {}),
           ...(m.toolCalls?.length ? {
-            tool_calls: m.toolCalls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: JSON.stringify(c.args) } })),
+            tool_calls: m.toolCalls.map((c, i) => {
+              // Gemini OpenAI 兼容端点：tool_calls[].extra_content.google.thought_signature 必须原样回传；
+              // 缺了（旧会话/跨服务切换）给每轮第一个补官方占位值，免得 400
+              const extra = c.providerMeta?.["extra_content"] ?? (opts.gemini && i === 0 ? { google: { thought_signature: "skip_thought_signature_validator" } } : undefined);
+              return { id: c.id, type: "function", function: { name: c.name, arguments: JSON.stringify(c.args) }, ...(extra !== undefined ? { extra_content: extra } : {}) };
+            }),
           } : {}),
         };
       }
@@ -134,7 +144,7 @@ export function isReasoningEchoError(e: unknown): boolean {
   return e instanceof ProviderError && e.status >= 400 && e.status < 500 && /reasoning_content/i.test(e.body) && /(passed back|must be passed)/i.test(e.body);
 }
 
-interface Pending { id: string; name: string; args: string }
+interface Pending { id: string; name: string; args: string; extra?: unknown }
 
 export function openAIChat(cfg: ProviderConfig): Provider {
   // 一旦中转站报过 “must be passed back”，本实例后续请求都按 echo 发（天枢 issue #258 同款粘性）
@@ -150,7 +160,7 @@ export function openAIChat(cfg: ProviderConfig): Provider {
       const est = estimateInputTokens(req.messages, req.tools);
       const body: Record<string, unknown> = {
         model: req.model,
-        messages: toOpenAIMessages(req.messages, echo),
+        messages: toOpenAIMessages(req.messages, echo, { gemini: isGeminiHost(cfg.baseUrl) }),
         stream: true,
         stream_options: { include_usage: true },
       };
@@ -164,7 +174,8 @@ export function openAIChat(cfg: ProviderConfig): Provider {
         const effort = normalizeEffort(req.effort);
         // thinking 开关是 DeepSeek 官方字段，只对官方地址发；中转站只发 reasoning_effort，off 时不发（避免不认识的字段报错）
         if (official) body.thinking = { type: effort === "off" ? "disabled" : "enabled" };
-        if (effort !== "off") body.reasoning_effort = effort;
+        // Gemini 兼容端点只认 low/medium/high（没有 max）
+        if (effort !== "off") body.reasoning_effort = isGeminiHost(cfg.baseUrl) && effort === "max" ? "high" : effort;
       }
 
       const url = joinUrl(cfg.baseUrl, "/chat/completions");
@@ -179,7 +190,7 @@ export function openAIChat(cfg: ProviderConfig): Provider {
           if (!(e instanceof ProviderError) || (e.status !== 400 && e.status !== 422)) throw e;
           if (isReasoningEchoError(e) && echo !== "echo") {
             // 网关要求回传思考：保留思考原文（缺的补 ""）重发一次，成功后粘住
-            sse = await postStream(url, headers, { ...body, messages: toOpenAIMessages(req.messages, "echo") }, wd.signal);
+            sse = await postStream(url, headers, { ...body, messages: toOpenAIMessages(req.messages, "echo", { gemini: isGeminiHost(cfg.baseUrl) }) }, wd.signal);
             stickyEcho = true;
           } else {
             // 中转站/本地网关的兼容兜底：不少实现不认 stream_options、reasoning_effort、
@@ -226,6 +237,7 @@ export function openAIChat(cfg: ProviderConfig): Provider {
           for (const tc of d.tool_calls ?? []) {
             const p = pending.get(tc.index) ?? { id: "", name: "", args: "" };
             if (tc.id) p.id = tc.id;
+            if (tc.extra_content !== undefined) p.extra = tc.extra_content;
             if (tc.function?.name) p.name += tc.function.name;
             if (tc.function?.arguments) p.args += tc.function.arguments;
             pending.set(tc.index, p);
@@ -234,7 +246,7 @@ export function openAIChat(cfg: ProviderConfig): Provider {
         }
         if (wd.fired) throw wd.fired;
         for (const [, p] of [...pending].sort((a, b) => a[0] - b[0])) {
-          yield { type: "tool_call", call: { id: p.id, name: p.name, args: parseArgs(p.args) } };
+          yield { type: "tool_call", call: { id: p.id, name: p.name, args: parseArgs(p.args), ...(p.extra !== undefined ? { providerMeta: { extra_content: p.extra } } : {}) } };
         }
         yield { type: "done", stopReason: finish === "tool_calls" ? "tool_use" : finish === "length" ? "max_tokens" : finish === "stop" ? "end" : pending.size ? "tool_use" : "other" };
       } catch (e) {

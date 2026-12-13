@@ -3,7 +3,8 @@
  *   node --experimental-strip-types src/cli.ts --provider mock
  *   NODE_USE_ENV_PROXY=1 DEEPSEEK_API_KEY=... node --experimental-strip-types src/cli.ts --provider deepseek --model deepseek-flash
  * 参数：
- *   --provider mock | mock-noop | deepseek | deepseek-anthropic | openrouter   模型服务（默认 mock）
+ *   --provider mock | mock-noop | deepseek | deepseek-anthropic | openrouter | gemini | gemini-openai   模型服务（默认 mock）
+ *                           gemini / gemini-openai：读 GEMINI_API_KEY
  *                           openrouter：沙箱里走代理自动注入 key（需 NODE_USE_ENV_PROXY=1），**只准 :free 模型**，别的 id 直接拒绝
  *   --model <名字>          模型名（默认 KITE_MODEL 或 deepseek-flash）
  *   --only a,b              只跑这些题（id，逗号分隔）
@@ -66,6 +67,13 @@ export function providerFactory(name: string, env: NodeJS.ProcessEnv = process.e
   if (name === "openrouter") {
     // 沙箱里代理会自动注入真 key，这里的占位值只为通过构造；本机直连时用 OPENROUTER_API_KEY
     const shared = createProvider({ id: name, ...PRESETS.openrouter, apiKey: env.OPENROUTER_API_KEY ?? "proxy-injected" });
+    return () => shared;
+  }
+  if (name === "gemini" || name === "gemini-openai") {
+    // 原生接口 key 进 x-goog-api-key（沙箱代理会改写成真 key）；OpenAI 兼容端点 key 作 Bearer
+    const apiKey = env.GEMINI_API_KEY ?? "";
+    if (!apiKey) throw new Error("缺少环境变量 GEMINI_API_KEY");
+    const shared = createProvider({ id: name, ...PRESETS[name], apiKey });
     return () => shared;
   }
   if (name in PRESETS) {

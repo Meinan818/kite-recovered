@@ -129,3 +129,10 @@ test("内核兜底：无上限工具（如 MCP）的超大结果入历史前被�
   assert.ok(toolMsg.content.startsWith("HEAD") && toolMsg.content.endsWith("TAIL"));
   assert.match(toolMsg.content, /工具结果过长，中间省略 \d+ 字/);
 });
+
+test("Gemini 主力模型按 1M 窗口；图片/直播等小窗口变体与仿冒名仍按保守值", () => {
+  for (const m of ["gemini-4-hydrogen", "gemini-3.5-flash", "gemini-2.5-pro", "gemini-3.1-pro-preview", "gemini-3.1-flash-lite", "models/gemini-4-hydrogen"])
+    assert.equal(contextLimitForModel(m), 1_000_000, m);
+  for (const m of ["gemini-3-pro-image-preview", "gemini-4-live", "gemini-omni-1.1-flash", "my-gemini-4-hydrogen"])
+    assert.equal(contextLimitForModel(m), 128_000, m);
+});

@@ -7,7 +7,7 @@
  *   const bridge = await startBridge({ upstream: { id: "ds", kind: "openai-chat", baseUrl, apiKey }, upstreamModel: "deepseek-flash" });
  *   bridge.baseUrl  // http://127.0.0.1:<随机端口>/v1
  */
-export { startBridge, handleResponses, type BridgeOptions, type BridgeHandle } from "./server.ts";
+export { startBridge, handleResponses, ToolMetaCache, type BridgeOptions, type BridgeHandle } from "./server.ts";
 export { toChat, toTools, effortOf, textOf, type SystemMode, type ConvertOptions, type ConvertResult } from "./convert.ts";
 export { ResponseBuilder, emptyUsage, type EmitFn } from "./stream.ts";
 export { mapError, type BridgeError } from "./errors.ts";

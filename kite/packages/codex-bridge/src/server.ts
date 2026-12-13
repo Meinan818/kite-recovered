@@ -48,6 +48,8 @@ export async function startBridge(opts: BridgeOptions): Promise<BridgeHandle> {
   const systemMode: SystemMode = opts.systemMode ?? (opts.upstream?.kind === "anthropic" ? "merge" : "keep");
   const log = opts.log;
 
+  // 工具调用的服务商回传数据（Gemini thoughtSignature 等）：Codex 回传历史时只带 call_id，这里按 call_id 补回去
+  const toolMeta = new ToolMetaCache();
   // 正在进行的上游请求：关闭桥时一起中止
   const inflight = new Set<AbortController>();
 
@@ -88,7 +90,7 @@ export async function startBridge(opts: BridgeOptions): Promise<BridgeHandle> {
       inflight.add(ac);
       // 客户端（Codex）断开就中止上游
       res.on("close", () => ac.abort());
-      void handleResponses(body, res, { provider, systemMode, upstreamModel: opts.upstreamModel, upstreamBaseUrl: opts.upstream?.baseUrl, log, signal: ac.signal })
+      void handleResponses(body, res, { provider, systemMode, upstreamModel: opts.upstreamModel, upstreamBaseUrl: opts.upstream?.baseUrl, log, signal: ac.signal, toolMeta })
         .finally(() => inflight.delete(ac));
     });
   });
@@ -120,11 +122,32 @@ interface HandleCtx {
   upstreamBaseUrl?: string | undefined;
   log: ((line: string) => void) | undefined;
   signal: AbortSignal;
+  /** 按 call_id 记住工具调用的 providerMeta（不传就不记） */
+  toolMeta?: ToolMetaCache;
+}
+
+/** call_id → providerMeta，最多记 2000 条（先进先出），桥进程内存里，不落盘 */
+export class ToolMetaCache {
+  private readonly map = new Map<string, Record<string, unknown>>();
+  private readonly max: number;
+  constructor(max = 2000) { this.max = max; }
+  set(id: string, meta: Record<string, unknown> | undefined): void {
+    if (!id || !meta) return;
+    this.map.delete(id);
+    this.map.set(id, meta);
+    while (this.map.size > this.max) { const k = this.map.keys().next().value; if (k === undefined) break; this.map.delete(k); }
+  }
+  get(id: string): Record<string, unknown> | undefined { return this.map.get(id); }
+  /** 给历史里缺 providerMeta 的工具调用补上 */
+  restore(messages: ChatMessage[]): void {
+    for (const m of messages) if (m.role === "assistant") for (const c of m.toolCalls ?? []) if (!c.providerMeta) { const v = this.map.get(c.id); if (v) c.providerMeta = v; }
+  }
 }
 
 /** 处理一次 /v1/responses 请求（导出给测试用） */
 export async function handleResponses(req: ResponsesRequest, res: http.ServerResponse, ctx: HandleCtx): Promise<void> {
   const { messages, tools, customTools } = toChat(req, { systemMode: ctx.systemMode });
+  ctx.toolMeta?.restore(messages);
   const model = req.model ?? "kite-model";
   const stream = req.stream !== false;
   let seq = 0;
@@ -216,7 +239,7 @@ export async function streamWithRecovery(req: ResponsesRequest, messages: ChatMe
       builder.push(ev);
     }
     if (stop !== "max_tokens") {
-      for (const c of calls) builder.push(c);
+      for (const c of calls) { if (c.type === "tool_call") ctx.toolMeta?.set(c.call.id, c.call.providerMeta); builder.push(c); }
       break;
     }
     ctx.log?.(`[bridge] ${builder.id} 上游输出被截断（第 ${attempt + 1} 次，max_tokens=${maxTokens ?? "默认"}，正文 ${text.length} 字，思考 ${reasoning.length} 字，半截工具调用 ${calls.length} 个）`);

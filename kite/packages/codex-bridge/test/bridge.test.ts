@@ -228,3 +228,31 @@ test("截断回归：补救用完仍截断 → 正常结束回合 + 一句人话
   const text = (last(evs) as any).response.output[0].content[0].text as string;
   assert.ok(text.endsWith(TRUNCATED_NOTE));
 });
+
+test("桥 → Gemini 原生：工具调用的 thoughtSignature 记在桥里，Codex 下一轮只带 call_id 回来时补回去", async () => {
+  let n = 0;
+  const up = await mockServer(() => (++n === 1
+    ? { events: [{ data: { candidates: [{ content: { role: "model", parts: [{ functionCall: { id: "fc_g1", name: "exec_command", args: { cmd: "ls" } }, thoughtSignature: "SIG-BRIDGE" }] }, finishReason: "STOP" }] } }] }
+    : { events: [{ data: { candidates: [{ content: { role: "model", parts: [{ text: "只有 a.txt" }] }, finishReason: "STOP" }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 3 } } }] }));
+  const bridge = await startBridge({ upstream: { id: "g", kind: "gemini", baseUrl: up.url + "/v1beta", apiKey: "gk" }, upstreamModel: "gemini-4-hydrogen", authToken: "t" });
+  const post = (body: unknown) => fetch(bridge.baseUrl + "/responses", { method: "POST", headers: { authorization: "Bearer t", "content-type": "application/json" }, body: JSON.stringify(body) });
+  const tools = [{ type: "function", name: "exec_command", parameters: { type: "object", properties: { cmd: { type: "string" } } } }];
+  try {
+    const evs = await readEvents(await post({ model: "gpt-x", stream: true, input: "列文件", tools }));
+    const fc = evs.filter((e) => e.type === "response.output_item.done").map((e) => e["item"] as { type: string; call_id?: string }).find((i) => i.type === "function_call");
+    assert.equal(fc?.call_id, "fc_g1");
+    const evs2 = await readEvents(await post({ model: "gpt-x", stream: true, tools, input: [
+      { type: "message", role: "user", content: [{ type: "input_text", text: "列文件" }] },
+      { type: "function_call", call_id: "fc_g1", name: "exec_command", arguments: '{"cmd":"ls"}' },
+      { type: "function_call_output", call_id: "fc_g1", output: "a.txt" },
+    ] }));
+    assert.equal(evs2.at(-1)!.type, "response.completed");
+    const body = up.requests[1]!.body;
+    assert.equal(up.requests[1]!.headers["x-goog-api-key"], "gk");
+    assert.deepEqual(body.contents[1], { role: "model", parts: [{ functionCall: { id: "fc_g1", name: "exec_command", args: { cmd: "ls" } }, thoughtSignature: "SIG-BRIDGE" }] });
+    assert.deepEqual(body.contents[2].parts[0], { functionResponse: { id: "fc_g1", name: "exec_command", response: { result: "a.txt" } } });
+  } finally {
+    await bridge.close();
+    await up.close();
+  }
+});

@@ -17,7 +17,7 @@
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { createProvider, PRESETS, type Provider, type ProviderKind } from "@kite/providers";
+import { createProvider, presetDefaultModels, PRESETS, type Provider, type ProviderKind } from "@kite/providers";
 import { migrateModelId, normalizeEffort, type Effort, type ModelRef, type PermissionMode } from "@kite/protocol";
 
 /** 配置文件里一个模型服务的写法 */
@@ -168,7 +168,7 @@ function build(id: string, e: ProviderEntry, env: NodeJS.ProcessEnv): { provider
   if (!baseUrl) throw new Error(`服务 ${id}：需要 baseUrl 或 preset`);
   const apiKey = e.apiKey ?? (e.apiKeyEnv ? env[e.apiKeyEnv] : undefined) ?? "";
   // 只有 DeepSeek 预设有既有默认模型；其它预设不编造清单，models 要自己写（可用 kite providers test 拉列表看）
-  const raw = e.models?.length ? e.models : (e.preset?.startsWith("deepseek") ? ["deepseek-flash", "deepseek-v4-pro"] : []);
+  const raw = e.models?.length ? e.models : presetDefaultModels(e.preset);
   const models = (preset?.baseUrl.includes("api.deepseek.com") || id.startsWith("deepseek")) ? migrateModels(raw) : raw;
   const local = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])([:/]|$)/.test(baseUrl);
   return { provider: createProvider({ id, kind, baseUrl, apiKey }), models, hasKey: !!apiKey || local };
@@ -201,7 +201,7 @@ export function listConfiguredProviders(file: ConfigFile | undefined, env: NodeJ
     const baseUrl = e.baseUrl ?? preset?.baseUrl;
     if (!baseUrl) throw new Error(`服务 ${id}：需要 baseUrl 或 preset`);
     const apiKey = e.apiKey ?? (e.apiKeyEnv ? env[e.apiKeyEnv] : undefined) ?? "";
-    const raw = e.models?.length ? e.models : (e.preset?.startsWith("deepseek") ? ["deepseek-flash", "deepseek-v4-pro"] : []);
+    const raw = e.models?.length ? e.models : presetDefaultModels(e.preset);
     const models = (preset?.baseUrl.includes("api.deepseek.com") || id.startsWith("deepseek")) ? migrateModels(raw) : raw;
     const isDefault = !!def && def.startsWith(id + "/");
     const local = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])([:/]|$)/.test(baseUrl);

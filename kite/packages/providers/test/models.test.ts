@@ -9,12 +9,14 @@ import {
 const jsonRes = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
-test("预设完整性：四家官方地址+接口类型，PRESETS 与之一致", () => {
+test("预设完整性：各家官方地址+接口类型，PRESETS 与之一致", () => {
   assert.deepEqual(PROVIDER_PRESETS, [
     { id: "deepseek", label: "DeepSeek", kind: "openai-chat", baseUrl: "https://api.deepseek.com" },
     { id: "openai", label: "OpenAI", kind: "openai-chat", baseUrl: "https://api.openai.com/v1" },
     { id: "anthropic", label: "Anthropic (Claude)", kind: "anthropic", baseUrl: "https://api.anthropic.com" },
     { id: "openrouter", label: "OpenRouter", kind: "openai-chat", baseUrl: "https://openrouter.ai/api/v1" },
+    { id: "gemini", label: "Google Gemini", kind: "gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta" },
+    { id: "gemini-openai", label: "Google Gemini（OpenAI 兼容）", kind: "openai-chat", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai" },
   ]);
   for (const p of PROVIDER_PRESETS) assert.deepEqual((PRESETS as Record<string, unknown>)[p.id], { kind: p.kind, baseUrl: p.baseUrl });
   assert.deepEqual(PRESETS["deepseek-anthropic"], { kind: "anthropic", baseUrl: "https://api.deepseek.com/anthropic" });

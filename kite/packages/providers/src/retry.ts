@@ -98,7 +98,11 @@ function causeText(e: unknown): string {
 export const QUOTA_EXHAUSTED_RE = /per[-_ ]?day|daily (?:limit|quota)|insufficient[_ ]?(?:quota|balance|credits?)|exceeded your current quota|quota exceeded|out of credits|余额不足|额度(?:已)?用(?:完|尽)|每日(?:次数|额度)/i;
 
 export function isQuotaExhausted(e: unknown): boolean {
-  return e instanceof ProviderError && (e.status === 429 || e.status === 402 || e.status === 403) && QUOTA_EXHAUSTED_RE.test(e.body);
+  if (!(e instanceof ProviderError) || !(e.status === 429 || e.status === 402 || e.status === 403)) return false;
+  // Google（Gemini）的 429 一律写 “You exceeded your current quota”，要看 quotaId 才分得出是每分钟还是每天：
+  // 只有每分钟/每秒（PerMinute/PerSecond）超了 → 等 retryDelay 再试；含 PerDay → 当日额度用完，不重试
+  if (/RESOURCE_EXHAUSTED/.test(e.body) && /quotaId/.test(e.body)) return /PerDay/i.test(e.body);
+  return QUOTA_EXHAUSTED_RE.test(e.body);
 }
 
 /**
@@ -167,7 +171,7 @@ export interface WatchdogTimeouts { firstByteMs: number; readMs: number; stallMs
 export function streamTimeouts(o: { baseUrl: string; thinking: boolean; estInputTokens: number }): WatchdogTimeouts {
   let host = "";
   try { host = new URL(o.baseUrl).hostname.toLowerCase(); } catch { /* 非法地址按普通服务 */ }
-  const slow = o.thinking && ["deepseek", "bigmodel.cn", "xiaomimimo", "minimax"].some((h) => host.includes(h));
+  const slow = o.thinking && ["deepseek", "bigmodel.cn", "xiaomimimo", "minimax", "generativelanguage.googleapis.com"].some((h) => host.includes(h));
   const base = slow ? SLOW_FIRST_BYTE_TIMEOUT_MS : o.thinking ? REASONING_FIRST_BYTE_TIMEOUT_MS : FIRST_BYTE_TIMEOUT_MS;
   const readMs = slow ? SLOW_READ_TIMEOUT_MS : o.thinking ? REASONING_READ_TIMEOUT_MS : READ_TIMEOUT_MS;
   return {

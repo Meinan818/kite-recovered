@@ -27,7 +27,7 @@ const readCfg = (f: string) => JSON.parse(fs.readFileSync(f, "utf8"));
 
 test("预设与 @kite/providers 一致（界面/主进程/CLI 同一份官方地址）", () => {
   assert.deepEqual(PROVIDER_PRESETS, CORE_PRESETS);
-  assert.deepEqual(PROVIDER_PRESETS.map((p) => p.id), ["deepseek", "openai", "anthropic", "openrouter"]);
+  assert.deepEqual(PROVIDER_PRESETS.map((p) => p.id), ["deepseek", "openai", "anthropic", "openrouter", "gemini", "gemini-openai"]);
 });
 
 test("saveApiKey：新预设只填 key+勾选模型，存 preset 不存地址，key 不落明文", async () => {

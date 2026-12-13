@@ -18,6 +18,9 @@ const MILLION_TOKEN_MODELS = new Set([
   "deepseek-reasoner",
 ]);
 
+/** gemini-2.5-pro/flash(-lite)、gemini-3*-pro/flash(-lite)(-preview)、gemini-4-hydrogen/neon/argon/carbon */
+const GEMINI_MILLION = /^gemini-(?:2\.5-(?:pro|flash)(?:-lite)?|3(?:\.\d+)?-(?:pro|flash)(?:-lite)?|4-(?:hydrogen|neon|argon|carbon)|(?:pro|flash|flash-lite)-latest)(?:-preview)?(?:-\d[\w-]*)?$/;
+
 /**
  * 模型名 → 上下文窗口（纯函数，可测）。
  * 中转站常给模型名加前缀/后缀：`deepseek/deepseek-v4-pro`、`vendor:deepseek-flash`、
@@ -31,6 +34,8 @@ export function contextLimitForModel(model: string): number {
     // 带后缀的版本名：已知模型名 + "-" + 日期/版本号（纯数字或数字开头），如 deepseek-v4-pro-20251201
     for (const known of MILLION_TOKEN_MODELS)
       if (seg.startsWith(known + "-") && /^\d/.test(seg.slice(known.length + 1))) return 1_000_000;
+    // Gemini 主力对话模型：1,048,576 窗口（/v1beta/models 的 inputTokenLimit）；image/omni/live/tts 等小窗口变体不算
+    if (GEMINI_MILLION.test(seg)) return 1_000_000;
   }
   return DEFAULT_CONTEXT_LIMIT;
 }

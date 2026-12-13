@@ -59,6 +59,8 @@ export function migrateModels(models: string[]): string[] {
 export const PRESET_MODELS: Record<string, string[]> = {
   deepseek: ["deepseek-flash", "deepseek-v4-pro"],
   "deepseek-anthropic": ["deepseek-flash", "deepseek-v4-pro"],
+  gemini: ["gemini-4-hydrogen", "gemini-3.5-flash"],
+  "gemini-openai": ["gemini-4-hydrogen", "gemini-3.5-flash"],
 };
 
 /** 服务名 → 环境变量名，例 my-relay → KITE_SECRET_MY_RELAY */

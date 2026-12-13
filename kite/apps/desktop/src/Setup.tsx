@@ -54,12 +54,18 @@ export const SETUP_PRESETS = [
   { id: "openai", label: "OpenAI", kind: "openai-chat", baseUrl: "https://api.openai.com/v1" },
   { id: "anthropic", label: "Anthropic (Claude)", kind: "anthropic", baseUrl: "https://api.anthropic.com" },
   { id: "openrouter", label: "OpenRouter", kind: "openai-chat", baseUrl: "https://openrouter.ai/api/v1" },
+  { id: "gemini", label: "Google Gemini", kind: "gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta" },
+  { id: "gemini-openai", label: "Google Gemini（OpenAI 兼容）", kind: "openai-chat", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai" },
 ] as const;
+
+/** 这些预设不拉列表也能保存（主进程按 PRESET_MODELS 补默认模型） */
+const HAS_DEFAULT_MODELS = new Set(["deepseek", "gemini", "gemini-openai"]);
 
 const KIND_OPTIONS: [string, string][] = [
   ["openai-chat", "OpenAI Chat Completions"],
   ["openai-responses", "OpenAI Responses"],
   ["anthropic", "Anthropic Messages"],
+  ["gemini", "Google Gemini（原生）"],
 ];
 
 
@@ -208,7 +214,7 @@ export function ProviderManager({ onDone }: { onDone?: () => void }) {
     if (!window.kite) { setErr("请从桌面版 Kite 里配置模型。"); return; }
     if (!provider.trim()) { setErr("请填服务名。"); return; }
     if (!baseUrl.trim()) { setErr("请填接口地址（baseUrl），或选一个预设。"); return; }
-    if (!checkedModels.length && presetId !== "deepseek") {
+    if (!checkedModels.length && !HAS_DEFAULT_MODELS.has(presetId)) {
       setErr("请先点「测试连接」拉取模型列表并勾选，或手动补一个模型名。");
       return;
     }
@@ -421,6 +427,9 @@ export function ProviderManager({ onDone }: { onDone?: () => void }) {
           </div>
           {presetId === "deepseek" && !fetched.length && (
             <div className="kset-note">DeepSeek 不拉列表也能保存，会自动使用 <code>deepseek-flash</code>（快）/ <code>deepseek-v4-pro</code>（强）。</div>
+          )}
+          {(presetId === "gemini" || presetId === "gemini-openai") && !fetched.length && (
+            <div className="kset-note">Gemini 不拉列表也能保存，会自动使用 <code>gemini-4-hydrogen</code>（默认）/ <code>gemini-3.5-flash</code>。AI Studio 的免费 key 有每分钟/每日次数限制，用完会提示，次日重置。</div>
           )}
         </div>
       )}

@@ -6,7 +6,14 @@
  */
 
 /** 模型发起的一次工具调用（参数已拼完整、解析好） */
-export interface ToolCall { id: string; name: string; args: unknown }
+export interface ToolCall {
+  id: string; name: string; args: unknown;
+  /**
+   * 服务商要求原样回传的不透明数据（可 JSON 序列化），例如 Gemini 原生的 thoughtSignature、
+   * Gemini OpenAI 兼容端点的 extra_content。内核只负责随历史保存，不解读。
+   */
+  providerMeta?: Record<string, unknown>;
+}
 
 /** 图片（base64，不带 data: 前缀） */
 export interface ImagePart { mediaType: string; data: string }
@@ -66,8 +73,8 @@ export interface Provider {
   stream(req: ChatRequest): AsyncIterable<StreamEvent>;
 }
 
-/** 三种接口格式 */
-export type ProviderKind = "openai-chat" | "anthropic" | "openai-responses";
+/** 接口格式 */
+export type ProviderKind = "openai-chat" | "anthropic" | "openai-responses" | "gemini";
 
 /** 用户配置里的一条模型服务。新增服务 = 加一条配置，不用改代码。 */
 export interface ProviderConfig {

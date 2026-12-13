@@ -25,9 +25,14 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
   { id: "openai", label: "OpenAI", kind: "openai-chat", baseUrl: "https://api.openai.com/v1" },
   { id: "anthropic", label: "Anthropic (Claude)", kind: "anthropic", baseUrl: "https://api.anthropic.com" },
   { id: "openrouter", label: "OpenRouter", kind: "openai-chat", baseUrl: "https://openrouter.ai/api/v1" },
+  { id: "gemini", label: "Google Gemini", kind: "gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta" },
+  { id: "gemini-openai", label: "Google Gemini（OpenAI 兼容）", kind: "openai-chat", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai" },
 ];
 
-export const PROVIDER_KINDS: ProviderKind[] = ["openai-chat", "openai-responses", "anthropic"];
+/** Gemini 预设的默认模型（第一个为默认） */
+export const GEMINI_DEFAULT_MODELS = ["gemini-4-hydrogen", "gemini-3.5-flash"] as const;
+
+export const PROVIDER_KINDS: ProviderKind[] = ["openai-chat", "openai-responses", "anthropic", "gemini"];
 
 /** 校验并归一化 baseUrl：只许 http/https，不许内嵌账号密码，去掉尾斜杠和 query/hash */
 export function normalizeBaseUrl(raw: string): string {
@@ -52,6 +57,7 @@ export function modelListUrls(baseUrl: string, kind: ProviderKind): string[] {
   const hasV1 = /\/v1$/i.test(base);
   const urls = kind === "anthropic"
     ? (hasV1 ? [`${base}/models`] : [`${base}/v1/models`, `${base}/models`])
+    : kind === "gemini" ? [`${base}/models?pageSize=1000`]
     : [`${base}/models`, hasV1 ? `${base.replace(/\/v1$/i, "")}/models` : `${base}/v1/models`];
   return [...new Set(urls)];
 }
@@ -88,10 +94,14 @@ export function parseModelList(json: unknown): string[] {
   if (!arr) throw new ModelListError("bad-response", "服务返回的内容里没有模型列表，可能接口地址填的不是模型服务，或该服务不支持拉取模型列表；可以手动填模型名");
   const out: string[] = [];
   for (const item of arr) {
-    const id = typeof item === "string" ? item
+    // Gemini 原生 /models：{name:"models/gemini-x", supportedGenerationMethods:[...]}，只留能对话的，去掉 models/ 前缀
+    const methods = item && typeof item === "object" ? (item as { supportedGenerationMethods?: unknown }).supportedGenerationMethods : undefined;
+    if (Array.isArray(methods) && !methods.includes("generateContent")) continue;
+    const raw = typeof item === "string" ? item
       : item && typeof item === "object" ? ((item as { id?: unknown }).id ?? (item as { name?: unknown }).name)
       : undefined;
-    if (typeof id === "string" && id.trim() && !out.includes(id.trim())) out.push(id.trim());
+    const id = typeof raw === "string" ? raw.trim().replace(/^models\//, "") : undefined;
+    if (id && !out.includes(id)) out.push(id);
   }
   return out;
 }
@@ -128,7 +138,8 @@ export async function listModels(o: ListModelsOptions): Promise<ListModelsResult
   const started = now();
   const headers: Record<string, string> = { accept: "application/json", ...o.headers };
   if (o.apiKey) {
-    if (o.kind === "anthropic") { headers["x-api-key"] = o.apiKey; headers["anthropic-version"] = "2023-06-01"; }
+    if (o.kind === "gemini") headers["x-goog-api-key"] = o.apiKey;
+    else if (o.kind === "anthropic") { headers["x-api-key"] = o.apiKey; headers["anthropic-version"] = "2023-06-01"; }
     else headers.authorization = `Bearer ${o.apiKey}`;
   } else if (o.kind === "anthropic") {
     headers["anthropic-version"] = "2023-06-01";
