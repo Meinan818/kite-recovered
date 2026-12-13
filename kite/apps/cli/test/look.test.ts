@@ -48,7 +48,7 @@ test("审批面板：危险命令有“危险”标签和原因、暖色底；�
   assert.match(all, /仍然允许这一次/);
   assert.match(all, /默认拒绝/);
   // 标签是实心橙底
-  const y = Array.from({ length: g.rows }, (_, i) => i).find((i) => g.text(i).includes(" 危险 "))!;
+  const y = Array.from({ length: g.rows }, (_, i) => i).find((i) => g.text(i).includes(" 危险 ") && g.text(i).includes("递归删除"))!;
   const x = g.text(y).indexOf("危险");
   assert.ok(g.cells[y]!.some((c) => c.bg === C.ac), "危险标签应是橙底");
   void x;
@@ -129,4 +129,13 @@ test("涂底模式：没底色的格子涂成 C.bg，行尾留底色给清行尾
   let out = "";
   new FrameWriter({ write: (x: string) => { out += x; } }).write(painted);
   assert.match(out, /\x1b\[48;2;14;14;17m\x1b\[K\x1b\[0m/);
+});
+
+test("等审批的命令行：危险命令在对话流里也标“危险”；/help 命令清单按列对齐", () => {
+  assert.match(text(model(waiting("git push --force origin main"))), /◆ 等你确认 {2}危险 {2}运行 git push --force/);
+  assert.doesNotMatch(text(model(waiting("npm test"))), /等你确认 {2}危险/);
+  const s = addNotice(addUserMessage(initialState("/p"), "hi"), "/help\t查看所有命令\n/checkpoints\t列出检查点", "info");
+  const all = text(model(s));
+  assert.match(all, /\/help {10}查看所有命令/);
+  assert.match(all, /\/checkpoints {3}列出检查点/);
 });

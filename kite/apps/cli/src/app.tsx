@@ -253,7 +253,7 @@ export function App(props: AppProps) {
     const r = parseSlash(text, models);
     switch (r.type) {
       case "not-slash": return false;
-      case "help": say(COMMANDS.map((c) => `${c.name.padEnd(12)}${c.desc}`).join("\n") + "\n忙时回车=改向 · Alt+回车或 /queue=排队 · esc 打断 · ctrl+b 侧栏 · ctrl+t 计划 · ctrl+o 详情 · PgUp/PgDn 翻看历史"); break;
+      case "help": say(COMMANDS.map((c) => `${c.name}\t${c.desc}`).join("\n") + "\n按键\t忙时回车=改向 · Alt+回车或 /queue=排队 · esc 打断 · ctrl+b 侧栏 · ctrl+t 计划 · ctrl+o 详情 · PgUp/PgDn 翻看历史"); break;
       case "list-models": say(models.map((m) => `${m.provider === state.model?.provider && m.model === state.model.model ? "● " : "  "}${m.provider}/${m.model}`).join("\n")); break;
       case "set-model": cmd({ type: "session.setModel", sessionId: sid, model: r.model }); say(`已切换到 ${r.model.provider}/${r.model.model}`); break;
       case "set-effort": effortRef.current = r.effort; cmd({ type: "session.setEffort", sessionId: sid, effort: r.effort }); break;

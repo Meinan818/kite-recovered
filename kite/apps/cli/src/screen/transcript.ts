@@ -10,6 +10,7 @@ import { outputProgress, testsPassed } from "../state.ts";
 import { S, spin, liveTitle, ratio } from "./common.ts";
 import type { ScreenModel } from "./model.ts";
 import { sidebarWidth } from "./model.ts";
+import { commandRisk } from "../danger.ts";
 
 export interface Row {
   segs?: Seg[];
@@ -102,8 +103,9 @@ export function buildRows(m: ScreenModel, width: number): Row[] {
             const [k, ...v] = l.split("\t");
             const val = v.join("\t");
             const pad = " ".repeat(Math.max(1, kw - textWidth(k!)));
-            const vs: Seg[] = val.startsWith("!") ? [S(val.slice(1), C.ac)] : [S(val, C.t1)];
-            wrapSegs(vs, Math.max(10, width - 4 - kw)).forEach((w2, j) => row([S(j ? " ".repeat(kw) : k! + pad, C.t3), ...w2], { indent: 2 }));
+            const cmdList = k!.startsWith("/"); // /help：命令亮、说明灰；/status：键灰、值亮
+            const vs: Seg[] = val.startsWith("!") ? [S(val.slice(1), C.ac)] : [S(val, cmdList ? C.t3 : C.t1)];
+            wrapSegs(vs, Math.max(10, width - 4 - kw)).forEach((w2, j) => row([S(j ? " ".repeat(kw) : k! + pad, cmdList ? C.t1 : C.t3), ...w2], { indent: 2 }));
           });
           row();
           break;
@@ -251,7 +253,11 @@ function runRows(row: (s?: Seg[], o?: Omit<Row, "segs">) => void, e: StepEntry, 
   const waiting = !e.done && !!s.approval && !e.out;
   const out = e.out ?? { lines: [], partial: "" };
   const all = [...out.lines, ...(out.partial ? [out.partial] : [])];
-  if (waiting) { row([S("◆", C.ac), S(" 等你确认  ", C.ac), S("运行 ", C.t2), S(cmd, C.t1)]); return; }
+  if (waiting) {
+    const danger = commandRisk(s.approval?.command ?? cmd, s.cwd)?.level === "danger";
+    row([S("◆", C.ac), S(" 等你确认  ", C.ac), ...(danger ? [S("危险  ", C.ac, { b: true })] : []), S("运行 ", C.t2), S(truncate(cmd, Math.max(16, width - 24)), C.t1)]);
+    return;
+  }
   if (!e.done) {
     row([], { live: { title: "运行 " + cmd, age: (now - e.titleAt) / 1000, secs: (now - e.startedAt) / 1000 } });
     const tail = out.lines.filter((l) => l.trim()).slice(m.detail ? -12 : -4);
