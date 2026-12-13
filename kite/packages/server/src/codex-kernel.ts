@@ -20,7 +20,7 @@
 import { randomUUID } from "node:crypto";
 import { resolve as resolvePath } from "node:path";
 import { historyTurnsOf, titleOf, cleanSessionTitle, latestThoughtTitle, ExternalEventRecorder, pruneEventLogs, type Listener, type SessionSnapshot } from "@kite/core";
-import { migrateModelId, normalizeEffort, normalizeSandboxMode, type Command, type Effort, type FileChange, type KiteEvent, type ModelRef, type PermissionMode, type SandboxMode, type StepKind } from "@kite/protocol";
+import { migrateModelId, normalizeEffort, normalizeSandboxMode, type Command, type Effort, type FileChange, type KiteEvent, type ModelRef, type PermissionMode, type SandboxMode, type StepKind, type IsolationInfo } from "@kite/protocol";
 import type { ChatMessage } from "@kite/providers";
 import { evaluateCommand, suggestRules, addRules, matchDangerous, describeRule, type CommandRule } from "@kite/tools";
 
@@ -40,6 +40,8 @@ export interface CodexConnection {
   close(): Promise<void>;
   /** 日志/状态里显示（例如 codex 二进制路径与版本） */
   label?: string;
+  /** 这个 codex 进程实际的 OS 隔离（codex-host 的 isolation：Windows 受限令牌 / bwrap / Seatbelt / 无） */
+  isolation?: IsolationInfo;
 }
 
 /** 按模型服务拿一条 codex 连接（一个模型服务一个 app-server 进程 + 桥） */
@@ -65,6 +67,8 @@ interface CSession {
   threadId?: string;
   resumeThreadId?: string;
   conn?: CodexConnection;
+  /** 已经提示过“这台机器 Codex 没有 OS 沙箱” */
+  isolationWarned?: boolean;
   running?: Promise<void>;
   done?: () => void;
   turnId?: string;
@@ -221,7 +225,7 @@ export class CodexKernel {
       case "session.setModel": s.model = migrateRef(cmd.model); this.emitSettings(s); return;
       case "session.setEffort": s.effort = normalizeEffort(cmd.effort); this.emitSettings(s); return;
       case "session.setPermission": s.permission = cmd.mode; this.emitSettings(s); return;
-      case "sandbox.set": s.sandboxMode = normalizeSandboxMode(cmd.mode); this.emit(s, { type: "sandbox.updated", mode: s.sandboxMode }); this.emitSettings(s); return;
+      case "sandbox.set": { s.sandboxMode = normalizeSandboxMode(cmd.mode); const isolation = isolationOf(s); this.emit(s, { type: "sandbox.updated", mode: s.sandboxMode, ...(isolation ? { isolation } : {}) }); this.emitSettings(s); this.warnIsolation(s); return; }
       // 界面每回合结束会自动要检查点清单：Codex 会话没有 Kite 检查点，静默回空表，不刷提示
       case "checkpoint.list": this.emit(s, { type: "checkpoints.updated", checkpoints: [] }); return;
       default:
@@ -241,6 +245,7 @@ export class CodexKernel {
     s.conn = conn; s.threadId = threadId; this.byThread.set(threadId, s);
     this.sessions.set(s.id, s);
     this.emitSettings(s);
+    this.warnIsolation(s);
     return { sessionId: s.id };
   }
 
@@ -265,7 +270,10 @@ export class CodexKernel {
     }
     threadId ??= (await conn.rpc.request("thread/start", common))?.thread?.id;
     if (!threadId) throw new Error("codex 没返回线程 id");
+    const hadIsolation = !!isolationOf(s);
     s.conn = conn; s.threadId = threadId; s.resumeThreadId = undefined; this.byThread.set(threadId, s);
+    if (!hadIsolation && conn.isolation) this.emitSettings(s); // 恢复的会话第一次连上 codex：补报隔离状态
+    this.warnIsolation(s);
     return { conn, threadId };
   }
 
@@ -564,7 +572,16 @@ export class CodexKernel {
   }
 
   private emitSettings(s: CSession) {
-    this.emit(s, { type: "session.updated", cwd: s.cwd, model: s.model, effort: s.effort, permission: s.permission, mode: "normal", sandboxMode: s.sandboxMode, engine: "codex", ...(s.title ? { title: s.title } : {}) });
+    const isolation = isolationOf(s);
+    this.emit(s, { type: "session.updated", cwd: s.cwd, model: s.model, effort: s.effort, permission: s.permission, mode: "normal", sandboxMode: s.sandboxMode, engine: "codex", ...(isolation ? { isolation } : {}), ...(s.title ? { title: s.title } : {}) });
+  }
+
+  /** 连上 codex 后：隔离不可用（Linux 缺 bwrap 等）且不是完全访问档，明说一次，别让命令莫名失败 */
+  private warnIsolation(s: CSession) {
+    const iso = s.conn?.isolation;
+    if (!iso || iso.active || s.sandboxMode === "full-access" || s.isolationWarned) return;
+    s.isolationWarned = true;
+    this.emit(s, { type: "notice", level: /bubblewrap/.test(iso.label) ? "error" : "info", text: `Codex 引擎${iso.label}。${iso.hint ?? ""}`.trim() });
   }
 
   private emit(s: CSession, d: Draft) {
@@ -574,6 +591,12 @@ export class CodexKernel {
     for (const l of this.listeners) if (!l.sessionId || l.sessionId === s.id) l.fn(e);
     if (this.eventLogDir && this.sessions.has(s.id)) this.recorderOf(s)?.event(e);
   }
+}
+
+/** 会话当前档位下的隔离：完全访问档就是没有；其它档用 codex 进程报的（还没连上就不报） */
+function isolationOf(s: CSession): IsolationInfo | undefined {
+  if (s.sandboxMode === "full-access") return { active: false, kind: "none", label: "无沙箱（完全访问档）" };
+  return s.conn?.isolation;
 }
 
 const settingsOf = (s: CSession) => ({ model: { ...s.model }, effort: s.effort, permission: s.permission, sandboxMode: s.sandboxMode, mode: "normal" as const });

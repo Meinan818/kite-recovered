@@ -6,7 +6,7 @@
 import { randomUUID } from "node:crypto";
 import type { ChatMessage, ImagePart, Provider } from "@kite/providers";
 import { readImages } from "./images.ts";
-import { closeExecSessions, createDefaultRegistry, suggestRules, addRules, describeRule, type ToolRegistry, type CommandRule } from "@kite/tools";
+import { closeExecSessions, createDefaultRegistry, suggestRules, addRules, describeRule, kiteIsolation, type ToolRegistry, type CommandRule } from "@kite/tools";
 import { migrateModelId, normalizeEffort, normalizeSandboxMode, normalizeSessionMode, type Command, type KiteEvent, type ModelRef, type SandboxMode } from "@kite/protocol";
 import { runTurn, type Draft, type TurnOutcome } from "./agent.ts";
 import {
@@ -348,12 +348,12 @@ export class Kernel implements KernelLike {
       }
       case "sandbox.set": {
         const mode = normalizeSandboxMode(cmd.mode);
-        if (mode === s.sandboxMode) { this.emit(s, { type: "sandbox.updated", mode }); return; }
+        if (mode === s.sandboxMode) { this.emit(s, { type: "sandbox.updated", mode, isolation: kiteIsolation(mode) }); return; }
         s.sandboxMode = mode;
         // 告知模型走 appendix 增量（下个 user 边界合并），不动冻结前缀；拦截立即生效
         s.appendix.stage("sandbox", "sandbox", sandboxNote(mode));
         this.syncChildrenSandbox(s, mode); // 在跑的子 agent 同步受限，免得绕过
-        this.emit(s, { type: "sandbox.updated", mode });
+        this.emit(s, { type: "sandbox.updated", mode, isolation: kiteIsolation(mode) });
         this.emitSettings(s);
         this.emit(s, { type: "notice", level: "info", text: `沙箱档位已切换为 ${mode}` });
         return;
@@ -937,7 +937,7 @@ export class Kernel implements KernelLike {
   }
 
   private emitSettings(s: Session) {
-    this.emit(s, { type: "session.updated", cwd: s.cwd, model: s.model, effort: s.effort, permission: s.permission, mode: s.mode, sandboxMode: s.sandboxMode, ...(s.title ? { title: s.title } : {}), ...(s.forkedFrom ? { forkedFrom: s.forkedFrom } : {}) });
+    this.emit(s, { type: "session.updated", cwd: s.cwd, model: s.model, effort: s.effort, permission: s.permission, mode: s.mode, sandboxMode: s.sandboxMode, isolation: kiteIsolation(s.sandboxMode), ...(s.title ? { title: s.title } : {}), ...(s.forkedFrom ? { forkedFrom: s.forkedFrom } : {}) });
   }
 
   /** 主会话切沙箱档时，正在跑的子 agent 会话同步（general 子 agent 不能绕过 read-only） */

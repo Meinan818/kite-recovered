@@ -17,3 +17,4 @@ export { createWorktree, mergeWorktree, discardWorktree, listWorktrees, type Wor
 export { loadPty, ptyLoadError, stripAnsi, type PtyModule, type PtyProcess } from "./pty.ts";
 export { diffLines } from "./diff.ts";
 export { resolveInside, resolveWritable, outsideWorkspace } from "./paths.ts";
+export { attachJob, createJob, jobObjectSupport, osSandboxSupport, sandboxCommand, bwrapArgs, seatbeltProfile, writableRoots, linkedGitDir, kiteIsolation, type ProcJob, type OsSandboxKind, type SandboxSpawnOptions, type KiteIsolationInfo } from "./proc-isolation.ts";

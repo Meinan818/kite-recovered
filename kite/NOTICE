@@ -68,6 +68,9 @@ own header.
      - packages/tools/src/exec-policy.ts — command prefix rules with
        allow/ask/deny, compound commands (&&, ;, |) split and judged per
        segment with the strictest decision winning (codex-rs/execpolicy)
+   Configuration only, no code copied: packages/codex-host/src/isolation.ts
+   turns on Codex's own OS sandbox (`[windows] sandbox = "unelevated"` in the
+   generated config.toml; bwrap lookup order mirrors codex-rs/linux-sandbox).
 
 4. ripgrep — https://github.com/BurntSushi/ripgrep
    Copyright (c) Andrew Gallant. License: MIT or Unlicense (dual)
@@ -111,3 +114,9 @@ own header.
    packages/providers/src/selfcheck.ts (Tianshu's deepseek-wire-probe steps).
    Tianshu's CVM theory documents (CC BY-NC-ND 4.0) are not used in Kite.
    Kite is not an official Tianshu release and is not endorsed by Tianshu.
+
+6. Koffi — https://koffi.dev (npm package koffi + @koromix/koffi-<platform>)
+   Copyright (C) Niels Martignène. License: MIT — node_modules/koffi/LICENSE.txt
+   Unmodified npm dependency of packages/tools: used to call kernel32 Job
+   Object APIs on Windows (packages/tools/src/proc-isolation.ts). Its native
+   module ships unpacked in the desktop build (app.asar.unpacked).

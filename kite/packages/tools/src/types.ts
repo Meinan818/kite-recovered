@@ -35,6 +35,12 @@ export interface ToolContext {
    * 写类工具用 resolveWritable 解析路径：在工作区内照常；在外面只有命中这里才放行，否则照旧拒绝。
    */
   approvedOutside?: ReadonlySet<string>;
+  /**
+   * 命令类工具要不要包进 OS 沙箱（Linux bwrap / macOS Seatbelt，见 proc-isolation.ts）：
+   * 内核在工作区可写档传 "workspace-write"；用户刚批准了一次越界操作（沙箱检查要求确认的那种）就传 "off"，
+   * 只对这一次调用有效。不传 = 不包（旧行为）。Windows 的 Job Object 与此无关，一直开。
+   */
+  osSandbox?: "workspace-write" | "off";
 }
 
 /** 工具执行结果：content 回给模型；其余给前端画界面用 */

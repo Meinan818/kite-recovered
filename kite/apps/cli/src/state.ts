@@ -77,6 +77,8 @@ export interface UiState {
   planProposed: boolean;
   /** 沙箱档位（与审批档独立；默认 workspace-write，sandbox.updated / session.updated 更新） */
   sandbox: SandboxMode;
+  /** 实际的 OS 隔离情况（内核在 session.updated / sandbox.updated 里报；旧内核不报就是 undefined） */
+  isolation?: { active: boolean; kind: string; label: string; hint?: string };
   /** 当前目标（goal.updated 更新；无目标为 undefined） */
   goal?: GoalInfo;
   /** 忙时排队的话（queue.updated 更新） */
@@ -126,6 +128,12 @@ function usageLine(label: string, t: UsageTotals): string {
 }
 
 /** /usage 的全文：本回合 + 本会话累计；没数据时说明口径而不是报 0 */
+/** `/sandbox` 里的一句隔离说明（内核没报就不说） */
+export function isolationLine(iso: UiState["isolation"]): string {
+  if (!iso) return "";
+  return `OS 隔离：${iso.active ? "✓ " : ""}${iso.label}。${iso.hint ? `${iso.hint} ` : ""}`;
+}
+
 export function formatUsage(s: UiState): string {
   const totals = s.usage?.totals, turn = s.usage?.turnTotals;
   if (!totals) return "暂无用量累计：还没完成过报 usage 的模型调用（或服务商没报 usage）。";
@@ -319,6 +327,12 @@ export function outputProgress(out: { lines: string[]; partial: string }): { k?:
 
 const MAX_DIFF = 400;
 
+/** 防御式：isolation 字段长得对才收（旧/坏数据不崩） */
+function isIsolation(v: unknown): v is NonNullable<UiState["isolation"]> {
+  const o = v as Record<string, unknown> | null;
+  return !!o && typeof o === "object" && typeof o.active === "boolean" && typeof o.label === "string" && typeof o.kind === "string";
+}
+
 export function reduce(s: UiState, e: KiteEvent): UiState {
   if (e.seq <= s.lastSeq) return s;
   s = { ...s, lastSeq: e.seq };
@@ -326,7 +340,7 @@ export function reduce(s: UiState, e: KiteEvent): UiState {
   const raw = e as unknown as Record<string, unknown>;
   if (e.type === "goal.updated") return { ...s, goal: normalizeGoal(raw.goal) };
   if (e.type === "queue.updated") return { ...s, queued: normalizeQueued(raw.queued) };
-  if (e.type === "sandbox.updated") return { ...s, sandbox: normalizeSandboxMode(raw.mode) };
+  if (e.type === "sandbox.updated") return { ...s, sandbox: normalizeSandboxMode(raw.mode), ...(isIsolation(raw.isolation) ? { isolation: raw.isolation } : {}) };
   switch (e.type) {
     case "session.updated": {
       const mode = normalizeSessionMode(e.mode);
@@ -334,6 +348,7 @@ export function reduce(s: UiState, e: KiteEvent): UiState {
         // session.updated 若顺带沙箱/目标/排队（新内核），一并同步；没带就保持原值
         ...(raw.sandboxMode !== undefined || raw.sandbox !== undefined ? { sandbox: normalizeSandboxMode(raw.sandboxMode ?? raw.sandbox) } : {}),
         ...(raw.goal !== undefined ? { goal: normalizeGoal(raw.goal) } : {}),
+        ...(isIsolation(raw.isolation) ? { isolation: raw.isolation } : {}),
         ...(typeof raw.title === "string" && raw.title ? { title: raw.title } : {}),
         ...(raw.queued !== undefined ? { queued: normalizeQueued(raw.queued) } : {}) };
     }

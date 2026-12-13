@@ -54,6 +54,20 @@ export function normalizeSandboxMode(v: unknown): SandboxMode {
   return v === "read-only" || v === "full-access" ? v : "workspace-write";
 }
 
+/**
+ * 这个会话的命令实际有没有被 OS 级沙箱隔离（如实显示用，不冒充）。
+ * active=true 才算真隔离：Codex 引擎的 Windows 受限令牌 / bwrap / Seatbelt，或自研引擎在 Linux/macOS 上的 bwrap / Seatbelt。
+ * Windows 上自研引擎只有 Job Object（管进程树，不管文件）→ active=false、kind="job-object"。
+ */
+export interface IsolationInfo {
+  active: boolean;
+  kind: string;
+  /** 一句话（状态栏/`/sandbox` 显示） */
+  label: string;
+  /** 不隔离时的原因/补救办法 */
+  hint?: string;
+}
+
 /** 目标（Goal）状态：running 自动续跑中；paused 用户暂停；done 清单全勾完成；stuck 停滞/谎报被清单门拦下停跑 */
 export type GoalStatus = "running" | "paused" | "done" | "stuck";
 
@@ -153,7 +167,7 @@ export type KiteEvent = Base & (
    * 会话创建 / 设置变更（模型、思考强度、权限模式、会话模式），前端据此刷新输入框和底栏。
    * mode 可选是为兼容旧内核（不发这个字段，前端按 normal 处理）；新内核必发。
    */
-  | { type: "session.updated"; cwd: string; model: ModelRef; effort: Effort; permission: PermissionMode; mode?: SessionMode; /** 沙箱档位（可选兼容旧内核；新内核必发） */ sandboxMode?: SandboxMode; /** 会话标题（分叉会话带分叉标注；可选兼容旧内核） */ title?: string; /** 跑这个会话的引擎（可选：缺席 = kite） */ engine?: EngineId; /** 分叉来源（可选）：从哪个会话的第几回合分出 */ forkedFrom?: { sessionId: string; turnIndex?: number } }
+  | { type: "session.updated"; cwd: string; model: ModelRef; effort: Effort; permission: PermissionMode; mode?: SessionMode; /** 沙箱档位（可选兼容旧内核；新内核必发） */ sandboxMode?: SandboxMode; /** 会话标题（分叉会话带分叉标注；可选兼容旧内核） */ title?: string; /** 跑这个会话的引擎（可选：缺席 = kite） */ engine?: EngineId; /** 实际的 OS 隔离情况（可选：旧内核不发） */ isolation?: IsolationInfo; /** 分叉来源（可选）：从哪个会话的第几回合分出 */ forkedFrom?: { sessionId: string; turnIndex?: number } }
   /**
    * 恢复存盘会话时合成的历史回放（只在 restore 时发一次，进事件日志，断线补发照旧）：
    * 每回合只带用户原话 + 最终回答，中间工具过程不重放。前端据此把旧对话摆回屏幕；
@@ -167,7 +181,7 @@ export type KiteEvent = Base & (
   /** 排队消息全量（入队/出队都发）；空数组 = 队列已空 */
   | { type: "queue.updated"; queued: string[] }
   /** 沙箱档位变化 */
-  | { type: "sandbox.updated"; mode: SandboxMode }
+  | { type: "sandbox.updated"; mode: SandboxMode; /** 换档后实际的 OS 隔离情况（可选） */ isolation?: IsolationInfo }
   /** 一般提示（提交成功、撤销完成、出错等），前端轻提示即可 */
   | { type: "notice"; level: "info" | "error"; text: string }
   | { type: "turn.started"; turnId: string }

@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import type { Tool } from "../types.ts";
 import { resolveInside } from "../paths.ts";
 import { OutputDecoder, shortCommand } from "../decode.ts";
+import { attachJob, sandboxCommand } from "../proc-isolation.ts";
 
 /**
  * 回给模型的输出上限约 16KB（以前 64KB 且只留头部：测试失败的汇总在尾部，反而被截掉）。
@@ -44,10 +45,14 @@ export const runCommand: Tool<{ command: string; cwd?: string; timeout_sec?: num
     if (typeof a.command !== "string" || !a.command.trim()) throw new Error("缺少 command 参数");
     const cwd = resolveInside(ctx.cwd, a.cwd ?? ".");
     const timeoutMs = Math.min(Math.max(a.timeout_sec ?? 120, 1), 1200) * 1000;
-    const { cmd, args, windowsVerbatimArguments } = shellFor(a.command);
+    const sh = shellFor(a.command);
+    // 工作区可写档：Linux/macOS 上能用 bwrap/Seatbelt 就包一层（工作区外只读），见 proc-isolation.ts
+    const { cmd, args, kind: sandboxKind } = sandboxCommand(sh.cmd, sh.args, { root: ctx.cwd, cwd, mode: ctx.osSandbox ?? "off" });
     return new Promise((resolve) => {
       // detached：Unix 下让它自成进程组，超时能连子进程一起杀
-      const child = spawn(cmd, args, { cwd, env: process.env, detached: process.platform !== "win32", windowsVerbatimArguments: !!windowsVerbatimArguments, stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn(cmd, args, { cwd, env: process.env, detached: process.platform !== "win32", windowsVerbatimArguments: !!sh.windowsVerbatimArguments, stdio: ["ignore", "pipe", "pipe"] });
+      // Windows：立刻放进 Job Object（同一 tick，抢在它生孙进程之前）；杀的时候连“孤儿”孙进程一起杀
+      const job = attachJob(child.pid);
       let head = "", tail = "", total = 0;
       let reason: "" | "timeout" | "abort" = "";
       // Windows 中文输出常是 GBK：按字节攒行再解，UTF-8 失败回退 gb18030，不出菱形问号
@@ -67,6 +72,7 @@ export const runCommand: Tool<{ command: string; cwd?: string; timeout_sec?: num
       child.stdout.on("data", (c: Buffer) => { const s = decOut.push(c); if (s) push(s); });
       child.stderr.on("data", (c: Buffer) => { const s = decErr.push(c); if (s) push(s); });
       const kill = () => {
+        job?.terminate();
         try { if (process.platform === "win32") spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"]); else process.kill(-child.pid!, "SIGKILL"); } catch { child.kill("SIGKILL"); }
       };
       const timer = setTimeout(() => { reason = "timeout"; kill(); }, timeoutMs);
@@ -82,15 +88,20 @@ export const runCommand: Tool<{ command: string; cwd?: string; timeout_sec?: num
         if (err) return resolve({ content: `无法启动命令：${err.message}`, isError: true, summary: `运行 ${cmd} · 启动失败` });
         if (reason === "timeout") return resolve({ content: `${out}\n[超时 ${timeoutMs / 1000}s，已终止]`, isError: true, summary: `运行 ${cmd} · 超时已终止` });
         if (reason === "abort") return resolve({ content: `${out}\n[已被用户中断]`, isError: true, summary: `运行 ${cmd} · 已中断` });
+        // 撞上 OS 沙箱的写保护：告诉模型是沙箱拦的，别反复换写法重试
+        const sbxNote = sandboxKind !== "none" && code !== 0 && /Read-only file system|Operation not permitted/i.test(out)
+          ? "\n[OS 沙箱：工作区外是只读的。确实要写工作区外，请在命令里写明目标路径（会先请用户批准，批准后这一次不进沙箱）]" : "";
         resolve({
-          content: `[退出码 ${code}]\n${out}`,
+          content: `[退出码 ${code}]\n${out}${sbxNote}`,
           isError: code !== 0,
           exitCode: code ?? undefined,
           summary: `运行 ${cmd} · 退出码 ${code}`,
         });
       };
-      child.on("error", (e) => finish(null, e));
-      child.on("close", (code) => finish(code));
+      child.on("error", (e) => { job?.close(); finish(null, e); });
+      // 主进程退出了但管道迟迟不关 = 有后台孙进程攥着输出（Windows 上 start /b 之类）：1 秒后清掉 Job 里的残留，免得工具调用挂住
+      child.on("exit", () => { if (job) setTimeout(() => job.terminate(), 1000).unref(); });
+      child.on("close", (code) => { job?.close(); finish(code); });
     });
   },
 };

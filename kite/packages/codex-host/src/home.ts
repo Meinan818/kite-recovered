@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { defaultWindowsSandbox, windowsSandboxToml, type WindowsSandboxSetting } from "./isolation.ts";
 
 /** 模型目录里一个模型的声明（字段名是 Codex model catalog 的 snake_case） */
 export interface KiteModelSpec {
@@ -65,6 +66,14 @@ export interface CodexHomeOptions {
   envKey?: string;
   approvalPolicy?: "untrusted" | "on-request" | "never";
   sandboxMode?: "read-only" | "workspace-write" | "danger-full-access";
+  /**
+   * Windows 上 codex 的 OS 沙箱（config.toml `[windows] sandbox`，见 isolation.ts）。
+   * 不填：workspace-write / read-only 开 "unelevated"（受限令牌，不弹 UAC），danger-full-access 关。
+   * 非 Windows 平台忽略（Linux bwrap / macOS Seatbelt 由 codex 按 sandbox_mode 自己开）。
+   */
+  windowsSandbox?: WindowsSandboxSetting;
+  /** 测试注入：按哪个平台写配置（默认 process.platform） */
+  platform?: string;
   /**
    * 配置里的命令前缀规则（config.json 的 commandRules）。写进 CODEX_HOME/rules/kite.rules，让 codex 自己也守：
    * deny → forbidden（codex 直接拒，full-auto 档也拦），ask → prompt（每次都问）。
@@ -195,6 +204,8 @@ export function writeCodexHome(opts: CodexHomeOptions): CodexHomeResult {
     "[features]",
     "plugins = false",
     "",
+    // Windows 不写这一段 = codex 不隔离（SandboxType::None）：sandbox_mode 只在 Linux/macOS 上自动生效
+    ...windowsSandboxToml(opts.windowsSandbox ?? defaultWindowsSandbox(opts.sandboxMode ?? "workspace-write"), opts.platform ?? process.platform),
   ];
   writeFileSync(configPath, lines.join("\n"));
   const rulesDir = path.join(dir, "rules"), rulesPath = path.join(rulesDir, "kite.rules");
