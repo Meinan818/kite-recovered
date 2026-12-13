@@ -4,6 +4,7 @@ export {
   projectHookFiles, kiteHomeDir, hookToolName, TOOL_ALIASES, HOOK_EVENTS, DEFAULT_HOOK_TIMEOUT_SEC,
   type HookEvent, type HookHandler, type LoadedHook, type HookSet, type HookAggregate, type HookVerdict, type HookRunResult,
 } from "./hooks.ts";
+export { EvidenceTracker, isVerificationCommand, type Verification } from "./evidence.ts";
 export { forkMessages, forkTitleOf, isTurnStartMessage, turnStartIndexes } from "./fork.ts";
 export { runTurn, needsApproval, kindOf, MAX_TOOL_RESULT_CHARS, type TurnDeps, type Draft, type TurnOutcome } from "./agent.ts";
 export {

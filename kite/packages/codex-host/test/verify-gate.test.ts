@@ -1,0 +1,97 @@
+/**
+ * Codex 引擎验证门（codex-host 这半）：钩子命令拼法（含 Windows / Electron）、脚本判定、
+ * 以及用真 codex 0.177.3 + 假模型跑一遍“改了文件没测试 → Stop 钩子续一轮 → 第二次放行”。
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { acceptReply, installVerifyGate, locateCodex, startCodexHost, verifyGateCommand, writeVerifyState, VERIFY_GATE_SCRIPT } from "../src/index.ts";
+import { startMockChat } from "./mock-chat.ts";
+
+test("钩子命令：Unix 单引号转义；Windows 双引号 + set ELECTRON_RUN_AS_NODE；纯 Node 不加前缀", () => {
+  assert.equal(verifyGateCommand("/usr/bin/node", "/h/it's/g.cjs", "/h/state", "linux", false), `'/usr/bin/node' '/h/it'\\''s/g.cjs' '/h/state'`);
+  assert.equal(verifyGateCommand("/Applications/Kite.app/Contents/MacOS/Kite", "/a/g.cjs", "/a/s", "darwin", true), `ELECTRON_RUN_AS_NODE=1 '/Applications/Kite.app/Contents/MacOS/Kite' '/a/g.cjs' '/a/s'`);
+  assert.equal(verifyGateCommand("C:\\Program Files\\Kite\\Kite.exe", "C:\\Users\\me\\.kite\\codex\\ds\\kite-hooks\\verify-gate.cjs", "C:\\Users\\me\\.kite\\codex\\ds\\kite-hooks\\state", "win32", true),
+    `set ELECTRON_RUN_AS_NODE=1&& "C:\\Program Files\\Kite\\Kite.exe" "C:\\Users\\me\\.kite\\codex\\ds\\kite-hooks\\verify-gate.cjs" "C:\\Users\\me\\.kite\\codex\\ds\\kite-hooks\\state"`);
+});
+
+test("installVerifyGate：写脚本与 hooks.json（Windows 带 commandWindows）", () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "kite-vg-"));
+  const g = installVerifyGate(home, { runtime: "C:\\Kite\\Kite.exe", platform: "win32", electron: true });
+  const hooks = JSON.parse(readFileSync(g.hooksPath, "utf8"));
+  const h = hooks.hooks.Stop[0].hooks[0];
+  assert.equal(h.type, "command");
+  assert.equal(h.commandWindows, h.command);
+  assert.match(h.command, /^set ELECTRON_RUN_AS_NODE=1&& "C:\\Kite\\Kite\.exe" ".*verify-gate\.cjs" ".*state"$/);
+  assert.equal(readFileSync(g.scriptPath, "utf8"), VERIFY_GATE_SCRIPT);
+  const unix = installVerifyGate(home, { runtime: "/usr/bin/node", platform: "linux", electron: false });
+  assert.equal(JSON.parse(readFileSync(unix.hooksPath, "utf8")).hooks.Stop[0].hooks[0].commandWindows, undefined);
+});
+
+test("钩子脚本判定：未验证且没续过 → block；续过/回合对不上/没状态/坏 JSON → 放行", () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "kite-vg-"));
+  const g = installVerifyGate(home, { runtime: process.execPath, electron: false });
+  const run = (input: unknown) => {
+    const r = spawnSync(process.execPath, [g.scriptPath, g.stateDir], { input: typeof input === "string" ? input : JSON.stringify(input), encoding: "utf8" });
+    assert.equal(r.status, 0);
+    return JSON.parse(r.stdout);
+  };
+  writeVerifyState(g.stateDir, "thr:1", { turnId: "t1", status: "unverified", reason: "先跑测试" });
+  assert.deepEqual(run({ session_id: "thr:1", turn_id: "t1", stop_hook_active: false }), { decision: "block", reason: "先跑测试" });
+  assert.deepEqual(run({ session_id: "thr:1", turn_id: "t1", stop_hook_active: true }), {});
+  assert.deepEqual(run({ session_id: "thr:1", turn_id: "t2", stop_hook_active: false }), {}, "别的回合的证据不算");
+  assert.deepEqual(run({ session_id: "nope", turn_id: "t1" }), {});
+  assert.deepEqual(run("not json"), {});
+  writeVerifyState(g.stateDir, "thr:1", { turnId: "t1", status: "verified" });
+  assert.deepEqual(run({ session_id: "thr:1", turn_id: "t1" }), {});
+});
+
+let codexAvailable = true;
+try { locateCodex(); } catch { codexAvailable = false; }
+
+test("真 codex：改了文件没测试 → Stop 钩子续一轮（只续一次），信任按定义哈希自动完成", { skip: codexAvailable ? false : "本机没有 codex 二进制", timeout: 120_000 }, async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "kite-vg-e2e-"));
+  const cwd = path.join(root, "repo"); mkdirSync(cwd);
+  writeFileSync(path.join(cwd, "main.ts"), "console.log(1)\n");
+  const mock = await startMockChat();
+  const logs: string[] = [];
+  const host = await startCodexHost({
+    codexHome: path.join(root, "codex-home"),
+    upstream: { id: "mock", kind: "openai-chat", baseUrl: mock.baseUrl, apiKey: "mock" },
+    upstreamModel: "deepseek-chat", model: "deepseek-chat",
+    models: [{ slug: "deepseek-chat", contextWindow: 128_000 }],
+    approvalPolicy: "never", verifyGate: true, log: (l) => logs.push(l),
+  });
+  try {
+    assert.ok(host.verifyStateDir, logs.join("\n"));
+    host.client.setServerRequestHandler((req) => acceptReply(req));
+    const hookRuns: string[] = [];
+    let turnId = "";
+    host.client.onAnyNotification((n: any) => {
+      if (n.method === "turn/started") turnId = n.params.turn.id;
+      if (n.method === "hook/completed") hookRuns.push(n.params.run.status);
+      // 模拟 Kite 服务端：看到改文件就写“未验证”（真实现见 server/codex-kernel.ts）
+      if (n.method === "item/completed" && n.params.item.type === "fileChange")
+        writeVerifyState(host.verifyStateDir!, n.params.threadId, { turnId, status: "unverified", reason: "KITE-GATE：你改了 hello.txt 但没跑测试" });
+    });
+    const { thread } = await host.client.startThread({ cwd, approvalPolicy: "never", sandbox: "workspace-write" });
+    const done = host.client.waitTurnCompleted(thread.id, undefined, 90_000);
+    await host.client.startTurn(thread.id, "创建 hello.txt 文件");
+    const turn = await done;
+    assert.equal(turn.status, "completed", JSON.stringify(turn.error));
+    assert.deepEqual(hookRuns, ["blocked", "completed"], "第一次拦下续一轮，第二次 stop_hook_active 放行");
+    const prompts = mock.requests.flatMap((r) => r.messages).filter((m) => m.role === "user" && /KITE-GATE/.test(String(m.content)));
+    assert.ok(prompts.length >= 1, "续轮提示发给了模型");
+    assert.match(String(prompts[0]!.content), /<hook_prompt[^>]*>KITE-GATE/);
+  } catch (e) {
+    console.error(logs.slice(-30).join("\n"));
+    throw e;
+  } finally {
+    await host.close();
+    await mock.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});

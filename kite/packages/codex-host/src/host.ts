@@ -15,6 +15,7 @@ import { startBridge, type BridgeHandle, type SystemMode } from "@kite/codex-bri
 import type { Provider, ProviderConfig } from "@kite/providers";
 import { CodexAppServerClient } from "./client.ts";
 import { writeCodexHome, type CodexHomeResult, type KiteModelSpec } from "./home.ts";
+import { installVerifyGate, trustKiteHooks } from "./verify-gate.ts";
 import { locateCodex, type CodexLocation, type LocateOptions } from "./locate.ts";
 import type { InitializeResponse } from "./protocol/InitializeResponse";
 
@@ -38,6 +39,11 @@ export interface CodexHostOptions {
   env?: NodeJS.ProcessEnv;
   /** 日志回调（桥日志、codex stderr） */
   log?: (line: string) => void;
+  /**
+   * 验证门（verify-gate.ts）：往 CODEX_HOME 写 Stop 钩子并信任它；改了代码没跑通验证时让 Codex 再干一轮（最多一次）。
+   * 回合证据由调用方写进返回的 verifyStateDir。默认关。
+   */
+  verifyGate?: boolean;
 }
 
 export interface CodexHost {
@@ -47,6 +53,8 @@ export interface CodexHost {
   codex: CodexLocation;
   init: InitializeResponse;
   process: ChildProcessWithoutNullStreams;
+  /** 开了验证门且钩子已信任时：回合证据写到这里（<threadId>.json） */
+  verifyStateDir?: string;
   close(): Promise<void>;
 }
 
@@ -98,6 +106,7 @@ export async function startCodexHost(opts: CodexHostOptions): Promise<CodexHost>
       ...(opts.approvalPolicy ? { approvalPolicy: opts.approvalPolicy } : {}),
       ...(opts.sandboxMode ? { sandboxMode: opts.sandboxMode } : {}),
     });
+    const gate = opts.verifyGate ? installVerifyGate(home.dir) : undefined;
     const env = buildCodexEnv({ base: { ...process.env, ...opts.env }, codexHome: home.dir, envKey: home.envKey, token, pathDirs: codex.pathDirs });
 
     log?.(`[codex-host] 启动 ${codex.bin} ${codex.args.join(" ")}（来源 ${codex.source}，CODEX_HOME=${home.dir}）`);
@@ -120,6 +129,15 @@ export async function startCodexHost(opts: CodexHostOptions): Promise<CodexHost>
     const client = new CodexAppServerClient(proc.stdout, proc.stdin);
     const init = await Promise.race([client.initialize(), spawnError]);
     log?.(`[codex-host] 已连接 ${init.userAgent}`);
+    // 验证门钩子要信任过才会跑（config.toml 每次重写，所以每次启动都信任一次）；失败只记日志，验证门不生效
+    let verifyStateDir: string | undefined;
+    if (gate) {
+      try {
+        const n = await trustKiteHooks(client, home.dir, gate.hooksPath);
+        verifyStateDir = gate.stateDir;
+        log?.(`[codex-host] 验证门已就绪（信任 ${n} 个 Kite 钩子）`);
+      } catch (e) { log?.(`[codex-host] 验证门没能启用：${e instanceof Error ? e.message : String(e)}`); }
+    }
 
     return {
       client,
@@ -128,6 +146,7 @@ export async function startCodexHost(opts: CodexHostOptions): Promise<CodexHost>
       codex,
       init,
       process: proc,
+      ...(verifyStateDir ? { verifyStateDir } : {}),
       close: async () => {
         client.close();
         await stopProcess(proc);
