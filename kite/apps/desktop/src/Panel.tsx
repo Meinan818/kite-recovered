@@ -66,7 +66,7 @@ function FileViewer({ fileView, changes, onCloseFile }: Pick<PanelProps, "fileVi
   return (
     <div className="tree">
       <div className="vhd">
-        <button className="b sm" onClick={onCloseFile}>← 文件树</button>
+        <button className="b sm" onClick={onCloseFile}><Icon name="arrowLeft" size={12} color="currentColor" />文件树</button>
         <span className="t1" title={fv.path}>{basename(fv.path)}</span>
         {change && <span className="m a" title="本会话改过这个文件">M</span>}
         <span className="grow" />
@@ -325,7 +325,7 @@ function TermView({ term, running, termDone, t, userTerm, onRunCommand, onStopCo
             {userTerm.running
               ? <><span className="st run"><i className="kpulse" />运行中</span>
                   <button className="b sm" onClick={onStopCommand}><Icon name="stop" size={11} />停止</button></>
-              : <span className={"st " + (userTerm.exitCode === 0 ? "ok" : "bad")}>{userTerm.exitCode === 0 ? "✓ 退出码 0" : `✗ 退出码 ${userTerm.exitCode ?? "?"}`}</span>}
+              : <span className={"st " + (userTerm.exitCode === 0 ? "ok" : "bad")}>{userTerm.exitCode === 0 ? <><Icon name="checkCircle" size={12} color="currentColor" />退出码 0</> : <><Icon name="warning" size={12} color="currentColor" />退出码 {userTerm.exitCode ?? "?"}</>}</span>}
           </div>
           <div className="term userterm" ref={uref}>
             {userTerm.output ? userTerm.output.replace(/\n$/, "").split("\n").map((l, i) => <TermLine key={i} text={l} />) : <span className="mute">（暂无输出）</span>}

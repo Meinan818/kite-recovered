@@ -4980,3 +4980,13 @@ html.kite-electron .kset-nav .kset-back { -webkit-app-region: no-drag; }
 .sfoot { font-size: 13.5px; }
 .sfoot .kbd { margin-left: auto; font: 12px var(--mono); color: var(--t4); background: none; box-shadow: none; padding: 0; opacity: 0; transition: opacity 0.2s var(--ease-out); }
 .sfoot:hover .kbd, .sfoot:focus-visible .kbd { opacity: 1; }
+/* 字符图标（← ✓ ✗ ›）换成 Phosphor Fill 后的对齐 */
+.st.ok, .st.bad { display: inline-flex; align-items: center; gap: 4px; }
+.st.bad svg { color: var(--accent); }
+.proc-more { display: inline-flex; align-items: center; gap: 4px; transition: color 150ms linear; }
+.proc-more:hover { color: var(--t1); }
+.kcheck-step { display: flex; align-items: flex-start; gap: 6px; }
+.kcheck-step svg { flex: none; margin-top: 3px; color: var(--t3); }
+.kcheck-step.bad svg { color: var(--accent); }
+/* 对话框输入框聚焦：和设置搜索、输入框一样只升一档描边（橙色只留给“要你注意”） */
+.kdlg input:focus { border-color: var(--line-3); }

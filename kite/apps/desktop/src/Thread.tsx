@@ -424,7 +424,7 @@ function TurnViewInner({
         <div className={"proc" + (done ? " done" : " live")} ref={procRef}>
           <ProcRail host={procRef} liveKey={liveItem?.id} count={items.length} waiting={waiting && latest && !!liveItem} done={done} />
           {win.hidden > 0 && (
-            <button className="proc-more" onClick={() => toggle(turn.id + ":all")}>更早 {win.hidden} 行已折叠 ›</button>
+            <button className="proc-more" onClick={() => toggle(turn.id + ":all")}>更早 {win.hidden} 行已折叠<Icon name="caretR" size={12} color="currentColor" /></button>
           )}
           {items.map((item) =>
             item.type === "plan" ? (
