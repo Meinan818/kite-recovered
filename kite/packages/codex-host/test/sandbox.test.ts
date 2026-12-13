@@ -33,10 +33,13 @@ const skip = !codexBin ? "本机没有 codex 二进制，跳过 OS 沙箱集成�
   : false;
 
 const win = process.platform === "win32";
-/** 写一个文件的 argv：Windows 用 cmd 的重定向，其它用 sh */
-const writeCmd = (file: string, text: string): string[] => win
-  ? ["cmd.exe", "/d", "/s", "/c", `echo ${text}> "${file}"`]
-  : ["/bin/sh", "-c", `printf '%s' '${text}' > '${file}'`];
+/**
+ * 写一个文件的 argv。用 node 本身写（每个参数都不带空格和引号）：codex 把 argv 拼成 Windows 命令行时会给带空格的参数加引号，
+ * 以前用 `cmd /s /c "echo x> "路径""` 被拼成 \" 转义，cmd 报“文件名、目录名或卷标语法不正确”——
+ * 那次 CI（run 49155025878）测试因此跳过，不是沙箱的问题。
+ */
+const writeCmd = (file: string, text: string): string[] =>
+  [process.execPath, "-e", `require('fs').writeFileSync(process.argv[1],'${text}')`, file];
 
 async function withHost(fn: (h: CodexHost, dirs: { ws: string; outside: string; shortWs: string }) => Promise<void>) {
   // realpath.native：macOS 的 /var → /private/var、Windows 的 8.3 短名（C:\Users\RUNNER~1）展开成长名——
@@ -97,7 +100,7 @@ test("Codex 沙箱：工作区可写档——写工作区内成功、写工作�
     assert.match(readFileSync(inside, "utf8"), /kite-in/);
 
     const r2 = await exec(host, { command: writeCmd(out, "kite-out"), cwd: ws, sandboxPolicy: wsWrite(ws), timeoutMs: 60_000 });
-    console.log(`[codex-sandbox] 越界写：exit=${r2.exitCode} stderr=${r2.stderr.trim().slice(0, 300)}`);
+    console.log(`[codex-sandbox] 越界写：exit=${r2.exitCode} ${(r2.stderr.split(/\r?\n/).find((l) => /E(PERM|ACCES|ROFS)|denied|read-only/i.test(l)) ?? r2.stderr.trim().slice(0, 200)).trim()}`);
     assert.equal(existsSync(out), false, "工作区外的文件不该被写出来");
     assert.notEqual(r2.exitCode, 0, "越界写应失败");
 
