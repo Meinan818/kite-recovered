@@ -21,7 +21,7 @@ export interface Row {
   /** 命令输出小窗 */
   term?: "top" | "mid" | "bot";
   diff?: DiffLine;
-  live?: { title: string; age: number; secs: number };
+  live?: { title: string; age: number; secs: number; hint?: string };
 }
 
 const strip = (title: string) => title.replace(/^正在/, "");
@@ -81,8 +81,35 @@ export function buildRows(m: ScreenModel, width: number): Row[] {
         break;
       }
       case "notice": {
-        const lines = wrapSegs([S(e.text, e.level === "error" ? C.del : C.t3)], width - 4);
-        lines.forEach((l, k) => row([S(k ? "  " : e.level === "error" ? "✕ " : "· ", e.level === "error" ? C.del : C.t4), ...l]));
+        if (e.level === "error") {
+          // 报错：一个红 ✕ 打头，第一句（出了什么事）亮字，后面的建议（怎么办）灰字；不再整段红字，长了也好读
+          gap();
+          const cut = e.text.search(/[。！？；]|\.\s/);
+          const headText = cut > 0 && cut < e.text.length - 1 ? e.text.slice(0, cut + 1) : e.text;
+          const rest = headText.length < e.text.length ? e.text.slice(headText.length).trim() : "";
+          wrapSegs([S(headText, C.t1)], width - 4).forEach((l, k) => row([S(k ? "  " : "✕ ", C.del), ...l]));
+          if (rest) wrapSegs([S(rest, C.t3)], width - 6).forEach((l, k) => row([S(k ? "  " : "⎿ ", C.t4), ...l], { indent: 2 }));
+          row();
+          break;
+        }
+        // 键值清单（/status 之类）：一行“键\t值”，键灰、值亮，按显示宽度对齐
+        const kv = e.text.split("\n");
+        if (kv.length > 1 && kv.every((l) => !l || l.includes("\t"))) {
+          gap();
+          const kw = Math.max(...kv.map((l) => textWidth(l.split("\t")[0] ?? ""))) + 3;
+          kv.forEach((l) => {
+            if (!l) { row(); return; }
+            const [k, ...v] = l.split("\t");
+            const val = v.join("\t");
+            const pad = " ".repeat(Math.max(1, kw - textWidth(k!)));
+            const vs: Seg[] = val.startsWith("!") ? [S(val.slice(1), C.ac)] : [S(val, C.t1)];
+            wrapSegs(vs, Math.max(10, width - 4 - kw)).forEach((w2, j) => row([S(j ? " ".repeat(kw) : k! + pad, C.t3), ...w2], { indent: 2 }));
+          });
+          row();
+          break;
+        }
+        const lines = wrapSegs([S(e.text, C.t3)], width - 4);
+        lines.forEach((l, k) => row([S(k ? "  " : "· ", C.t4), ...l]));
         break;
       }
       case "plan": {
@@ -150,16 +177,19 @@ function thinkRows(row: (s?: Seg[], o?: Omit<Row, "segs">) => void, e: StepEntry
   const { now } = m;
   const lines = e.thought.filter((l) => l.trim());
   if (!e.done) {
-    row([], { live: { title: e.title || "正在思考", age: (now - e.titleAt) / 1000, secs: (now - e.startedAt) / 1000 } });
-    const shown = lines.slice(-4);
-    shown.forEach((l, j) => {
-      const age = shown.length - 1 - j; // 越旧越暗
-      const fg = age === 0 ? C.t3 : age === 1 ? mix(C.t3, C.t4, 0.6) : C.t4;
-      row([S("│ ", C.t4), S(truncate(l, width - 8), fg)], { indent: 2 });
-    });
+    // 进行中：一行会变的短标题（内核把每行思考浓缩成的那句）+ 下面淡淡露最近两行原文；ctrl+o 展开看全部原文
+    row([], { live: { title: e.title || "正在思考", age: (now - e.titleAt) / 1000, secs: (now - e.startedAt) / 1000, ...(!m.detail && lines.length > 2 ? { hint: "ctrl+o 原文" } : {}) } });
+    if (m.detail) {
+      lines.forEach((l) => wrapSegs([S(l, C.t3)], width - 6).forEach((w2, k) => row([S(k ? "  " : "│ ", C.t4), ...w2], { indent: 2 })));
+      return;
+    }
+    const shown = lines.slice(-2);
+    shown.forEach((l, j) => row([S("│ ", C.t4), S(truncate(l, width - 8), j === shown.length - 1 ? C.t3 : C.t4)], { indent: 2 }));
     return;
   }
-  const last = lines[lines.length - 1] ?? "";
+  // 收起后的一行：思考过程中最后那个短标题（内核把每行思考浓缩成的那句），没有才退回最后一行原文
+  const t = e.title && !/^(正在思考|连接中断)/.test(e.title) ? e.title : "";
+  const last = t || (lines[lines.length - 1] ?? "");
   const secs = (e.done.durationMs / 1000).toFixed(1);
   if (!m.detail) {
     const head: Seg[] = [S("✻ ", C.t3), S(`思考 ${secs}s`, C.t3)];
@@ -335,7 +365,8 @@ export function renderRows(g: Grid, R: Row[], x0: number, yTop: number, yBottom:
     if (r.live) {
       g.put(x, y, spin(m.t), { fg: C.ac });
       const ex = liveTitle(g, x + 2, y, r.live.title, Math.max(0, r.live.age), m.t, x0 + w - 10);
-      g.put(ex + 2, y, r.live.secs.toFixed(1) + "s", { fg: C.t4 });
+      const sx = g.put(ex + 2, y, r.live.secs.toFixed(1) + "s", { fg: C.t4 });
+      if (r.live.hint) g.put(sx + 3, y, r.live.hint, { fg: C.t4 }, x0 + w);
       continue;
     }
     g.puts(x, y, r.segs ?? [], x0 + w);

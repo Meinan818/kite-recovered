@@ -5,6 +5,10 @@
 - 真模型：设 `DEEPSEEK_API_KEY`（或 `KITE_PROVIDER/KITE_BASE_URL/KITE_API_KEY/KITE_MODEL/KITE_KIND`），`npx tsx apps/cli/src/main.tsx "第一句话"`
 
 ## 画法
+配色：黑白灰五级 + 唯一点缀色螃蟹橙 #e0825f（绿/红只给 diff 和测试结果数字）。默认整屏涂自己的底色 #0e0e11，
+不依赖终端配色（Windows PowerShell 蓝底、One Half Light 等浅色主题下照样看得清）；想用终端自己的底色/透明背景设 `KITE_BG=terminal`。
+不支持真彩色的终端回退 256 色，按“最近色”换算（灰保持灰，不会像 chalk 默认换算那样把深灰变藏青）。
+窄于 100 列或矮于 30 行不画小家伙，把位置让给对话；窄于 110 列自动收起侧栏。
 整屏每一帧都先画进 cols×rows 的字符网格（`grid.ts`），再按行合并成带真彩色的字符串：
 真终端里按行增量直写（`screen/writer.ts`，只重写变化的行 + 同步输出标记，Windows Terminal 下不闪），
 测试里交给 Ink 渲染（ink-testing-library 读得到）。Ink 负责键盘、备用屏幕（alternateScreen）进出和退出清理。
@@ -25,6 +29,8 @@
 | `app.tsx` | 接线：订阅内核、键盘 → 指令、视图开关 |
 | `demo.ts` | 演示用假模型（剧本同设计稿视频）+ 临时项目 + 放慢的工具表 |
 | `config.ts` / `slash.ts` / `mentions.ts` | 配置、斜杠命令、@引用文件 |
+| `danger.ts` | 审批时给命令定级：危险（删东西/强推/reset --hard/灾难清单）→ 暖色面板 + “危险”标签 + 默认选拒绝；值得留意（联网/装包/越界）→ 标一行原因 |
+| `status.ts` | /status 一屏状态（模型、目录/分支、权限、沙箱、上下文、缓存、速度、用量） |
 | `main.tsx` | 入口 |
 
 ## 按键
@@ -51,7 +57,7 @@ ctrl+b 收起/放回侧栏（终端窄于 110 列自动收起）· ctrl+t 计划
   key 从 config 的 `apiKey`/`apiKeyEnv` 或环境变量读，只进请求头。
 
 ## 斜杠命令
-输入 `/` 会列出并联想，Tab 补全：/help /model /effort /permission /clear /diff /undo /commit /exit。
+输入 `/` 会列出并联想，Tab 补全：/help /status /model /effort /permission /clear /diff /undo /commit /exit 等（/help 看全部）。
 
 ## 会话与引用
 - 每个回合结束自动存到 `~/.kite/sessions/<id>.json`（`KITE_HOME` 可改位置；演示模式不存）。

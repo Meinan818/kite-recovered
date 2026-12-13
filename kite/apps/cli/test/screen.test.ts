@@ -117,6 +117,19 @@ test("Grid → ANSI：真彩色上色、行尾空白去掉；无色模式就是�
   assert.equal(textWidth("中文ab"), 6);
 });
 
+test("256 色回退：深灰不变藏青、橙取最近色，按 38;5 / 48;5 输出", async () => {
+  const { nearest256, C } = await import("../src/theme.ts");
+  assert.equal(nearest256(C.slab2), 234); // chalk 会给 17（藏青）
+  assert.equal(nearest256(C.ac), 173);    // chalk 会给 174（粉）
+  for (const c of [C.t1, C.t2, C.t3, C.t4, C.t5, C.slab, C.bg]) assert.ok(nearest256(c) >= 232, `${c} 应落在灰阶`);
+  const g = new Grid(10, 1);
+  g.put(0, 0, "ab", { fg: C.ac, bg: C.slab2 });
+  const l = toAnsiLines(g, makeChalk(2))[0]!;
+  assert.match(l, /\x1b\[38;5;173m/);
+  assert.match(l, /\x1b\[48;5;234m/);
+  assert.doesNotMatch(l, /38;2;/);
+});
+
 test("项目信息：非 git 目录也能读出文件数和语言；相对时间", async () => {
   const { mkdtemp, writeFile } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");

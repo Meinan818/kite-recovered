@@ -93,6 +93,8 @@ export interface UiState {
   lastSeq: number;
   /** 本回合结束的时刻（小家伙“跳起庆祝”动画用） */
   finishedAt?: number;
+  /** 上一回合怎么结束的（状态行：全部完成 / 出错停下 / 已中断） */
+  lastEnd?: "done" | "interrupted" | "error";
   /** 当前计划 */
   plan: PlanItem[];
   /** 流式输出流水：每段思考/回答文字估成 token 数，按时刻记下（速度图 = 单位时间的 token） */
@@ -427,7 +429,7 @@ export function reduce(s: UiState, e: KiteEvent): UiState {
           ...(tests !== undefined ? { tests } : {}), tools: t.read + t.search + t.edit + t.run,
         });
       }
-      return { ...s, entries, busy: false, approval: undefined, finishedAt: e.at };
+      return { ...s, entries, busy: false, approval: undefined, finishedAt: e.at, lastEnd: e.reason };
     }
     // 后台子 agent：先用一行提示表示（完整卡片留给后续界面）
     case "agent.started":

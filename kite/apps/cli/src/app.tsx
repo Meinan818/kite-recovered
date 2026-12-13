@@ -15,6 +15,8 @@ import { FrameWriter, type FrameOut } from "./screen/writer.ts";
 import { decideSend, formatGoal, formatSkills, withSkillsAppendix, SANDBOX_LABEL, type SkillInfo } from "./extras.ts";
 import { discoverSkillsSafe, formatMcpStatus, runWorktree, type McpStatus } from "./mcp.ts";
 import { formatResumeList, pickResume, resumeEntries } from "./sessions.ts";
+import { commandRisk } from "./danger.ts";
+import { formatStatus } from "./status.ts";
 
 const EFFORTS: Effort[] = ["off", "low", "high", "max"];
 
@@ -48,6 +50,8 @@ export interface AppProps {
   /** 模型上下文窗口（侧栏显示用） */
   contextLimit?: number;
   version?: string;
+  /** 整屏涂 Kite 自己的底色；不给就看环境变量 KITE_BG（=terminal 时不涂） */
+  paintBg?: boolean;
   /** 颜色等级，不给就自动检测 */
   colorLevel?: 0 | 1 | 2 | 3;
   /** 给了就绕过 Ink 的文字排版，按行增量直写这个输出（真终端用，快很多）；不给就交给 Ink 画（测试用） */
@@ -123,6 +127,8 @@ export function App(props: AppProps) {
   /** 本会话建的 worktree 路径（/worktree merge|discard 不带参数时用它） */
   const worktreeRef = useRef<string | undefined>(undefined);
   const chalk = useMemo(() => makeChalk(props.colorLevel), [props.colorLevel]);
+  // 整屏涂自己的底色（不依赖终端配色，浅色/蓝底主题也看得清）；KITE_BG=terminal 用回终端底色
+  const paintBg = props.paintBg ?? process.env.KITE_BG !== "terminal";
   // 连按方向键时界面还没来得及刷新，所以档位用 ref 同步记着，避免按两下只动一格
   const effortRef = useRef<Effort>(props.effort);
   effortRef.current = state.effort;
@@ -148,7 +154,8 @@ export function App(props: AppProps) {
       if (e.type === "checkpoints.updated") checkpointsRef.current = e.checkpoints;
       // 回合结束刷新检查点清单（本回合开始建的那个要能立刻 /rewind）
       if (e.type === "turn.finished") void kernel.handle({ type: "checkpoint.list", sessionId: e.sessionId });
-      if (e.type === "approval.request") setApprovalSel(0);
+      // 危险命令默认选中“拒绝”（回车不会手滑放行）；其余默认“允许这一次”
+      if (e.type === "approval.request") setApprovalSel(commandRisk(e.command, cwdRef.current)?.level === "danger" ? 2 : 0);
       if (e.type === "turn.finished") refreshProject();
       // 回合结束：等内核真正收尾（历史写完）再存盘；存盘失败不打断使用，只提示一次
       if (e.type === "turn.finished" && props.store && props.autosave !== false) {
@@ -261,6 +268,8 @@ export function App(props: AppProps) {
       case "resume": void doResume(r.target); break;
       case "clear": dispatch({ type: "clear" }); break;
       case "usage": say(formatUsage(state)); break;
+      case "status": say(formatStatus({ state, modelLabel: props.modelLabel ?? state.model?.model ?? props.model.model, version: props.version ?? "0.0.1",
+        ...(project ? { project } : {}), ...(props.contextLimit ? { contextLimit: props.contextLimit } : {}), skills: skillsRef.current?.length ?? 0, shared: props.autosave === false })); break;
       case "toggle-diff": setShowDiff((v) => !v); break;
       case "undo": cmd({ type: "changes.revert", sessionId: sid }); break;
       case "compact":
@@ -424,7 +433,7 @@ export function App(props: AppProps) {
   };
   void phaseOf;
   let lines: string[];
-  try { lines = toAnsiLines(drawScreen(model), chalk); }
+  try { lines = toAnsiLines(drawScreen(model), chalk, paintBg); }
   catch (err) {
     // 画面代码出错时不让整个 CLI 崩掉：显示错误，按键照常可用（还能 ctrl+c 退出、esc 打断）
     lines = Array.from({ length: rows }, (_, i) => (i === 1 ? `  界面绘制出错：${err instanceof Error ? err.message : String(err)}（ctrl+b / ctrl+o 切换视图可能恢复，ctrl+c 退出）` : ""));
