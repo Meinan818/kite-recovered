@@ -13,13 +13,16 @@ import { Icon, Canvas } from "./ui.tsx";
 import { layers } from "./overlay.ts";
 import { usePresence } from "./Menu.tsx";
 import { Toggle, Seg, Dropdown, Btn, Keys } from "./controls.tsx";
-import { SECTIONS, ROWS, SHORTCUTS, KITE_VERSION, searchSettings, highlight, sectionLabel, engineNote, codexWhereNote, type SectionId, type RowMeta, type UiPrefs, type ModelRef, type EngineStatusView } from "./settingsModel.ts";
-import { ACCESS_INFO, ACCESS_ORDER, type Access } from "./access.ts";
+import { SECTIONS, ROWS, SHORTCUTS, KITE_VERSION, searchSettings, highlight, sectionLabel, sectionLede, SEARCH_SUGGEST, engineNote, codexWhereNote, type SectionId, type RowMeta, type UiPrefs, type ModelRef, type EngineStatusView } from "./settingsModel.ts";
+import { ACCESS_INFO, ACCESS_ORDER, ACCESS_ICON, type Access } from "./access.ts";
 import { QuickKey } from "./ModelService.tsx";
 import { ProviderManager, CREDITS } from "./Setup.tsx";
 import { drawMiniPreview, MINI_PREVIEW } from "./PetSettings.tsx";
 import type { PetPrefs } from "./pets.ts";
+import { drawCrabArt } from "./pixels.ts";
 import type { ThemeName } from "./theme.ts";
+
+const NO_DEPS: readonly unknown[] = [];
 
 export interface SettingsProps {
   open: boolean;
@@ -135,7 +138,16 @@ export function Settings(p: SettingsProps) {
         {hits ? (
           <div className="kset-body" key={"q"}>
             <h1>搜索“{q.trim()}”</h1>
-            {!hits.rows.size && <div className="kset-empty">没有匹配的设置。试试“模型”“雪”“快捷键”。</div>}
+            {!hits.rows.size && (
+              <div className="kset-empty">
+                <Canvas className="kset-empty-art" w={52} h={36} draw={drawCrabArt} deps={NO_DEPS} />
+                <div className="kset-empty-t">没找到“{q.trim()}”相关的设置</div>
+                <div className="kset-empty-d">换个说法试试，或者点一个常用的：</div>
+                <div className="kset-sugs">
+                  {SEARCH_SUGGEST.map((w) => <button type="button" key={w} className="kset-sug" onClick={() => { setQ(w); search.current?.focus(); }}>{w}</button>)}
+                </div>
+              </div>
+            )}
             {SECTIONS.filter((s) => hits.sections.has(s.id)).map((s) => (
               <Section key={s.id} p={pe} rows={rowsOf(s.id)} q={q} title={s.label} onGo={() => { setQ(""); setSec(s.id); }} />
             ))}
@@ -143,6 +155,7 @@ export function Settings(p: SettingsProps) {
         ) : (
           <div className="kset-body" key={sec}>
             <h1>{sectionLabel(sec)}</h1>
+            <p className="kset-lede">{sectionLede(sec)}</p>
             <Section p={pe} rows={rowsOf(sec)} q="" />
           </div>
         )}
@@ -245,8 +258,9 @@ function control(id: string, p: SettingsProps): { ctl?: ReactNode; below?: React
           <div className="kacc" role="radiogroup" aria-label="权限">
             {ACCESS_ORDER.map((a) => (
               <button type="button" key={a} role="radio" aria-checked={a === p.access} disabled={!p.canSetAccess} className={"kacc-o" + (a === p.access ? " on" : "") + (a === "full" ? " risky" : "")} onClick={() => p.onAccess(a)}>
-                <span className="kacc-dot" />
+                <span className="kacc-ic"><Icon name={ACCESS_ICON[a]} size={16} color="currentColor" /></span>
                 <span className="kacc-tx"><b>{ACCESS_INFO[a].label}{a === "auto" ? "（默认）" : ""}</b><small>{ACCESS_INFO[a].desc}</small></span>
+                <span className="kacc-ck">{a === p.access && <Icon name="checkLine" size={14} color="currentColor" />}</span>
               </button>
             ))}
           </div>

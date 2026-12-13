@@ -33,7 +33,7 @@ export function usePresence<T>(value: T | undefined | false | null, ms: number):
   return [last.current, closing || last.current !== undefined];
 }
 
-export interface MenuItem { id: string; label: string; icon?: IconName; sub?: string; checked?: boolean; danger?: boolean; kbd?: string; run: () => void }
+export interface MenuItem { id: string; label: string; icon?: IconName; sub?: string; checked?: boolean; danger?: boolean; /** 说明文字用橙色（有风险的选项，如“完全访问”） */ warn?: boolean; kbd?: string; run: () => void }
 export type MenuEntry = MenuItem | "sep";
 
 let seq = 0;
@@ -135,7 +135,7 @@ export function Menu({ open, anchor, at, avoid, items, title, prefer = "down", a
         const j = ++k;
         return (
           <button key={it.id} ref={(el) => { btns.current[j] = el; }} role="menuitemradio" aria-checked={it.checked ?? false} tabIndex={j === sel ? 0 : -1}
-            className={"km-item" + (j === sel ? " hl" : "") + (it.danger ? " danger" : "") + (it.sub ? " two" : "")}
+            className={"km-item" + (j === sel ? " hl" : "") + (it.danger ? " danger" : "") + (it.warn ? " warn" : "") + (it.checked ? " on" : "") + (it.sub ? " two" : "")}
             onPointerMove={() => { if (sel !== j) setSel(j); }}
             onClick={() => { it.run(); close.current(); }}>
             <span className="km-ic">{it.icon && <Icon name={it.icon} size={16} color="currentColor" />}</span>

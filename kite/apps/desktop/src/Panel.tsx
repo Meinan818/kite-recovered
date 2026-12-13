@@ -126,21 +126,43 @@ function HomeView({ tree, changes, onOpenFile, onTab }: Pick<PanelProps, "tree" 
   const hits = q.trim() ? files.filter((p) => p.toLowerCase().includes(q.trim().toLowerCase())).slice(0, 60) : [];
   return (
     <div className="phome">
-      <div className="phsearch"><Icon name="search" size={15} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索文件" spellCheck={false} /></div>
+      <div className="phsearch"><Icon name="search" size={16} color="currentColor" /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索文件" spellCheck={false} /></div>
       {q.trim() ? (
         <div className="phtree">
-          {hits.map((p) => <button key={p} className="phfile" onClick={() => onOpenFile?.(p)} title={p}><Icon name="file" size={12} /><span>{basename(p)}</span><em>{p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : ""}</em></button>)}
+          {hits.map((p) => <button key={p} className="phfile" onClick={() => onOpenFile?.(p)} title={p}><Icon name="file" size={16} color="currentColor" /><span>{basename(p)}</span><em>{p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : ""}</em></button>)}
           {!hits.length && <div className="mute" style={{ padding: "10px 4px", fontSize: 12 }}>没有匹配的文件</div>}
         </div>
       ) : (
         <>
           <div className="phhead">打开</div>
-          <div className="phcards">
-            <button onClick={() => onTab(3)}><Icon name="term" size={16} /><span>终端</span><em>在这里跑命令</em></button>
-            <button onClick={() => onTab(0)}><Icon name="folder" size={16} /><span>文件</span><em>{files.length} 个文件</em></button>
-            <button onClick={() => onTab(2)}><Icon name="diff" size={16} /><span>改动</span><em>{changes.length ? `${changes.length} 个文件` : "暂无改动"}</em></button>
-            <button onClick={() => onTab(5)}><Icon name="branch" size={16} /><span>并行</span><em>git worktree 任务</em></button>
+          <div className="phrows">
+            <button onClick={() => onTab(3)}><Icon name="term" size={16} color="currentColor" /><span>终端</span><em>在这里跑命令</em></button>
+            <button onClick={() => onTab(0)}><Icon name="folder" size={16} color="currentColor" /><span>文件</span><em>{files.length} 个文件</em></button>
+            <button onClick={() => onTab(2)}><Icon name="diff" size={16} color="currentColor" /><span>改动</span><em>{changes.length ? `${changes.length} 个文件` : "暂无改动"}</em></button>
+            <button onClick={() => onTab(5)}><Icon name="branch" size={16} color="currentColor" /><span>并行</span><em>git worktree 任务</em></button>
           </div>
+          {/* 空处补真内容：有改动列改动的文件，没有就列项目里的前几个文件（点开即看） */}
+          {(() => {
+            const changed = changes.map((c) => c.path);
+            const list = (changed.length ? changed : files).slice(0, 8);
+            if (!list.length) return null;
+            return (
+              <>
+                <div className="phhead">{changed.length ? "这次改到的文件" : "项目文件"}</div>
+                <div className="phtree">
+                  {list.map((p, i) => {
+                    const c = changes.find((x) => x.path === p);
+                    return (
+                      <button key={p} className="phfile kenter" style={{ animationDelay: `${Math.min(i, 5) * 20}ms` }} onClick={() => onOpenFile?.(p)} title={p}>
+                        <Icon name="file" size={16} color="currentColor" /><span>{basename(p)}</span>
+                        {c ? <em className="phcnt"><b className="add">+{c.added}</b> <b className="del">−{c.removed}</b></em> : <em>{p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : ""}</em>}
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            );
+          })()}
         </>
       )}
     </div>

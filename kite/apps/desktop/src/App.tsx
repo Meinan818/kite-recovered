@@ -38,7 +38,8 @@ import { layers, routeKey, pushToast, type ToastItem } from "./overlay.ts";
 import { Menu, Dialog, usePresence, type MenuEntry } from "./Menu.tsx";
 import { Toasts } from "./Toast.tsx";
 import { openSessionUrl, switchProjectUrl, stripSetupParam, sessionCreateCommand, forkSessionBody, pickModel as chooseModel, urlModel, parseLastModel } from "./nav.ts";
-import { ACCESS_INFO, ACCESS_ORDER, accessOf, type Access } from "./access.ts";
+import { ACCESS_INFO, ACCESS_ORDER, ACCESS_ICON, accessOf, type Access } from "./access.ts";
+import { connBanner } from "./banner.ts";
 import { turnFiles, composeReview, type ReviewComment } from "./review.ts";
 import { readImageFiles, type Attachment } from "./attach.ts";
 import { decideSend, normalizeSkills, withSkillsAppendix, GOAL_STATUS_LABEL } from "./extras.ts";
@@ -1193,7 +1194,7 @@ export function App() {
   const tree = DEMO ? DEMO_WORKSPACE.tree : realTree;
   /** 发送键禁用原因（undefined = 可发）：连不上内核 / 没模型 / 还在连 */
   const sendOff: string | undefined = DEMO ? undefined
-    : conn.state === "down" ? "连不上内核，消息发不出去"
+    : conn.state === "down" ? "连上内核后就能发消息"
     : modelList !== null && modelList.length === 0 ? "还没配置模型：先在设置里填 API key"
     : conn.state === "connecting" ? "正在连接内核…" : undefined;
   const ph = sendOff && !busy ? sendOff : s.approval ? "等你批准：1/2/3 选择 · 也可以继续打字，回车作为补充说明发出" : busy ? "正在干活…回车改向，Alt+回车排队" : done ? "提出后续要求…" : "描述你想做的事，@ 引用文件，/ 调用命令";
@@ -1298,7 +1299,7 @@ export function App() {
               </>}
               <div className="grow" />
             </div>
-            <button className="sfoot" title="设置（Ctrl+,）" onClick={(e) => { e.stopPropagation(); openSettings(); }}><Icon name="gear" size={16} color="currentColor" />设置</button>
+            <button className="sfoot" title="设置（Ctrl+,）" onClick={(e) => { e.stopPropagation(); openSettings(); }}><Icon name="gear" size={16} color="currentColor" />设置<span className="kbd">Ctrl ,</span></button>
           </div>
         </aside>
 
@@ -1397,7 +1398,7 @@ export function App() {
             {!DEMO && conn.state === "down" && (
               <div className="banner err" role="alert">
                 <Icon name="warning" size={14} color={THEME.del} />
-                <span className="bmsg">连不上内核，消息发不出去<small>{conn.err}{params.get("server") ? "" : "。请先运行 kite serve，并在地址栏带上它打印的 ?token="}</small></span>
+                {(() => { const b = connBanner(conn.err, !!params.get("server")); return <span className="bmsg">{b.title}{b.detail && <small>{b.detail}</small>}</span>; })()}
                 <button className="pri" onClick={() => retryRef.current()}>重试</button>
               </div>
             )}
@@ -1530,7 +1531,7 @@ export function App() {
                   onKeyDown={(e) => { if (!accessOpen && (e.key === "ArrowUp" || e.key === "ArrowDown")) { e.preventDefault(); e.stopPropagation(); setAccessOpen(true); } }}><Icon name="lock" size={11} />{ACCESS_INFO[access].label}<Icon name="caretD" size={10} color="currentColor" /></button>
                 {/* 统一菜单：Esc 只关菜单（审批在等时也绝不当成“拒绝”），↑↓ Enter 可达，点外面关；等审批时从审批卡上沿往上开，不盖住它 */}
                 <Menu open={accessOpen} anchor={accessBtn.current} avoid={s.approval ? apprRef.current : null} prefer="up" className="accessmenu2" width={300} onClose={() => setAccessOpen(false)}
-                  items={ACCESS_ORDER.map((a) => ({ id: a, label: ACCESS_INFO[a].label + (a === "auto" ? "（默认）" : ""), sub: ACCESS_INFO[a].desc, checked: a === access, run: () => setAccess(a) }))} />
+                  items={ACCESS_ORDER.map((a) => ({ id: a, icon: ACCESS_ICON[a], label: ACCESS_INFO[a].label + (a === "auto" ? "（默认）" : ""), sub: ACCESS_INFO[a].desc, warn: a === "full", checked: a === access, run: () => setAccess(a) }))} />
               </span>{branch && <span className="fx"><Icon name="branch" size={11} />{branch}</span>}
             </div>
           </div>

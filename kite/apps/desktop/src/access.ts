@@ -7,6 +7,7 @@
  *   完全访问  = full-access + full-auto  都不问（灾难命令仍拒）
  */
 import type { PermissionMode, SandboxMode } from "@kite/protocol";
+import type { IconName } from "./icons.ts";
 
 export type Access = "read-only" | "ask" | "auto" | "full";
 export const ACCESS_ORDER: Access[] = ["read-only", "ask", "auto", "full"];
@@ -18,6 +19,9 @@ export const ACCESS_INFO: Record<Access, { label: string; desc: string; permissi
   auto: { label: "自动", desc: "工作区内改文件、跑命令直接做；写工作区外、联网、动 .git 时才问", permission: "full-auto", sandbox: "workspace-write" },
   full: { label: "完全访问", desc: "不再询问，可以改工作区外、联网（灾难命令仍会拒绝）", permission: "full-auto", sandbox: "full-access" },
 };
+
+/** 每档一个 Phosphor Fill 图标（权限菜单、设置页共用）：看 → 先问 → 直接做 → 不设限 */
+export const ACCESS_ICON: Record<Access, IconName> = { "read-only": "eye", ask: "shield", auto: "lightning", full: "globe" };
 
 /** 内核两个 dial 的组合 → 下拉显示哪一档（旧档 auto-edit 归到“请求批准”，因为跑命令仍要问） */
 export function accessOf(permission: PermissionMode, sandbox: SandboxMode): Access {

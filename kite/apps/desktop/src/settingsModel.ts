@@ -9,14 +9,17 @@ import type { IconName } from "./icons.ts";
 export const KITE_VERSION = "0.0.1";
 
 export type SectionId = "general" | "models" | "access" | "appearance" | "keys" | "about";
-export const SECTIONS: { id: SectionId; label: string; icon: IconName }[] = [
-  { id: "general", label: "通用", icon: "sliders" },
-  { id: "models", label: "模型与引擎", icon: "model" },
-  { id: "access", label: "权限", icon: "shield" },
-  { id: "appearance", label: "外观与桌宠", icon: "palette" },
-  { id: "keys", label: "快捷键", icon: "keyboard" },
-  { id: "about", label: "关于", icon: "info" },
+export const SECTIONS: { id: SectionId; label: string; icon: IconName; lede: string }[] = [
+  { id: "general", label: "通用", icon: "sliders", lede: "项目文件夹和输入习惯。改了立刻生效，不用点保存。" },
+  { id: "models", label: "模型与引擎", icon: "model", lede: "Kite 用哪个模型、走哪套内核干活。换引擎从下一个新会话起生效。" },
+  { id: "access", label: "权限", icon: "shield", lede: "Kite 改文件、跑命令前要不要先问你。输入框底栏也能随时切。" },
+  { id: "appearance", label: "外观与桌宠", icon: "palette", lede: "深浅色、季节感氛围，和趴在输入框上的那几只小家伙。" },
+  { id: "keys", label: "快捷键", icon: "keyboard", lede: "常用操作都有键。在这里搜按键名也能找到。" },
+  { id: "about", label: "关于", icon: "info", lede: "版本、开源许可和数据放在哪。" },
 ];
+/** 搜索没结果时给的建议词（点一下就搜） */
+export const SEARCH_SUGGEST = ["模型", "权限", "雪", "桌宠", "快捷键"] as const;
+export const sectionLede = (id: SectionId) => SECTIONS.find((x) => x.id === id)?.lede ?? "";
 export const sectionLabel = (id: SectionId) => SECTIONS.find((x) => x.id === id)?.label ?? id;
 export const isSection = (v: unknown): v is SectionId => SECTIONS.some((x) => x.id === v);
 
