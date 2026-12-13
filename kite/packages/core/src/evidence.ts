@@ -102,7 +102,7 @@ export class EvidenceTracker {
   summaryNotice(): string | undefined {
     const st = this.status();
     if (st === "unverified") return `⚠ 本回合改了 ${this.codeFiles.size} 个代码文件，但没有跑过测试/类型检查/构建，结果未经验证。`;
-    if (st === "failed") return `⚠ 本回合改了 ${this.codeFiles.size} 个代码文件，最近一次验证没通过（${this.lastVerif!.command}），结果不可信。`;
+    if (st === "failed") return `⚠ 本回合改了 ${this.codeFiles.size} 个代码文件，最近一次验证（${this.lastVerif!.command}）没通过。若回答里已说明是预期内的失败可忽略；否则别当成已完成。`;
     return undefined;
   }
 }
