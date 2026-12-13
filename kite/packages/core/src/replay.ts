@@ -43,6 +43,7 @@ import { createDefaultRegistry } from "@kite/tools";
 import type { Effort, KiteEvent, ModelRef, PermissionMode, PlanItem, SandboxMode, SessionMode } from "@kite/protocol";
 import { runTurn, type Draft } from "./agent.ts";
 import { newSession, type Session } from "./session.ts";
+import { isTurnStartMessage } from "./fork.ts";
 
 export const EVENT_LOG_VERSION = 1;
 
@@ -98,6 +99,8 @@ export class EventRecorder {
   private readonly s: Session;
   constructor(dir: string, s: Session) {
     this.s = s;
+    // 恢复的会话接着已有回合编号（同一文件里回合序号不重复；readEventLog/replay 按序号找回合）
+    this.turns = s.messages.filter((m) => m.role === "user" && isTurnStartMessage(m)).length;
     this.file = join(dir, `${s.id.replace(/[^A-Za-z0-9._-]/g, "_")}.jsonl`);
     try { mkdirSync(dir, { recursive: true }); } catch { this.broken = true; }
     this.write({ kind: "session", v: EVENT_LOG_VERSION, sessionId: s.id, cwd: s.cwd, at: Date.now(), settings: settingsOf(s) });

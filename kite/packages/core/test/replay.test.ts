@@ -226,3 +226,20 @@ test("normalizeEvents：子 agent 转来的事件（agent.* 与带 agentId 的�
   assert.equal(n.length, 1);
   assert.equal(n[0]!.description, "运行命令 ls");
 });
+
+test("恢复的会话接着写同一个日志：回合序号接着编（不从 0 重来），读回来按序号找得到", async () => {
+  const say = (t: string): StreamEvent[] => [{ type: "text", text: t }, done("end")];
+  const rec = await record([say("一"), say("二")], ["第一句", "第二句"]);
+  const logDir = path.dirname(rec.file);
+  // 新内核（像重启后）恢复这个会话：用日志里的历史拼一份最小快照
+  const k = new Kernel({ providers: { fake: scripted([]) }, eventLogDir: logDir, checkpoints: false, subagents: false });
+  const log = readEventLog(rec.file);
+  const msgs = [...log.turns[1]!.historyBefore, { role: "user" as const, content: "第二句" }, { role: "assistant" as const, content: "二" }];
+  k.restore({ id: rec.sessionId, cwd: rec.cwd, model: { provider: "fake", model: "m" }, effort: "high", permission: "ask", messages: msgs, savedAt: Date.now(), title: "t" } as never);
+  await k.handle({ type: "message.send", sessionId: rec.sessionId, text: "第三句" });
+  await k.idle(rec.sessionId);
+  k.flushEventLogs();
+  const log2 = readEventLog(rec.file);
+  assert.deepEqual(log2.turns.map((t) => [t.index, t.text]), [[0, "第一句"], [1, "第二句"], [2, "第三句"]]);
+  assert.equal(log2.turns[2]!.historyBefore.filter((m) => m.role === "user").length, 2);
+});

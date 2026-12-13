@@ -45,7 +45,8 @@ test("ctrl+b 收起侧栏、ctrl+t 计划面板、ctrl+o 展开详情；窄终�
   try {
     await until(() => app.lastFrame(), /描述你想做的事/);
     app.stdin.write("修一下"); await new Promise((r) => setTimeout(r, 60)); app.stdin.write("\r");
-    await until(() => app.lastFrame(), /全部完成/);
+    // 演示整回合（全自动，按 30ms/词流式）本身就要 ~15s：CI 的 Windows 机器和本机重负载下常卡在最后一句回答上超时，给足 45s
+    await until(() => app.lastFrame(), /全部完成/, 45_000);
     assert.match(app.lastFrame()!, /输出速度/);
     app.stdin.write("\u0002");
     await until(() => app.lastFrame(), /^(?![\s\S]*输出速度)/);
