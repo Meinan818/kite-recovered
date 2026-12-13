@@ -136,13 +136,13 @@ export function demoScript(): DemoRun {
   for (let i = 0; i < ANSWER.length; i++) { if (ANSWER[i] === "`" && i + 1 < ANSWER.length) { parts.push(ANSWER.slice(i, i + 2)); i++; } else parts.push(ANSWER[i]!); }
   parts.forEach((x, i) => A(1.6 + ((i + 1) / parts.length) * 2.0, { type: "answer.delta", turnId: "t1", text: x }));
   A(3.75, { type: "usage", tokensPerSecond: 109.7, cacheHitRate: 0.86, contextUsed: 8960, contextLimit: 128000 });
-  A(3.8, { type: "turn.finished", turnId: "t1", reason: "done" });
+  A(3.8, { type: "turn.finished", turnId: "t1", reason: "done", summary: { reads: 3, edits: 2, verification: "verified", verifyCommand: "npm test", durationMs: 10_400 } });
   // —— 拒绝之后 ——
   const D = (t: number, e: Ev) => denied.push({ at: t, e });
   D(0.05, { type: "step.finished", stepId: "s4", summary: "没有运行 `npm test`（你拒绝了）", ok: false, durationMs: 0 });
   const no = "好的，没有运行测试。改动已经保存，你可以稍后自己跑 `npm test` 验证。";
   chunks(no).forEach((x, i, a) => D(0.2 + ((i + 1) / a.length) * 1.0, { type: "answer.delta", turnId: "t1", text: x }));
-  D(1.3, { type: "turn.finished", turnId: "t1", reason: "done" });
+  D(1.3, { type: "turn.finished", turnId: "t1", reason: "done", summary: { reads: 3, edits: 2, verification: "unverified", durationMs: 8_100 } });
   // 用量：干活时每 0.1 秒刷新一次
   for (let k = 0; k <= 68; k++) {
     const t = k * 0.1, abs = t + 3.2;

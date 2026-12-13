@@ -5,7 +5,7 @@
  * 默认连本机共享后台服务（会话在服务里，其他终端/桌面能看到）；--standalone 用进程内私有内核。
  */
 import type { KernelLike } from "@kite/core";
-import { normalizeEffort, type KiteEvent, type ModelRef, type Effort, type PermissionMode } from "@kite/protocol";
+import { normalizeEffort, normalizeTurnSummary, turnSummaryLine, type KiteEvent, type ModelRef, type Effort, type PermissionMode } from "@kite/protocol";
 
 export interface ExecArgs { prompt: string; json: boolean; effort: Effort; permission: PermissionMode; cwd: string; model?: string; demo: boolean; standalone: boolean }
 
@@ -43,7 +43,13 @@ export async function runExec(kernel: KernelLike, model: ModelRef, a: ExecArgs, 
         if (!a.json) err(`已拒绝需要确认的操作：${e.description}（加 --full-auto 可放行）\n`);
         void kernel.handle({ type: "approval.reply", sessionId: sid, approvalId: e.approvalId, allow: false });
         break;
-      case "turn.finished": if (e.reason !== "done") { code = 1; if (e.error && !a.json) err(`失败：${e.error}\n`); } break;
+      case "turn.finished": {
+        if (e.reason !== "done") { code = 1; if (e.error && !a.json) err(`失败：${e.error}\n`); }
+        // 回合尾一行：读 3 · 改 2 · ✓ 已验证 · 12s（过程信息，写 stderr）
+        const sum = normalizeTurnSummary(e.summary);
+        if (sum && !a.json) err(`${turnSummaryLine(sum)}\n`);
+        break;
+      }
     }
   });
   const r = await kernel.handle({ type: "session.create", cwd: a.cwd, model, effort: a.effort });

@@ -18,7 +18,8 @@ import { sandboxDecision } from "./sandbox.ts";
 import { STUCK_SAME_CALL, STUCK_SAME_ERROR } from "./goal.ts";
 import { LoopGuard } from "./loop-guard.ts";
 import { pruneStaleToolResults, isContextOverflowError, PRUNE_HARD } from "./prune.ts";
-import { EvidenceTracker, type Verification } from "./evidence.ts";
+import { type Verification } from "./evidence.ts";
+import { TurnFacts, readKeyOf } from "./turn-facts.ts";
 import { recoverTextToolCalls, repairLooseJson, flushableLength } from "./tool-recovery.ts";
 
 /** 去掉 sessionId/seq/at 的事件草稿（内核发出时补上） */
@@ -108,6 +109,8 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
   const abort = new AbortController();
   s.abort = abort;
   const stats = { acted: false, changedFiles: 0, toolCalls: 0 };
+  // 回合账本：读了几处、改了几个、验没验证、用时 → turn.finished.summary（Codex 引擎记同一份，见 turn-facts.ts）
+  const facts = new TurnFacts();
   beginUsageTurn(s); // 本回合用量累计从零开始（会话累计不清）
   emit({ type: "turn.started", turnId });
   // user 边界：先把挂起的动态增量（切档/模式/目标/沙箱/提醒）合并追加，再放用户这句话。
@@ -129,7 +132,7 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
     // 回合内防原地转圈（指纹重复 + ABAB 振荡；有进展一票否决），见 loop-guard.ts
     const loopGuard = new LoopGuard();
     // 验证证据：改了代码没通过验证就不让悄悄收尾（见 evidence.ts）
-    const evidence = new EvidenceTracker();
+    const evidence = facts.evidence;
     let verifyGateUsed = false;
     const planDoneNow = () => s.planItems?.filter((i) => i.status === "done").length ?? 0;
     const maxRounds = deps.maxRounds ?? DEFAULT_MAX_ROUNDS;
@@ -165,7 +168,7 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
           s.messages.push({ role: "tool", callId: call.id, content: "上次输出被截断（或连接提前结束），这次工具调用参数可能不完整，没有执行。请重新完整地发出这次调用。", isError: true });
         if (++truncatedStreak >= STUCK_SAME_ERROR) {
           const stuckWhy = `模型输出连续 ${truncatedStreak} 次被截断，工具调用无法完整发出，已停下（可换模型/调低思考强度后重试）`;
-          emit({ type: "turn.finished", turnId, reason: "error", error: stuckWhy });
+          emit({ type: "turn.finished", turnId, summary: facts.summary(), reason: "error", error: stuckWhy });
           return { kind: "stuck", error: stuckWhy, ...stats };
         }
         continue;
@@ -178,7 +181,7 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
           continue;
         }
         emit({ type: "answer.delta", turnId, text: CUTOFF_NOTE });
-        emit({ type: "turn.finished", turnId, reason: "done" });
+        emit({ type: "turn.finished", turnId, summary: facts.summary(), reason: "done" });
         return { kind: "done", ...stats };
       }
       cutoffStreak = 0;
@@ -188,7 +191,7 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
       if (result.correction) {
         if (++recoveryStreak >= STUCK_SAME_ERROR && result.toolCalls.length === 0) {
           const stuckWhy = `模型连续 ${recoveryStreak} 次把工具调用写成无法解析的文本（${result.correction}），已停下（可换模型或中转站后重试）`;
-          emit({ type: "turn.finished", turnId, reason: "error", error: stuckWhy });
+          emit({ type: "turn.finished", turnId, summary: facts.summary(), reason: "error", error: stuckWhy });
           return { kind: "stuck", error: stuckWhy, ...stats };
         }
         if (result.toolCalls.length === 0) {
@@ -208,7 +211,7 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
         }
         const note = evidence.summaryNotice();
         if (note) emit({ type: "notice", level: "info", text: note });
-        emit({ type: "turn.finished", turnId, reason: "done" });
+        emit({ type: "turn.finished", turnId, summary: facts.summary(), reason: "done" });
         return { kind: "done", ...stats, verification: st };
       }
       let loopWarn: string | undefined;
@@ -219,8 +222,9 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
         if (r.acted) stats.acted = true;
         if (r.changed) stats.changedFiles++;
         // 验证证据：记文件改动与命令退出码（只记真的执行过的调用）
+        if (!r.isError) facts.noteRead(readKeyOf(call.name, call.args));
         if (r.exec) {
-          if (r.exec.paths.length) evidence.recordChange(r.exec.paths);
+          if (r.exec.paths.length) { evidence.recordChange(r.exec.paths); facts.noteEdits(r.exec.paths); }
           const cmd = typeof (call.args as any)?.command === "string" ? (call.args as any).command as string : "";
           if (call.name === "run_command") evidence.recordCommand(cmd, r.exec.exitCode);
           else if (call.name === "exec_start") evidence.recordExecStart(cmd, r.exec.head);
@@ -246,7 +250,7 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
           if (stopWhy) {
             // 本轮剩余未执行的工具调用补结果，历史才完整（同中断处理）
             patchDanglingToolCalls(s.messages);
-            emit({ type: "turn.finished", turnId, reason: "error", error: stopWhy });
+            emit({ type: "turn.finished", turnId, summary: facts.summary(), reason: "error", error: stopWhy });
             return { kind: "stuck", error: stopWhy, ...stats };
           }
         }
@@ -257,18 +261,18 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
       if (result.correction) s.messages.push({ role: "user", content: correctionText(result.correction) });
     }
     const error = `已连续跑 ${maxRounds} 轮仍未完成，到达防死循环安全上限，已停下（进度都在历史里，发“继续”可接着做）`;
-    emit({ type: "turn.finished", turnId, reason: "error", error });
+    emit({ type: "turn.finished", turnId, summary: facts.summary(), reason: "error", error });
     return { kind: "max-rounds", error, ...stats };
   } catch (e) {
     if (abort.signal.aborted) {
       // 中断时，给没配上结果的工具调用补一条“被中断”，否则下回合模型接口会因历史不完整报错
       patchDanglingToolCalls(s.messages);
-      emit({ type: "turn.finished", turnId, reason: "interrupted" });
+      emit({ type: "turn.finished", turnId, summary: facts.summary(), reason: "interrupted" });
       return { kind: "interrupted", ...stats };
     }
     // 服务商错误翻成人话（额度用完/429/401 等），别把原始 JSON 甩给用户
     const error = e instanceof ProviderError ? humanizeError(e) : e instanceof Error ? e.message : String(e);
-    emit({ type: "turn.finished", turnId, reason: "error", error });
+    emit({ type: "turn.finished", turnId, summary: facts.summary(), reason: "error", error });
     return { kind: "error", error, ...stats };
   } finally {
     for (const p of s.pending.values()) p.resolve(false);

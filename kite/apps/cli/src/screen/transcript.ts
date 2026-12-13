@@ -9,6 +9,7 @@ import type { Entry, StepEntry, DiffLine, DoneSummary } from "../state.ts";
 import { outputProgress, testsPassed } from "../state.ts";
 import { S, spin, liveTitle, ratio } from "./common.ts";
 import type { ScreenModel } from "./model.ts";
+import { turnSummaryParts, type TurnSummary } from "@kite/protocol";
 import { sidebarWidth } from "./model.ts";
 
 export interface Row {
@@ -283,7 +284,19 @@ function doneRows(row: (s?: Seg[], o?: Omit<Row, "segs">) => void, e: DoneSummar
   }
   row([], { slab: "top", done: a });
   row(segs, { slab: "mid", done: a });
+  if (e.summary) row(turnTailSegs(e.summary), { slab: "mid", done: a });
   row([], { slab: "bot", done: a });
+}
+
+/** 回合尾一行（同桌面措辞）：读 3 · 改 2 · ✓ 已验证 · 12s；未验证/没过用点缀橙，其余灰 */
+export function turnTailSegs(sum: TurnSummary): Seg[] {
+  const segs: Seg[] = [S("   ", C.t3)];
+  turnSummaryParts(sum).forEach((p, i) => {
+    if (i) segs.push(S("  ·  ", C.t4));
+    if (p.key === "verify") segs.push(S(p.tone === "ok" ? "✓ " : "! ", p.tone === "ok" ? C.t2 : C.ac), S(p.text, p.tone === "ok" ? C.t2 : C.ac, p.tone === "ok" ? undefined : { b: true }));
+    else segs.push(S(p.text, C.t3));
+  });
+  return segs;
 }
 
 /** 把行画进对话区（x0..x0+w），从 yBottom 往上贴底；放不下的旧行滚出去（scroll 往回翻） */

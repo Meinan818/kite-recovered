@@ -104,3 +104,24 @@ test("步骤透明度：退出码与本步改动挂到步骤上，file:// 百分
   assert.equal(decodeDisplayText("file:///D:/%E6%88%AA%E5%9B%BE/pelican-bike.html"), "file:///D:/截图/pelican-bike.html");
   assert.equal(decodeDisplayText("file:///D:/%zz"), "file:///D:/%zz");
 });
+
+test("回合尾一行：turn.finished.summary 存到回合上（坏数据丢掉），TurnTail 画出读/改/验证/用时，未验证标 warn", async () => {
+  const React = await import("react");
+  const { createElement } = React;
+  (globalThis as { React?: unknown }).React = React; // tsx 按经典 JSX 转译 .tsx，测试里补上全局 React（同 perf.test.ts）
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { TurnTail } = await import("../src/Thread.tsx");
+  seq = 0;
+  let s = reduce(initial, { type: "user", text: "改" });
+  s = reduce(s, ev({ type: "turn.started", turnId: "t1" }));
+  s = reduce(s, ev({ type: "turn.finished", turnId: "t1", reason: "done", summary: { reads: 3, edits: 2, verification: "failed", verifyCommand: "npm test", durationMs: 65_000 } }));
+  assert.deepEqual(s.turns[0]!.summary, { reads: 3, edits: 2, verification: "failed", verifyCommand: "npm test", durationMs: 65_000 });
+  const html = renderToStaticMarkup(createElement(TurnTail, { summary: s.turns[0]!.summary! }));
+  assert.match(html, /读 3/); assert.match(html, /改 2/); assert.match(html, /1m05s/);
+  assert.match(html, /class="tail-p warn"[^>]*title="改完后最近一次检查没通过：npm test"/);
+  assert.equal((html.match(/<svg/g) ?? []).length, 4, "每段一个 Phosphor 图标");
+  let s2 = reduce(initial, { type: "user", text: "问" });
+  s2 = reduce(s2, ev({ type: "turn.started", turnId: "t2" }));
+  s2 = reduce(s2, ev({ type: "turn.finished", turnId: "t2", reason: "done", summary: { reads: 1 } }));
+  assert.equal(s2.turns[0]!.summary, undefined);
+});

@@ -208,7 +208,8 @@ export type KiteEvent = Base & (
       totals?: UsageTotals;
       /** 本回合累计：回合开始清零；子 agent 在回合外完成时按记账时刻归入当时回合 */
       turnTotals?: UsageTotals }
-  | { type: "turn.finished"; turnId: string; reason: "done" | "interrupted" | "error"; error?: string }
+  /** summary：回合尾一行（读几处 · 改几个 · 验证没验证 · 用时），见 turn-summary.ts；旧内核不带 */
+  | { type: "turn.finished"; turnId: string; reason: "done" | "interrupted" | "error"; error?: string; summary?: TurnSummary }
   /**
    * 后台子 agent（发在主会话上）：主 agent 调 spawn_agent 后立即继续，子 agent 在子会话 childSessionId 里跑。
    * 前端可只画一张“子 agent 卡片”，想看细节就另外订阅 childSessionId 的事件流。
@@ -289,3 +290,5 @@ export type KiteEventType = KiteEvent["type"];
  */
 export interface Goal { goalId: string; title: string; status: "active" | "paused" | "done"; sessionIds: string[] }
 export * from "./items.ts";
+export * from "./turn-summary.ts";
+import type { TurnSummary } from "./turn-summary.ts";

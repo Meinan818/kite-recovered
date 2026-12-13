@@ -3,7 +3,7 @@
  * 做法同 Codex / OpenCode 的前端：事件只追加，界面状态由 reducer 推出，重连补发也安全（按 seq 去重）。
  * 每个动作可带 t（界面时钟，秒）：动画全部“由时间算样子”，所以要记下每件事发生的时刻。
  */
-import { normalizeEffort, normalizeSessionMode, normalizeSandboxMode, type KiteEvent, StepKind, Effort, PermissionMode, ModelRef, FileChange, PlanItem, SessionMode, UsageTotals, SandboxMode } from "@kite/protocol";
+import { normalizeTurnSummary, type TurnSummary, normalizeEffort, normalizeSessionMode, normalizeSandboxMode, type KiteEvent, StepKind, Effort, PermissionMode, ModelRef, FileChange, PlanItem, SessionMode, UsageTotals, SandboxMode } from "@kite/protocol";
 import { normalizeGoal, normalizeQueued, type GoalInfo, type SkillInfo } from "./extras.ts";
 
 /** 带时刻的一段（标题、思考原文、终端输出、回答片段都按段出现） */
@@ -43,6 +43,8 @@ export interface Turn {
   images?: string[];
   /** turn.finished 的 error 原文（界面要显示，不许丢） */
   error?: string;
+  /** turn.finished 带的回合尾一行（读/改/验证/用时）；旧内核不带、回放的老回合没有 */
+  summary?: TurnSummary;
   /** 用户刚发出、内核还没确认开回合的乐观回合；被内核拒绝时据此标记出错，不残留假回合 */
   pending?: boolean;
 }
@@ -289,9 +291,11 @@ export function reduce(s: State, a: Action): State {
     case "turn.finished": {
       const ap = s.approval;
       const isActive = !s.activeTurnId || s.activeTurnId === e.turnId;
+      const sum = normalizeTurnSummary(e.summary);
       // 按 turnId 收尾指定回合；未完成步骤一并关闭（转环/秒表停），error 原文保留
       const s2 = patchTurnById(s, e.turnId, (x) => ({
         ...x, pending: false, finished: true, finishedAt: t, reason: e.reason, ...(e.error ? { error: e.error } : {}),
+        ...(sum ? { summary: sum } : {}),
         steps: x.steps.map((st) => (st.done ? st : { ...st, done: true, ok: false, finishedAt: t, durationMs: st.durationMs ?? Math.max(0, Math.round((t - st.startedAt) * 1000)), summary: st.summary ?? (e.reason === "interrupted" ? "已停止" : "未完成") })),
       }));
       return { ...s2, busy: isActive ? false : s.busy, activeTurnId: isActive ? undefined : s.activeTurnId, approval: isActive ? undefined : s.approval, approvalDone: isActive && ap ? { ...ap, allow: false, always: false, doneAt: t } : s.approvalDone };

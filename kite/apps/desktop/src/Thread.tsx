@@ -13,7 +13,7 @@
  */
 import { memo, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { visibleWindow, windowOf, diffTotals, MAX_VISIBLE_STEPS } from "./perf.ts";
-import type { FileChange } from "@kite/protocol";
+import { turnSummaryParts, type FileChange, type TurnSummary, type TurnSummaryPart } from "@kite/protocol";
 import { decodeDisplayText, type Step, type Turn, type Plan } from "./store.ts";
 import { Icon, Rich, basename, dirname } from "./ui.tsx";
 import { Markdown } from "./Markdown.tsx";
@@ -438,6 +438,7 @@ function TurnViewInner({
       <LiveAnswer turnId={turn.id} text={turn.answer} done={done} />
       {turn.reason === "interrupted" && <div className="stopped"><Icon name="stop" size={12} />已停止</div>}
       {turn.reason === "error" && <div className="stopped err"><Icon name="warning" size={12} color={THEME.accent} />出错了{turn.error ? `：${turn.error}` : ""}</div>}
+      {done && turn.summary && <TurnTail summary={turn.summary} />}
       {done && <div className="turnacts"><CopyAnswer turnId={turn.id} text={turn.answer} />{onFork && turnIndex !== undefined && (
         <button className="turnfork" onClick={() => onFork(turnIndex)} title="从此回合分叉一个新会话：历史截到这一回合，原会话保留不动，文件不回滚">
           ⋯
@@ -449,6 +450,23 @@ function TurnViewInner({
     </div>
   );
 }
+/** 回合尾一行：读 N · 改 N · 已验证/验证没过/未验证 · 用时（Phosphor Fill 图标；没过/未验证用点缀橙，其余灰白） */
+const TAIL_ICON: Record<TurnSummaryPart["key"], IconName> = { reads: "eye", edits: "edit", verify: "checkCircle", time: "clock" };
+export function TurnTail({ summary }: { summary: TurnSummary }) {
+  const parts = turnSummaryParts(summary);
+  return (
+    <div className="tail kin-fade" aria-label={parts.map((p) => p.text).join("，")}>
+      {parts.map((p, i) => (
+        <span key={p.key} className={"tail-p" + (p.tone === "warn" ? " warn" : "")} title={p.title}>
+          {i > 0 && <i>·</i>}
+          <Icon name={p.key === "verify" && p.tone === "warn" ? "warning" : TAIL_ICON[p.key]} size={12} color="currentColor" />
+          {p.text}
+        </span>
+      ))}
+    </div>
+  );
+}
+
 /** memo：props 不变就跳过重渲染（不再传每帧变化的 t，最新回合也只在它的数据变了时重画） */
 export const TurnView = memo(TurnViewInner);
 

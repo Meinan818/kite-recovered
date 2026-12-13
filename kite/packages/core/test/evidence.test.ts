@@ -127,3 +127,38 @@ test("只改文档/只读问答：不拦、不多花一轮", async () => {
   assert.equal(t.provider.requests.length, 2);
   assert.ok(!t.notices().some((x) => /验证/.test(x)));
 });
+
+/* ---------------- 回合尾一行（turn.finished.summary） ---------------- */
+
+test("回合尾一行：读同一文件两次只算一处、搜索算一处、改一个文件、改完跑通验证 → 读 2 · 改 1 · 已验证", async () => {
+  const t = await setup([
+    [call("c1", "write_file", { path: "a.ts", content: "export const a = 1;\n" }), done("tool_use")],
+    [call("c2", "read_file", { path: "a.ts" }), call("c3", "read_file", { path: "a.ts" }), call("c4", "search", { pattern: "export" }), done("tool_use")],
+    [call("c5", "run_command", { command: "node --test" }), done("tool_use")],
+    say("好了"),
+  ]);
+  await t.run("写 a.ts 并验证");
+  const fin = t.events.find((e) => e.type === "turn.finished") as Extract<KiteEvent, { type: "turn.finished" }>;
+  assert.ok(fin.summary, "自研引擎带 summary");
+  assert.equal(fin.summary.reads, 2);
+  assert.equal(fin.summary.edits, 1);
+  assert.equal(fin.summary.verification, "verified");
+  assert.equal(fin.summary.verifyCommand, "node --test");
+  assert.ok(fin.summary.durationMs >= 0);
+});
+
+test("回合尾一行：改了代码没验证 → unverified；只读问答 → 改 0、none；报错的读不算", async () => {
+  const t = await setup([
+    [call("c1", "write_file", { path: "b.ts", content: "x" }), done("tool_use")],
+    say("改好了"), say("真的好了"),
+    [call("c2", "read_file", { path: "不存在.ts" }), done("tool_use")],
+    say("没有这个文件"),
+  ]);
+  await t.run("写 b.ts");
+  await t.run("看看不存在.ts");
+  const fins = t.events.filter((e) => e.type === "turn.finished") as Extract<KiteEvent, { type: "turn.finished" }>[];
+  assert.equal(fins.length, 2);
+  assert.equal(fins[0]!.summary?.verification, "unverified");
+  assert.equal(fins[0]!.summary?.edits, 1);
+  assert.deepEqual([fins[1]!.summary?.reads, fins[1]!.summary?.edits, fins[1]!.summary?.verification], [0, 0, "none"]);
+});

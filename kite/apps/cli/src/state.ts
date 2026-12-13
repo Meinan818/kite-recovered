@@ -5,7 +5,7 @@
  * v2 新增：计划（plan）、命令实时输出（out）、输出速度流水（flow，画速度图用）、
  * 本回合工具调用计数（turn）、回合完成汇总条（done 条目）、带行号的 diff。
  */
-import { normalizeEffort, normalizeSessionMode, normalizeSandboxMode, type KiteEvent, StepKind, FileChange, ModelRef, Effort, PermissionMode, PlanItem, SessionMode, UsageTotals, SandboxMode } from "@kite/protocol";
+import { normalizeEffort, normalizeTurnSummary, type TurnSummary, normalizeSessionMode, normalizeSandboxMode, type KiteEvent, StepKind, FileChange, ModelRef, Effort, PermissionMode, PlanItem, SessionMode, UsageTotals, SandboxMode } from "@kite/protocol";
 import { normalizeGoal, normalizeQueued, type GoalInfo } from "./extras.ts";
 import { isTurnStartMessage } from "@kite/core";
 
@@ -50,6 +50,8 @@ export interface DoneSummary {
   /** 从命令输出里认出的“N 项测试通过” */
   tests?: number;
   tools: number;
+  /** 内核带的回合尾一行（读/改/验证/用时）；旧内核不带 */
+  summary?: TurnSummary;
 }
 
 export type Entry =
@@ -416,6 +418,7 @@ export function reduce(s: UiState, e: KiteEvent): UiState {
       // 回合结束：任何还没收尾的步骤一律收掉（被中断/出错时），并清掉未决审批
       const entries: Entry[] = s.entries.map((x) => (x.kind === "step" && !x.done ? { ...x, done: { summary: e.reason === "interrupted" ? "已中断" : "未完成", ok: false, durationMs: e.at - x.startedAt } } : x));
       if (e.reason === "error" && e.error) entries.push({ kind: "notice", level: "error", text: e.error });
+      const sum = normalizeTurnSummary(e.summary);
       if (e.reason === "done" && s.turn) {
         // 完成汇总条：用时、改动、从命令输出认出的测试数、工具调用次数
         let tests: number | undefined;
@@ -425,6 +428,7 @@ export function reduce(s: UiState, e: KiteEvent): UiState {
           kind: "done", ok: true, durationMs: e.at - s.turn.startedAt, files: s.changes.length,
           added: s.changes.reduce((n, c) => n + c.added, 0), removed: s.changes.reduce((n, c) => n + c.removed, 0),
           ...(tests !== undefined ? { tests } : {}), tools: t.read + t.search + t.edit + t.run,
+          ...(sum ? { summary: sum } : {}),
         });
       }
       return { ...s, entries, busy: false, approval: undefined, finishedAt: e.at };

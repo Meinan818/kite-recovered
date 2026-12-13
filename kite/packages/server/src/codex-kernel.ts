@@ -19,7 +19,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { resolve as resolvePath } from "node:path";
-import { historyEvent, historyTurnsOf, pageOf, type HistoryPage, titleOf, cleanSessionTitle, latestThoughtTitle, type Listener, type SessionSnapshot } from "@kite/core";
+import { TurnFacts, historyEvent, historyTurnsOf, pageOf, type HistoryPage, titleOf, cleanSessionTitle, latestThoughtTitle, type Listener, type SessionSnapshot } from "@kite/core";
 import { migrateModelId, normalizeEffort, normalizeSandboxMode, type Command, type Effort, type FileChange, type KiteEvent, type ModelRef, type PermissionMode, type SandboxMode, type StepKind } from "@kite/protocol";
 import type { ChatMessage } from "@kite/providers";
 
@@ -46,7 +46,7 @@ export type CodexConnect = (model: ModelRef) => Promise<CodexConnection>;
 
 const MAX_EVENT_LOG = 5000;
 
-interface StepState { stepId: string; kind: StepKind; start: number; streamed: boolean; text: string; lastTitle: string; title: string }
+interface StepState { stepId: string; kind: StepKind; start: number; streamed: boolean; text: string; lastTitle: string; title: string; reads?: string[] }
 interface PendingApproval { resolve: (allow: boolean, always: boolean) => void; kind: "command" | "file" }
 
 interface CSession {
@@ -79,6 +79,8 @@ interface CSession {
   /** 本会话“都允许”过的审批类别 */
   alwaysAllow: Set<"command" | "file">;
   queue: string[];
+  /** 本回合账本（读/改/验证/用时）→ turn.finished.summary，口径同自研引擎 */
+  facts?: TurnFacts;
 }
 
 /** Kite 权限档 → codex approvalPolicy */
@@ -111,6 +113,19 @@ function commandKind(item: any): StepKind {
   if (acts.length && acts.every((a) => a?.type === "read" || a?.type === "listFiles")) return "read";
   if (acts.length && acts.every((a) => a?.type === "search")) return "search";
   return "run";
+}
+
+/** codex commandActions 里“看了哪一处”的键，和自研引擎 readKeyOf 同口径（文件/目录按路径，搜索按查询+路径） */
+export function codexReadKeys(item: any): string[] {
+  const acts: any[] = Array.isArray(item?.commandActions) ? item.commandActions : [];
+  const str = (x: unknown) => (typeof x === "string" && x.trim() ? x.trim() : undefined);
+  const keys: string[] = [];
+  for (const a of acts) {
+    if (a?.type === "read") keys.push(`f:${str(a.path) ?? str(a.name) ?? "?"}`);
+    else if (a?.type === "listFiles") keys.push(`f:${str(a.path) ?? "."}`);
+    else if (a?.type === "search") keys.push(`q:search:${str(a.query) ?? ""}:${str(a.path) ?? ""}`);
+  }
+  return keys;
 }
 
 const short = (s: string, n = 80) => { const one = s.replace(/\s*\n\s*/g, " ").trim(); return one.length > n ? one.slice(0, n) + "…" : one; };
@@ -247,7 +262,7 @@ export class CodexKernel {
   private send(s: CSession, text: string, attachments?: string[]) {
     if (s.running) { this.emit(s, { type: "notice", level: "error", text: "上一个任务还在进行，先等它结束或中断" }); return; }
     const turnId = `turn_${randomUUID()}`;
-    s.turnId = turnId; s.codexTurnId = undefined; s.interruptWanted = false; s.answer = "";
+    s.turnId = turnId; s.codexTurnId = undefined; s.interruptWanted = false; s.answer = ""; s.facts = new TurnFacts();
     s.running = new Promise<void>((r) => { s.done = r; });
     s.messages.push({ role: "user", content: text });
     s.title ??= cleanSessionTitle(titleOf(s.messages));
@@ -335,6 +350,7 @@ export class CodexKernel {
     if (!item?.id) return;
     const begin = (kind: StepKind, title: string) => {
       const st: StepState = { stepId: `step_${item.id}`, kind, start: Date.now(), streamed: false, text: "", lastTitle: title, title };
+      if (item.type === "commandExecution") st.reads = codexReadKeys(item);
       s.steps.set(item.id, st);
       this.emit(s, { type: "step.started", stepId: st.stepId, kind });
       this.emit(s, { type: "step.title", stepId: st.stepId, title });
@@ -389,6 +405,12 @@ export class CodexKernel {
         const cmd = short(displayCommand(String(item.command ?? "")));
         const declined = item.status === "declined";
         const ok = item.status === "completed" && (code === undefined || code === 0);
+        if (!declined && s.facts) {
+          // 回合账本：只读类命令（cat/ls/rg）按 commandActions 记“看了哪几处”；验证按真实退出码（被拒的不算跑过）
+          const done = codexReadKeys(item);
+          for (const k of done.length ? done : st.reads ?? []) s.facts.noteRead(k);
+          s.facts.evidence.recordCommand(displayCommand(String(item.command ?? "")), item.status === "completed" ? code ?? 0 : code);
+        }
         this.emit(s, { type: "step.finished", stepId: st.stepId, summary: declined ? "已拒绝" : `运行 ${cmd}${code !== undefined ? ` · 退出码 ${code}` : ""}`, ok, ...(code !== undefined ? { exitCode: code } : {}), durationMs: Number(item.durationMs) || ms });
         return;
       }
@@ -404,6 +426,7 @@ export class CodexKernel {
           this.emit(s, { type: "changes.updated", files: [...s.changes.values()], stepId: st.stepId, stepChange: { path, ...st2, diff } });
         }
         const paths = (item.changes ?? []).map((c: any) => String(c.path ?? ""));
+        if (ok && s.facts) { const ps = paths.filter(Boolean); s.facts.evidence.recordChange(ps); s.facts.noteEdits(ps); }
         this.emit(s, { type: "step.finished", stepId: st.stepId, summary: ok ? (paths.length === 1 ? `修改了 ${paths[0]}` : `修改了 ${paths.length} 个文件`) : item.status === "declined" ? "已拒绝" : "修改失败", ok, ...(ok ? { stats: { added, removed } } : {}), durationMs: ms });
         return;
       }
@@ -448,7 +471,8 @@ export class CodexKernel {
     if (s.answer) s.messages.push({ role: "assistant", content: s.answer });
     if (reason === "error" && error && s.shownError !== error) this.emit(s, { type: "notice", level: "error", text: error });
     s.shownError = undefined;
-    this.emit(s, { type: "turn.finished", turnId: s.turnId, reason, ...(error ? { error } : {}) });
+    this.emit(s, { type: "turn.finished", turnId: s.turnId, reason, ...(error ? { error } : {}), ...(s.facts ? { summary: s.facts.summary() } : {}) });
+    s.facts = undefined;
     const done = s.done;
     s.running = undefined; s.done = undefined; s.turnId = undefined; s.codexTurnId = undefined;
     done?.();

@@ -4940,3 +4940,12 @@ html.kite-electron .kset-nav .kset-back { -webkit-app-region: no-drag; }
 /* 侧栏会话行（feat-1）：屏幕外的行跳过样式/布局/绘制（content-visibility），一百多个会话时首屏只排看得见的二十来行；
    行高固定（7px+17px+7px），占位尺寸写死，滚动条长度不跳 */
 .slist .pgroup > .item:not(.on):not(.proj) { content-visibility: auto; contain-intrinsic-size: auto 31px; }
+
+/* ---------- 回合尾一行（读 · 改 · 验证 · 用时）：纯色、无玻璃；只淡入（opacity） ---------- */
+.tail { display: flex; flex-wrap: wrap; align-items: center; gap: 0; margin-top: 10px; font-size: 12px; line-height: 18px; color: var(--t3); font-variant-numeric: tabular-nums; }
+.tail-p { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.tail-p > i { font-style: normal; color: var(--t4); margin: 0 7px; }
+.tail-p > svg { color: var(--t4); flex: none; }
+.tail-p.warn { color: var(--accent); }
+.tail-p.warn > svg { color: var(--accent); }
+.tail + .turnacts { margin-top: 2px; }
