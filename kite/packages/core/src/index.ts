@@ -17,6 +17,7 @@ export { newSession, type Session } from "./session.ts";
 export { systemPrompt, describePermission, describeShell, FIXED_PROMPT, permissionDeltaText, renderAppendixDelta, type SystemPromptOptions } from "./prompt.ts";
 export { contextLimitForModel, DEFAULT_CONTEXT_LIMIT } from "./model-limit.ts";
 export { UsageLedger, priceForModel, isPeak, normalizeUsage, estimateCostUsd, beginUsageTurn, recordSessionUsage, type ModelPrice } from "./usage.ts";
+export { pruneStaleToolResults, isContextOverflowError, PRUNED_MARK, type PruneResult } from "./prune.ts";
 export { compactPolicy, shouldCompact, estimateReclaimTokens, type CompactPolicy } from "./compact.ts";
 export {
   AppendixDelta, adviseCompaction, tierForPressure, warmthOf, minReclaimTokens, estimateTokens,

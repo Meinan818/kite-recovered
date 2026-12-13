@@ -11,12 +11,13 @@ import type { KiteEvent, PermissionMode, StepKind } from "@kite/protocol";
 import type { Session } from "./session.ts";
 import { systemPrompt, permissionDeltaText, renderAppendixDelta } from "./prompt.ts";
 import { compactMessages, compactPolicy, cutIndex, estimateReclaimTokens } from "./compact.ts";
-import { adviseCompaction, warmthOf, CACHE_PRESERVING, type CacheLedgerEntry } from "./cache.ts";
+import { adviseCompaction, warmthOf, CACHE_PRESERVING, estimateTokens, type CacheLedgerEntry } from "./cache.ts";
 import { beginUsageTurn, normalizeUsage, recordSessionUsage } from "./usage.ts";
 import { PLAN_TOOL, normalizePlan, latestThoughtTitle, planBlockReason, markPlanProposed } from "./plan.ts";
 import { sandboxDecision } from "./sandbox.ts";
 import { STUCK_SAME_CALL, STUCK_SAME_ERROR } from "./goal.ts";
 import { LoopGuard } from "./loop-guard.ts";
+import { pruneStaleToolResults, isContextOverflowError, PRUNE_HARD } from "./prune.ts";
 import { EvidenceTracker, type Verification } from "./evidence.ts";
 import { recoverTextToolCalls, repairLooseJson, flushableLength } from "./tool-recovery.ts";
 
@@ -122,7 +123,7 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
     // 无 40 轮墙（对标 Codex）：普通回合一直跑到做完/用户中断；
     // 防死循环靠停滞检测——同工具同错连发、同参数原地打转、截断连发，
     // 真卡住才停并说清卡在哪。轮次只留 1000 轮极高安全帽兜底。
-    let lastCallKey = "", sameCall = 0, lastErrorKey = "", sameError = 0, truncatedStreak = 0, recoveryStreak = 0, cutoffStreak = 0;
+    let lastCallKey = "", sameCall = 0, lastErrorKey = "", sameError = 0, truncatedStreak = 0, recoveryStreak = 0, cutoffStreak = 0, overflowRetries = 0;
     // 本回合正文是否已发过（跨轮）：工具前的过渡句和最终回答之间补段落分隔，前端按回合拼接时不再粘成一句
     const answerState: AnswerState = { emitted: false, glue: false };
     // 回合内防原地转圈（指纹重复 + ABAB 振荡；有进展一票否决），见 loop-guard.ts
@@ -136,7 +137,19 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
       // 工具执行期间被中断（例如正在 wait_agent）：不再进下一轮模型调用
       if (abort.signal.aborted) throw new DOMException("interrupted", "AbortError");
       injectSteer(s); // Steer：下一轮模型调用前注入改向，不串回合（只追加历史）
-      const result = await modelRound(deps, turnId, abort.signal, answerState);
+      // 回合内“紧急精简”：一句话派的长任务可能在一个回合里就涨满窗口，等不到下个用户边界。
+      // 用量过紧急线（92%）就把较早的长工具输出折成头+尾（不调模型、对话结构不动），见 prune.ts
+      if (deps.contextLimit > 0 && (s.contextUsed ?? 0) >= deps.contextLimit * CACHE_PRESERVING.reactive) pruneInTurn(deps, false);
+      let result: Awaited<ReturnType<typeof modelRound>>;
+      try {
+        result = await modelRound(deps, turnId, abort.signal, answerState);
+      } catch (err) {
+        // 服务端明确回“上下文超限”：狠档精简后同一轮重试，最多 2 次；精简不动了就照常报错（说人话）
+        if (abort.signal.aborted || !isContextOverflowError(err) || overflowRetries >= 2 || !pruneInTurn(deps, true)) throw err;
+        overflowRetries++;
+        round--; // 这次不算一轮
+        continue;
+      }
       answerState.glue = false;
       // 有些中转站/模型不发 tool_call id（或只发空串）。没有 id 就没法把工具结果
       // 和调用对上，下一轮请求会被 OpenAI/DeepSeek 直接拒。这里统一补一个稳定 id。
@@ -582,6 +595,24 @@ function mergeAppendixAtBoundary(deps: TurnDeps): void {
     kind: "delta",
     detail: `合并 ${deltas.length} 条增量：${deltas.map((d) => `${d.kind}/${d.key}`).join("、")}`,
   });
+}
+
+/**
+ * 回合内精简旧工具输出（prune.ts）。返回是否真精简了东西。
+ * 历史被改写：读去重缓存作废（短提示会指向模型已看不到的内容）、命中率 EMA 重置、用量按省下的字数下调。
+ */
+function pruneInTurn(deps: TurnDeps, hard: boolean): boolean {
+  const { session: s, emit } = deps;
+  const r = pruneStaleToolResults(s.messages, hard ? PRUNE_HARD : {});
+  if (!r.pruned) return false;
+  s.messages = r.messages;
+  s.readCache.clear();
+  s.cacheHitRate = undefined;
+  s.contextUsed = Math.max(0, (s.contextUsed ?? 0) - estimateTokens(r.savedChars));
+  emit({ type: "notice", level: "info", text: hard
+    ? `上下文超出模型上限，已把 ${r.pruned} 条较早的长输出折叠后重试`
+    : `上下文快满了，已把 ${r.pruned} 条较早的长输出折叠（省约 ${Math.round(r.savedChars / 1000)}K 字）` });
+  return true;
 }
 
 /**

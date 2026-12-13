@@ -1,0 +1,69 @@
+/**
+ * 回合内“精简旧工具输出”（不调模型、不改对话结构）。
+ *
+ * 为什么需要：压缩只在用户回合边界做（天枢纪律：回合内不重写历史，保缓存）。
+ * 但长任务常常是用户一句话、agent 连跑几百步——上下文在“一个回合里”就涨满，
+ * 以前这时没有任何办法，只能等服务端报“上下文超限”然后整个任务失败。
+ * 这里补上最便宜的一档：把“较早的、很长的工具输出”换成 头 + 尾 + 一行说明，
+ * 对话顺序、助手的话、工具调用参数、最近几条原文全部不动。
+ * 思路来自天枢 compact/stale-round.ts（Apache-2.0）与 OpenCode 的 prune：先裁旧工具输出，再考虑总结。
+ *
+ * 只在两种情况用：①用量过了“紧急线”（窗口的 92%）；②服务端明确回“上下文超限”后重试一次（更狠）。
+ */
+import type { ChatMessage } from "@kite/providers";
+import { ProviderError } from "@kite/providers";
+
+/** 精简过的输出带这个开头的说明行，既告诉模型“被折叠了”，也让重复精简幂等 */
+export const PRUNED_MARK = "〔旧输出已精简";
+
+export interface PruneOptions {
+  /** 最近多少条消息原样保留（默认 12：约最近 4–6 步工具往返） */
+  keepRecent?: number;
+  /** 单条工具输出超过多少字才精简（默认 2000） */
+  minChars?: number;
+  /** 精简后保留的头部字数（默认 800） */
+  headChars?: number;
+  /** 精简后保留的尾部字数（默认 400） */
+  tailChars?: number;
+}
+
+export interface PruneResult {
+  messages: ChatMessage[];
+  /** 被精简的工具输出条数 */
+  pruned: number;
+  /** 省下的字数 */
+  savedChars: number;
+}
+
+/** 温和档：用量过紧急线时用 */
+export const PRUNE_SOFT: Required<PruneOptions> = { keepRecent: 12, minChars: 2000, headChars: 800, tailChars: 400 };
+/** 狠档：服务端已报上下文超限后用——只留最近 4 条原文，旧输出只剩 300 字头 + 150 字尾 */
+export const PRUNE_HARD: Required<PruneOptions> = { keepRecent: 4, minChars: 600, headChars: 300, tailChars: 150 };
+
+/** 返回新数组（不改入参）；没有可精简的返回原数组引用 + pruned=0 */
+export function pruneStaleToolResults(messages: ChatMessage[], opts: PruneOptions = {}): PruneResult {
+  const o = { ...PRUNE_SOFT, ...opts };
+  const boundary = Math.max(0, messages.length - o.keepRecent);
+  let pruned = 0, savedChars = 0;
+  const out = messages.map((m, i) => {
+    if (i >= boundary || m.role !== "tool") return m;
+    const text = m.content;
+    if (text.length <= o.minChars || text.includes(PRUNED_MARK)) return m;
+    const head = text.slice(0, o.headChars), tail = text.slice(-o.tailChars);
+    const dropped = text.length - head.length - tail.length;
+    if (dropped <= 200) return m; // 省不了几个字就不动，免得白白改前缀
+    const next = `${head}\n${PRUNED_MARK}：中间省略 ${dropped} 字（原长 ${text.length} 字）。需要细节请重新读取或重跑〕\n${tail}`;
+    pruned++; savedChars += text.length - next.length;
+    return { ...m, content: next };
+  });
+  return pruned ? { messages: out, pruned, savedChars } : { messages, pruned: 0, savedChars: 0 };
+}
+
+/** 服务端“上下文超限”的各家说法（OpenAI/DeepSeek/Anthropic/OpenRouter/Codex 桥） */
+const OVERFLOW_RE = /context[_ ]length|maximum context|context window|too many tokens|prompt is too long|input is too long|exceeds? the (?:model'?s )?(?:maximum|limit)|reduce the length|上下文.{0,6}(?:超|太长|过长)/i;
+
+export function isContextOverflowError(e: unknown): boolean {
+  if (!(e instanceof ProviderError)) return false;
+  if (e.status !== 400 && e.status !== 413 && e.status !== 422) return false;
+  return OVERFLOW_RE.test(e.body) || OVERFLOW_RE.test(e.message);
+}
