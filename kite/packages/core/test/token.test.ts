@@ -136,3 +136,12 @@ test("Gemini 主力模型按 1M 窗口；图片/直播等小窗口变体与仿�
   for (const m of ["gemini-3-pro-image-preview", "gemini-4-live", "gemini-omni-1.1-flash", "my-gemini-4-hydrogen"])
     assert.equal(contextLimitForModel(m), 128_000, m);
 });
+
+test("回合中途出错时附上已改动的文件（真测：Gemini 改完 5 个文件后撞每日额度）", async () => {
+  const { touchedNote } = await import("../src/agent.ts");
+  assert.equal(touchedNote(new Set()), "");
+  const n = touchedNote(new Set(["src/a.js", "README.md"]));
+  assert.match(n, /已改动 2 个文件（src\/a\.js、README\.md）/);
+  assert.match(n, /继续/);
+  assert.match(touchedNote(new Set(["1", "2", "3", "4", "5", "6", "7"])), /1、2、3、4、5 等 7 个/);
+});

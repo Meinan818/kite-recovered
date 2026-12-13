@@ -166,3 +166,19 @@ test("gemini 预设、默认模型、拉模型列表（x-goog-api-key、去 mode
   assert.equal(headers["x-goog-api-key"], "gk");
   assert.equal(headers.authorization, undefined);
 });
+
+test("真测回放：免费档 gemini-4-hydrogen 每日 20 次用完 → 不重试、人话带上限和重置时间", async () => {
+  const { humanizeError, googleQuotaHint } = await import("../src/index.ts");
+  // 2026-12-14 实测响应（删掉了 Help 链接段）
+  const body = JSON.stringify({ error: { code: 429, status: "RESOURCE_EXHAUSTED",
+    message: "You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, model: gemini-4-hydrogen, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\nPlease retry in 13h42m5.765882024s.",
+    details: [{ "@type": "type.googleapis.com/google.rpc.QuotaFailure", violations: [{ quotaMetric: "generativelanguage.googleapis.com/generate_content_free_tier_requests", quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier", quotaValue: "20" }] },
+      { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "49325s" }] } });
+  const e = new ProviderError(429, body, geminiRetryDelayMs(body));
+  assert.equal(classifyError(e).retryable, false);
+  assert.deepEqual(googleQuotaHint(body), { what: "免费档每日次数（上限 20 次/天）", reset: "，约 13 小时 42 分后重置" });
+  const h = humanizeError(e);
+  assert.equal(h, "这个模型的免费档每日次数（上限 20 次/天）已用完（服务返回 429），约 13 小时 42 分后重置，等重置、开通付费，或换一个模型/服务再试");
+  assert.doesNotMatch(h, /\{|aistudio/);
+  assert.equal(googleQuotaHint('{"error":{"message":"x"}}'), undefined);
+});

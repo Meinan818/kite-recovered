@@ -108,6 +108,8 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
   const abort = new AbortController();
   s.abort = abort;
   const stats = { acted: false, changedFiles: 0, toolCalls: 0 };
+  // 本回合实际改过的文件（回合因服务报错中途结束时告诉用户改动还在，别以为什么都没做）
+  const touched = new Set<string>();
   beginUsageTurn(s); // 本回合用量累计从零开始（会话累计不清）
   emit({ type: "turn.started", turnId });
   // user 边界：先把挂起的动态增量（切档/模式/目标/沙箱/提醒）合并追加，再放用户这句话。
@@ -220,7 +222,7 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
         if (r.changed) stats.changedFiles++;
         // 验证证据：记文件改动与命令退出码（只记真的执行过的调用）
         if (r.exec) {
-          if (r.exec.paths.length) evidence.recordChange(r.exec.paths);
+          if (r.exec.paths.length) { evidence.recordChange(r.exec.paths); for (const p of r.exec.paths) touched.add(p); }
           const cmd = typeof (call.args as any)?.command === "string" ? (call.args as any).command as string : "";
           if (call.name === "run_command") evidence.recordCommand(cmd, r.exec.exitCode);
           else if (call.name === "exec_start") evidence.recordExecStart(cmd, r.exec.head);
@@ -267,7 +269,7 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
       return { kind: "interrupted", ...stats };
     }
     // 服务商错误翻成人话（额度用完/429/401 等），别把原始 JSON 甩给用户
-    const error = e instanceof ProviderError ? humanizeError(e) : e instanceof Error ? e.message : String(e);
+    const error = (e instanceof ProviderError ? humanizeError(e) : e instanceof Error ? e.message : String(e)) + touchedNote(touched);
     emit({ type: "turn.finished", turnId, reason: "error", error });
     return { kind: "error", error, ...stats };
   } finally {
@@ -290,6 +292,17 @@ function injectSteer(s: Session): void {
     content: texts.map((t) => `（用户改向：${t}）`).join("\n") +
       "\n请按上面的改向调整接下来的做法；与之前计划冲突时以改向为准，已完成的部分不用推倒重来。",
   });
+}
+
+/**
+ * 回合中途出错时附一句：本回合已改了哪些文件（2026-12-14 Gemini 真测：改完 5 个文件、测到一半撞每日额度，
+ * 界面只剩一句“额度用完”，看不出改动已经落盘、也没汇报）。
+ */
+export function touchedNote(touched: Set<string>): string {
+  if (!touched.size) return "";
+  const list = [...touched];
+  const shown = list.slice(0, 5).join("、") + (list.length > 5 ? ` 等 ${list.length} 个` : "");
+  return `\n本回合在出错前已改动 ${list.length} 个文件（${shown}），改动保留在工作区、尚未验证完；额度恢复后发“继续”可接着检查并汇报，或用撤销退回。`;
 }
 
 /** 文本调用恢复失败时给模型的纠错消息：说清没执行、为什么、怎么重发 */

@@ -51,12 +51,35 @@ function quotaDetail(body: string): string {
   } catch { return ""; }
 }
 
+/**
+ * Google（Gemini）额度错误的人话：几次/天、多久后重置。
+ * 实测 12-14 免费档 gemini-4-hydrogen：message 含 “limit: 20, model: …, description: Generate content requests per day limit exceeded on Free Tier … Please retry in 13h42m5.7s.”
+ */
+export function googleQuotaHint(body: string): { what: string; reset: string } | undefined {
+  if (!/RESOURCE_EXHAUSTED/.test(body)) return undefined;
+  const perDay = /PerDay|per day/i.test(body);
+  const limit = /limit:\s*(\d+)/.exec(body)?.[1];
+  const free = /FreeTier|Free Tier/i.test(body);
+  const what = `${free ? "免费档" : ""}${perDay ? "每日" : ""}次数${limit ? `（上限 ${limit} 次${perDay ? "/天" : ""}）` : ""}`;
+  const m = /retry in\s*(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)(?:\.\d+)?s)?/i.exec(body);
+  let reset = "";
+  if (m && (m[1] || m[2] || m[3])) {
+    const h = Number(m[1] ?? 0), min = Number(m[2] ?? 0);
+    reset = h ? `，约 ${h} 小时${min ? ` ${min} 分` : ""}后重置` : min ? `，约 ${min} 分钟后重置` : "，稍后即可重试";
+  }
+  return { what, reset };
+}
+
 export function humanizeError(e: unknown): string {
   if (e instanceof ModelListError) return e.message;
   if (e instanceof StreamTimeoutError) return `${e.message}，可能是网络慢或服务繁忙，稍后再试`;
   if (e instanceof ProviderError) {
     if (e.status === 402) return "账户余额不足（服务返回 402），请到服务商后台充值";
-    if (isQuotaExhausted(e)) return `这个模型的额度或每日次数已用完（服务返回 ${e.status}${quotaDetail(e.body)}），等额度重置、充值，或换一个模型/服务再试`;
+    if (isQuotaExhausted(e)) {
+      const g = googleQuotaHint(e.body);
+      if (g) return `这个模型的${g.what}已用完（服务返回 ${e.status}）${g.reset}，等重置、开通付费，或换一个模型/服务再试`;
+      return `这个模型的额度或每日次数已用完（服务返回 ${e.status}${quotaDetail(e.body)}），等额度重置、充值，或换一个模型/服务再试`;
+    }
     if (e.status === 429) return `请求太频繁（服务返回 429），已自动等待重试仍失败，稍等一会儿再试${quotaDetail(e.body)}`;
     if (e.status === 400 && /reasoning_content/i.test(e.body)) return "服务要求回传思考内容，但回传后仍被拒绝（400），请把这条结果反馈给开发者";
     if (e.status === 400) return `请求被拒绝（400）：${e.body.slice(0, 160)}`;

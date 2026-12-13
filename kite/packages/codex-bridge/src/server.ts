@@ -225,6 +225,8 @@ export async function streamWithRecovery(req: ResponsesRequest, messages: ChatMe
       ...(roundEffort ? { effort: roundEffort } : {}),
       ...(maxTokens ? { maxTokens } : {}),
       signal: ctx.signal,
+      // 上游自动重试（503 繁忙/429 每分钟限流/断流）记进桥日志：以前一次请求卡 3 分钟看不出是在退避（12-14 Gemini 真测）
+      retry: { onRetry: (i) => ctx.log?.(`[bridge] ${builder.id} 上游${i.reason}，${Math.round(i.delayMs / 1000)} 秒后重试（${i.attempt}/${i.maxRetries}）`) },
     });
     for await (const ev of upstream) {
       if (ev.type === "tool_call") { calls.push(ev); continue; }
