@@ -19,3 +19,4 @@ export { persistRawOutput, rawOutputDir, isRawOutputPath } from "./output-store.
 export { modelOutputFor } from "./builtin/shell.ts";
 export { syntaxReport, checkFileSyntax, checkJson, checkTsSyntax, checkPySyntax, stripJsonc, checkerFor, pythonCandidates, type SyntaxIssue } from "./syntax-check.ts";
 export { resolveInside } from "./paths.ts";
+export { killProcessTree, type KillTreeResult } from "./kill-tree.ts";

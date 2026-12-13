@@ -4,6 +4,7 @@ import { resolveInside } from "../paths.ts";
 import { OutputDecoder, shortCommand } from "../decode.ts";
 import { applyCommandFilter, hasFailureSignature } from "../command-filters.ts";
 import { persistRawOutput } from "../output-store.ts";
+import { killProcessTree } from "../kill-tree.ts";
 
 /** 原文在内存里最多攒这么多字（够大的测试日志；再多只留头尾，落盘的原文也注明） */
 const RAW_KEEP = 8 * 1024 * 1024;
@@ -39,11 +40,14 @@ const TAIL_KEEP = MAX_COMMAND_OUTPUT - HEAD_KEEP;
  * 取适合当前系统的 shell：Windows 用 cmd（兼容性最好），其他用 sh。
  * Windows 必须 windowsVerbatimArguments：否则 Node 会把命令里的双引号转义成 \"，
  * cmd.exe 不认，带引号的命令会被静默吃掉（退出码 0、什么都没执行）。
+ * Windows 还必须在整条命令外再包一层双引号（Node 的 shell:true、Codex 的执行器都这么做）：
+ * /s 会去掉第一个和最后一个引号，命令以引号开头时（`"C:\Program Files\nodejs\node.exe" "a.mjs"`）
+ * 不包就被剥成 `C:\Program Files\nodejs\node.exe" "a.mjs` 而跑不起来；包了之后 /s 剥掉的正好是外层这对。
  * platform/comSpec 可注入，方便在非 Windows 上测参数构造。
  */
 export function shellFor(command: string, platform: string = process.platform, comSpec: string | undefined = process.env.ComSpec): { cmd: string; args: string[]; windowsVerbatimArguments?: boolean } {
   return platform === "win32"
-    ? { cmd: comSpec ?? "cmd.exe", args: ["/d", "/s", "/c", command], windowsVerbatimArguments: true }
+    ? { cmd: comSpec ?? "cmd.exe", args: ["/d", "/s", "/c", `"${command}"`], windowsVerbatimArguments: true }
     : { cmd: "/bin/sh", args: ["-c", command] };
 }
 
@@ -91,14 +95,21 @@ export const runCommand: Tool<{ command: string; cwd?: string; timeout_sec?: num
       };
       child.stdout.on("data", (c: Buffer) => { const s = decOut.push(c); if (s) push(s); });
       child.stderr.on("data", (c: Buffer) => { const s = decErr.push(c); if (s) push(s); });
+      let finished = false;
+      // 杀整棵树并等 taskkill 真退出；之后 3 秒还等不到 close（Windows 上有漏网的孙进程攥着管道），
+      // 就不等了：关掉管道、用已有输出收尾，免得这次工具调用永远挂住
       const kill = () => {
-        try { if (process.platform === "win32") spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"]); else process.kill(-child.pid!, "SIGKILL"); } catch { child.kill("SIGKILL"); }
+        void killProcessTree(child.pid).then(() => {
+          setTimeout(() => { if (finished) return; child.stdout?.destroy(); child.stderr?.destroy(); void finish(null); }, 3000).unref();
+        });
       };
       const timer = setTimeout(() => { reason = "timeout"; kill(); }, timeoutMs);
       const onAbort = () => { reason = "abort"; kill(); };
       ctx.signal?.addEventListener("abort", onAbort, { once: true });
       if (ctx.signal?.aborted) onAbort();
       const finish = async (code: number | null, err?: Error) => {
+        if (finished) return;
+        finished = true;
         for (const d of [decOut, decErr]) { const s = d.flush(); if (s) push(s); }
         clearTimeout(timer);
         ctx.signal?.removeEventListener("abort", onAbort);

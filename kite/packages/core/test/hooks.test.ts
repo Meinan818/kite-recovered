@@ -140,7 +140,7 @@ test("真跑：超时立刻返回并杀掉整棵进程树（含孙进程）", as
   await new Promise((res) => setTimeout(res, 300));
   let alive = true;
   try { process.kill(pid, 0); } catch { alive = false; }
-  assert.equal(alive, false, "孙进程也被杀");
+  assert.equal(alive, false, `孙进程也被杀（${r.durationMs}ms；${r.killDetail}）`);
   assert.match(interpretHookResult("Stop", r).error!, /超时/);
 });
 

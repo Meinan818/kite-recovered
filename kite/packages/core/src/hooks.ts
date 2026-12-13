@@ -23,7 +23,7 @@
  *     按「定义哈希」信任（Codex 同款）：没信任过或定义变了就跳过并提示，信任记录在 <KITE_HOME>/hooks-trust.json。
  *
  * Windows：处理器可写 commandWindows（Windows 专用命令，Codex 同名字段）；命令统一走 cmd.exe /d /s /c，
- * 超时用 taskkill /T /F 连子进程一起杀；Unix 走 /bin/sh -c，独立进程组，超时整组 SIGKILL。
+ * 超时用 taskkill /T /F 连子进程一起杀并等它退出再返回；Unix 走 /bin/sh -c，独立进程组，超时整组 SIGKILL。
  * 默认超时 600 秒（Codex 默认值），可用 timeout（秒）改。
  */
 import { spawn, type ChildProcess } from "node:child_process";
@@ -31,7 +31,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { clipMiddle } from "@kite/tools";
+import { clipMiddle, killProcessTree, shellFor } from "@kite/tools";
 
 export const HOOK_EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "PreCompact"] as const;
 export type HookEvent = typeof HOOK_EVENTS[number];
@@ -224,6 +224,8 @@ export interface HookRunResult {
   /** 起不来（命令不存在之类） */
   spawnError?: string;
   durationMs: number;
+  /** 超时/中断时杀进程树的结果（taskkill 输出等，排查用） */
+  killDetail?: string;
 }
 
 export interface RunHookOptions {
@@ -235,13 +237,6 @@ export interface RunHookOptions {
   signal?: AbortSignal;
 }
 
-function killTree(child: ChildProcess, platform: NodeJS.Platform): void {
-  try {
-    if (platform === "win32") spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true, stdio: "ignore" }).on("error", () => child.kill());
-    else process.kill(-child.pid!, "SIGKILL");
-  } catch { try { child.kill("SIGKILL"); } catch { /* 已退出 */ } }
-}
-
 /**
  * 钩子命令怎么交给 shell：Unix 用 /bin/sh -c；Windows 用 %ComSpec% /d /s /c "<命令>"。
  * Windows 必须在整条命令外再包一层双引号（Node 的 shell:true 与 Codex 的钩子执行器都这么做）：
@@ -249,9 +244,8 @@ function killTree(child: ChildProcess, platform: NodeJS.Platform): void {
  * （CI 的 Windows 真机上踩到的，2026-12-14）。
  */
 export function hookShell(command: string, platform: NodeJS.Platform = process.platform, comSpec: string | undefined = process.env.ComSpec): { cmd: string; args: string[]; windowsVerbatimArguments?: boolean } {
-  return platform === "win32"
-    ? { cmd: comSpec ?? "cmd.exe", args: ["/d", "/s", "/c", `"${command}"`], windowsVerbatimArguments: true }
-    : { cmd: "/bin/sh", args: ["-c", command] };
+  // 与 run_command 同一个构造（那边 2026-12-14 也改成了外包一层引号）
+  return shellFor(command, platform, comSpec);
 }
 
 /** 选这个平台要跑的命令：Windows 优先 commandWindows */
@@ -261,14 +255,18 @@ export function commandFor(handler: HookHandler, platform: NodeJS.Platform = pro
 
 /**
  * 跑一个钩子命令：stdin 写入 JSON，收 stdout/stderr（各封顶 256KB），超时整棵进程树杀掉。
- * 超时/中断时立刻返回，不等孙进程关管道（Windows 上子进程继承管道会让 close 迟迟不来）。
+ * 超时/中断时不等孙进程关管道（Windows 上子进程继承管道会让 close 迟迟不来），
+ * 但要等杀进程树真的完成再返回：Windows 的 taskkill 是另起的进程，机器忙时起它就要一两秒，
+ * 以前 spawn 完就返回，调用方以为钩子已死、其实孙进程还在跑（Windows CI run 49146992749）。
+ * 超时从钩子进程起来之后开始算（spawn 本身在忙的 Windows 上可能就要一两秒）。
  */
 export function runHookCommand(command: string, o: RunHookOptions): Promise<HookRunResult> {
   const platform = o.platform ?? process.platform;
   const t0 = Date.now();
   const { cmd, args, windowsVerbatimArguments } = hookShell(command, platform);
   return new Promise((resolve) => {
-    let done = false, timedOut = false;
+    let done = false, timedOut = false, killing = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const out: Buffer[] = [], err: Buffer[] = [];
     let outBytes = 0, errBytes = 0;
     let child: ChildProcess;
@@ -282,30 +280,34 @@ export function runHookCommand(command: string, o: RunHookOptions): Promise<Hook
     const stop = (why: "timeout" | "abort") => {
       if (done) return;
       if (why === "timeout") timedOut = true;
-      killTree(child, platform);
+      if (killing) return;
+      killing = true;
+      clearTimeout(timer);
       child.stdout?.destroy(); child.stderr?.destroy(); child.stdin?.destroy();
-      finish({ exitCode: null, ...(why === "abort" ? { spawnError: "已中断" } : {}) });
+      void killProcessTree(child.pid, platform).then((k) => {
+        finish({ exitCode: null, killDetail: k.detail, ...(why === "abort" ? { spawnError: "已中断" } : {}) });
+      });
     };
     const onAbort = () => stop("abort");
-    const timer = setTimeout(() => stop("timeout"), Math.max(1, o.timeoutMs));
     try {
       child = spawn(cmd, args, {
         cwd: o.cwd, env: o.env ?? process.env, windowsHide: true, windowsVerbatimArguments: !!windowsVerbatimArguments,
         detached: platform !== "win32", stdio: ["pipe", "pipe", "pipe"],
       });
     } catch (e) {
-      clearTimeout(timer);
       resolve({ exitCode: null, stdout: "", stderr: "", timedOut: false, spawnError: e instanceof Error ? e.message : String(e), durationMs: Date.now() - t0 });
       return;
     }
+    timer = setTimeout(() => stop("timeout"), Math.max(1, o.timeoutMs));
     o.signal?.addEventListener("abort", onAbort, { once: true });
     if (o.signal?.aborted) { onAbort(); return; }
     child.stdout!.on("data", (c: Buffer) => { if (outBytes < MAX_HOOK_OUTPUT_BYTES) { out.push(c.subarray(0, MAX_HOOK_OUTPUT_BYTES - outBytes)); outBytes += c.length; } });
     child.stderr!.on("data", (c: Buffer) => { if (errBytes < MAX_HOOK_OUTPUT_BYTES) { err.push(c.subarray(0, MAX_HOOK_OUTPUT_BYTES - errBytes)); errBytes += c.length; } });
     child.stdin!.on("error", () => { /* 钩子不读 stdin 就退出：EPIPE 忽略 */ });
     child.stdin!.end(o.input, "utf8");
-    child.on("error", (e) => finish({ exitCode: null, spawnError: e.message }));
-    child.on("close", (code) => finish({ exitCode: code }));
+    // 正在杀树时以杀完的结果为准（不让被杀后的退出码抢先、丢掉「已中断」）
+    child.on("error", (e) => { if (!killing) finish({ exitCode: null, spawnError: e.message }); });
+    child.on("close", (code) => { if (!killing) finish({ exitCode: code }); });
   });
 }
 
