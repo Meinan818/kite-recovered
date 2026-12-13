@@ -16,9 +16,14 @@ export type Category =
 /** mock 回放脚本的一轮：模型这一轮吐出的流式事件 */
 export type ScriptRound = StreamEvent[];
 
+/** 题目套件：回归套件（应当稳定全过，红了就是改坏了）/ 能力套件（难题，过不过本身是数据） */
+export type Suite = "regression" | "capability";
+
 export interface Task {
   /** 唯一 id，用于 --only 过滤和报告 */
   id: string;
+  /** 所属套件；不写则按类别推断（可靠性类 = 能力套件，其余 = 回归套件），见 suiteOf */
+  suite?: Suite;
   title: string;
   category: Category;
   /** 初始工作目录：相对路径 → 文件内容 */
@@ -78,6 +83,13 @@ export interface Assert {
 
 /** 一道题的跑分结果 */
 export interface TaskResult {
+  /** 第几次试跑（--trials k 时 1..k；旧报告没有这个字段，视为 1） */
+  trial?: number;
+  /**
+   * passed 通过 / failed 模型的问题 / blocked 环境挡住（额度用完、网络 502、限流……不算模型错，不计入通过率分母）。
+   * 旧报告没有这个字段：按 pass 推断。
+   */
+  status?: "passed" | "failed" | "blocked";
   id: string;
   title: string;
   category: Category;

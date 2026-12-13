@@ -278,3 +278,147 @@ test("命令行参数、选题与模型服务工厂", () => {
   assert.throws(() => providerFactory("nope"), /不认识的模型服务/);
   assert.equal(providerFactory("mock")(allTasks[0]!).id, "mock");
 });
+
+// ───────────── 多次试跑 / blocked / 基线对比 / openrouter 保险 ─────────────
+import { aggregate, statsOf, compareToBaseline, isBlockedError, isQuotaError, suiteOf } from "../src/trials.ts";
+import { formatAggregate, formatComparison } from "../src/report.ts";
+import { loadBaseline } from "../src/cli.ts";
+import type { TaskResult } from "../src/types.ts";
+
+const fake = (id: string, status: "passed" | "failed" | "blocked", trial = 1, category = "单处编辑"): TaskResult => ({
+  id, title: id, category: category as TaskResult["category"], pass: status === "passed", status, trial, failures: status === "passed" ? [] : ["x"],
+  durationMs: 1, modelCalls: 1, toolCalls: 0, toolErrors: 0, inputTokens: 0, outputTokens: 0, finish: "done",
+});
+
+test("trials：pass@1 / pass@k / pass^k 的算法，blocked 不进分母", () => {
+  const aggs = aggregate([
+    fake("a", "passed", 1), fake("a", "passed", 2), fake("a", "passed", 3),   // 稳：3/3
+    fake("b", "passed", 1), fake("b", "failed", 2), fake("b", "failed", 3),   // 抖：1/3
+    fake("c", "blocked", 1), fake("c", "blocked", 2),                         // 全被挡
+    fake("d", "passed", 1), fake("d", "blocked", 2),                          // 1 次有效且过
+  ]);
+  const m = Object.fromEntries(aggs.map((a) => [a.id, a]));
+  assert.equal(m.a!.passAt1, 1); assert.ok(m.a!.passPowK && m.a!.passAtK);
+  assert.ok(Math.abs(m.b!.passAt1! - 1 / 3) < 1e-9); assert.ok(m.b!.passAtK && !m.b!.passPowK);
+  assert.equal(m.c!.passAt1, null); assert.ok(!m.c!.passAtK && !m.c!.passPowK && m.c!.valid === 0);
+  assert.equal(m.d!.valid, 1); assert.ok(m.d!.passPowK);
+  const st = statsOf(aggs);
+  assert.equal(st.tasks, 4); assert.equal(st.blockedTasks, 1);
+  assert.ok(Math.abs(st.passAt1 - (1 + 1 / 3 + 1) / 3) < 1e-9);
+  assert.ok(Math.abs(st.passPowK - 2 / 3) < 1e-9); // a、d 靠得住，b 不
+});
+
+test("旧报告（没有 status/trial）也能当基线：按 pass 推断", () => {
+  const old = { ...fake("a", "passed"), status: undefined, trial: undefined } as TaskResult;
+  const aggs = aggregate([old]);
+  assert.equal(aggs[0]!.passAt1, 1);
+});
+
+test("基线对比：变差、变好、新增、缺失、无法比分得对", () => {
+  const base = aggregate([fake("keep", "passed"), fake("worse", "passed"), fake("better", "failed"), fake("gone", "passed"), fake("blk", "passed")]);
+  const cur = aggregate([fake("keep", "passed"), fake("worse", "failed"), fake("better", "passed"), fake("new", "passed"), fake("blk", "blocked")]);
+  const c = compareToBaseline(cur, base);
+  assert.deepEqual(c.regressed.map((x) => x.id), ["worse"]);
+  assert.deepEqual(c.improved.map((x) => x.id), ["better"]);
+  assert.deepEqual(c.unchanged, ["keep"]);
+  assert.deepEqual(c.added, ["new"]);
+  assert.deepEqual(c.missing, ["gone"]);
+  assert.deepEqual(c.incomparable, ["blk"]);
+  const text = formatComparison(c, "上次");
+  assert.match(text, /变差 1，变好 1/); assert.match(text, /⚠ 变差（回归）/); assert.match(text, /worse/);
+});
+
+test("错误分类：额度/限流/网关算 blocked，普通模型错不算；额度类要立即停", () => {
+  assert.ok(isBlockedError("Rate limit exceeded: free-models-per-day"));
+  assert.ok(isBlockedError("HTTP 502 upstream request failed"));
+  assert.ok(isBlockedError("fetch failed"));
+  assert.ok(!isBlockedError("工具参数不是合法 JSON"));
+  assert.ok(!isBlockedError(undefined));
+  assert.ok(isQuotaError("Rate limit exceeded: free-models-per-day. Add 10 credits"));
+  assert.ok(isQuotaError("今日额度用完"));
+  assert.ok(!isQuotaError("HTTP 502"));
+  assert.ok(!isQuotaError("rate limit, retry after 3s")); // 普通限流可以等
+});
+
+test("套件：可靠性类 = 能力套件，其余 = 回归；题目可显式指定", () => {
+  assert.equal(suiteOf({ category: "可靠性" }), "capability");
+  assert.equal(suiteOf({ category: "重命名" }), "regression");
+  assert.equal(suiteOf({ category: "重命名", suite: "capability" }), "capability");
+  assert.ok(selectTasks(undefined, "capability").every((t) => t.category === "可靠性"));
+  assert.equal(selectTasks(undefined, "capability").length + selectTasks(undefined, "regression").length, allTasks.length);
+});
+
+test("runSuite --trials：每题跑 k 次、trial 序号对、transcript 回调拿到完整会话", async () => {
+  cleanEnv();
+  const tasks = [byId("fix-bug-sum-range"), byId("rename-symbol")];
+  const seen: string[] = [];
+  const results = await runSuite(tasks, {
+    providerFor: (t) => replay(t.solution), model: "mock", timeoutMs: 30_000, trials: 3,
+    onTranscript: (task, trial, msgs) => { assert.ok(msgs.length >= 3); seen.push(`${task.id}#${trial}`); },
+  });
+  assert.equal(results.length, 6);
+  assert.deepEqual(results.map((r) => r.trial), [1, 1, 2, 2, 3, 3]); // 先把每题各跑一遍，再跑下一轮
+  assert.ok(results.every((r) => r.status === "passed"));
+  assert.equal(seen.length, 6);
+  const aggs = aggregate(results);
+  assert.ok(aggs.every((a) => a.trials === 3 && a.passPowK));
+  assert.match(formatAggregate(results), /pass\^3/);
+});
+
+test("不稳的模型：第 1 次对、第 2 次空手 → pass@1=50%、pass@2=是、pass^2=否", async () => {
+  cleanEnv();
+  const task = byId("fix-bug-sum-range");
+  let n = 0;
+  const results = await runSuite([task], { providerFor: (t) => (n++ === 0 ? replay(t.solution) : noop()), model: "mock", timeoutMs: 30_000, trials: 2 });
+  const [a] = aggregate(results);
+  assert.equal(a!.passAt1, 0.5); assert.ok(a!.passAtK); assert.ok(!a!.passPowK);
+});
+
+/** 一个永远报“今日额度用完”的模型 */
+const quotaProvider = (): Provider => ({
+  id: "quota",
+  // eslint-disable-next-line require-yield
+  async *stream(): AsyncIterable<StreamEvent> { throw new ProviderError(429, "Rate limit exceeded: free-models-per-day"); },
+});
+
+test("额度用完：标 blocked、立即停手，不再跑后面的题", async () => {
+  cleanEnv();
+  const stops: string[] = [];
+  const results = await runSuite([byId("fix-bug-sum-range"), byId("rename-symbol")], {
+    providerFor: () => quotaProvider(), model: "x", timeoutMs: 20_000, trials: 2, onStop: (w) => stops.push(w),
+  });
+  assert.equal(results.length, 1, "停手后不该再跑别的题");
+  assert.equal(results[0]!.status, "blocked");
+  assert.ok(!results[0]!.pass);
+  assert.equal(stops.length, 1);
+  const s = summarize(results);
+  assert.equal(s.blocked, 1); assert.equal(s.rate, 0);
+  assert.match(formatTable(results), /被挡/);
+});
+
+test("命令行：--trials/--suite/--baseline/--transcripts 解析；openrouter 只准 :free", () => {
+  const a = parseArgs(["--trials", "3", "--suite", "capability", "--baseline", "auto", "--transcripts"]);
+  assert.equal(a.trials, 3); assert.equal(a.suite, "capability"); assert.equal(a.baseline, "auto"); assert.ok(a.transcripts);
+  assert.throws(() => parseArgs(["--trials", "0"]), /1~20/);
+  assert.throws(() => parseArgs(["--trials", "2.5"]), /整数/);
+  assert.throws(() => parseArgs(["--suite", "nope"]), /regression/);
+  assert.throws(() => parseArgs(["--provider", "openrouter", "--model", "openai/gpt-5"]), /:free/);
+  assert.equal(parseArgs(["--provider", "openrouter", "--model", "nvidia/nemotron-3-ultra-550b-a55b:free"]).model, "nvidia/nemotron-3-ultra-550b-a55b:free");
+  assert.equal(typeof providerFactory("openrouter", {})(allTasks[0]!).stream, "function"); // 不要求 key（代理注入）
+});
+
+test("loadBaseline：auto 取同服务最新且排除本次；坏文件报人话", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "kite-eval-base-"));
+  const w = (n: string, results: TaskResult[]) => fs.writeFile(path.join(dir, n), JSON.stringify({ results }));
+  await w("2026-01-01T00-00-00-000Z-mock.json", [fake("old", "passed")]);
+  await w("2026-01-02T00-00-00-000Z-mock.json", [fake("newer", "passed")]);
+  await w("2026-01-03T00-00-00-000Z-deepseek.json", [fake("other", "passed")]);
+  const cur = path.join(dir, "2026-01-04T00-00-00-000Z-mock.json");
+  await w("2026-01-04T00-00-00-000Z-mock.json", [fake("self", "passed")]);
+  const b = await loadBaseline("auto", dir, "mock", cur);
+  assert.equal(b.results[0]!.id, "newer");
+  await assert.rejects(loadBaseline("auto", dir, "nope"), /没有同服务/);
+  await fs.writeFile(path.join(dir, "bad.json"), "{");
+  await assert.rejects(loadBaseline(path.join(dir, "bad.json"), dir, "mock"), /读不了基线/);
+  await fs.rm(dir, { recursive: true, force: true });
+});

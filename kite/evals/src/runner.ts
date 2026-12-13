@@ -10,6 +10,7 @@ import { Kernel } from "@kite/core";
 import type { Provider, ChatRequest, StreamEvent, ChatMessage } from "@kite/providers";
 import type { KiteEvent } from "@kite/protocol";
 import { createAssert } from "./assert.ts";
+import { isBlockedError, isQuotaError } from "./trials.ts";
 import type { ApprovalRecord, CallRecord, CheckContext, Task, TaskResult } from "./types.ts";
 
 export interface RunOptions {
@@ -23,6 +24,16 @@ export interface RunOptions {
   keep?: boolean;
   /** 每跑完一题回调（打印进度） */
   onResult?(r: TaskResult): void;
+  /** 第几次试跑（runSuite 的 trials>1 时由它填；单跑默认 1） */
+  trial?: number;
+  /** 每题跑完把完整会话记录（消息 + 工具调用 + 结果）交出来，存 transcript 用；判分出问题时回看全过程 */
+  onTranscript?(task: Task, trial: number, messages: ChatMessage[]): void | Promise<void>;
+  /** 每道题跑几次（默认 1） */
+  trials?: number;
+  /** 遇到“今日额度用完”立即停手，不再跑后面的题（默认 true；额度用完重试只会白等） */
+  stopOnQuota?: boolean;
+  /** 因额度停手时回调 */
+  onStop?(reason: string): void;
 }
 
 /** 给 provider 套一层计数：调用次数、token 合计 */
@@ -113,7 +124,8 @@ export async function runTask(task: Task, opts: RunOptions): Promise<TaskResult>
   }
   const durationMs = Date.now() - t0;
 
-  const calls = pairCalls(kernel.history(sessionId));
+  const history = kernel.history(sessionId);
+  const calls = pairCalls(history);
   const ctx: CheckContext = { cwd, answer, calls, approvals, finish, initial: task.files };
   const { t, failures } = createAssert(ctx);
   try {
@@ -126,7 +138,11 @@ export async function runTask(task: Task, opts: RunOptions): Promise<TaskResult>
 
   if (!opts.keep) await fs.rm(cwd, { recursive: true, force: true });
 
+  const blocked = finish === "error" && isBlockedError(error);
+  const trial = opts.trial ?? 1;
+  await opts.onTranscript?.(task, trial, history);
   const result: TaskResult = {
+    trial, status: failures.length === 0 ? "passed" : blocked ? "blocked" : "failed",
     id: task.id, title: task.title, category: task.category,
     pass: failures.length === 0, failures, durationMs,
     modelCalls: stats.calls, toolCalls: calls.length, toolErrors: calls.filter((c) => c.isError).length,
@@ -137,9 +153,22 @@ export async function runTask(task: Task, opts: RunOptions): Promise<TaskResult>
   return result;
 }
 
-/** 依次跑一组题（顺序跑：真实模型有速率限制，且结果更好复现） */
+/**
+ * 依次跑一组题（顺序跑：真实模型有速率限制，且结果更好复现）。
+ * trials=k 时按“第 1 轮全部题 → 第 2 轮全部题…”的顺序跑：中途额度用完，也至少每题都有第一次结果。
+ */
 export async function runSuite(tasks: Task[], opts: RunOptions): Promise<TaskResult[]> {
   const out: TaskResult[] = [];
-  for (const task of tasks) out.push(await runTask(task, opts));
+  const k = Math.max(1, Math.floor(opts.trials ?? 1));
+  for (let trial = 1; trial <= k; trial++) {
+    for (const task of tasks) {
+      const r = await runTask(task, { ...opts, trial });
+      out.push(r);
+      if ((opts.stopOnQuota ?? true) && isQuotaError(r.error)) {
+        opts.onStop?.(`额度用完，已停手（${r.id} 第 ${trial} 次）：${(r.error ?? "").slice(0, 120)}`);
+        return out;
+      }
+    }
+  }
   return out;
 }

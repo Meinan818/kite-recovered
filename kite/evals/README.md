@@ -84,3 +84,12 @@ npm run typecheck # 在 kite/ 下等价于 npx tsc -p evals
 
 - DeepSeek：2026-12-09 12:09 试了一次仍返回 `502 upstream request failed`（与此前一致，像沙箱出口到 api.deepseek.com 不通）；runner 会把它记为“回合出错”并照常出报告。
 - token 在 mock 下是按字符数粗估的，只用于验证统计链路；真实服务用接口返回的 usage。
+
+## 多次试跑、基线对比、openrouter（12-14 加）
+- `--trials k`：每题跑 k 次（先把每题各跑一遍再跑下一轮），报告 pass@1（平均一次能过的概率）、pass@k（k 次里至少过一次）、pass^k（k 次全过，“靠得住”的指标）。回归套件看 pass^k，能力套件看 pass@1。
+- `--suite regression|capability`：只跑某个套件（可靠性类 = 能力套件，其余 = 回归套件，题里可用 `suite` 字段覆盖）。
+- `--baseline <旧报告.json|auto>`：和旧报告对比，先列“变差”的题（回归），再列变好的；auto = 结果目录里同服务最新一份。
+- `--transcripts`：每次试跑的完整会话（消息、工具调用、结果）存到 `<报告>-transcripts/<题>/<次>.json`。
+- 状态三态 passed / failed / blocked：额度用完、502、限流是 blocked，不算模型错、不进通过率分母；碰到“今日额度用完”立即停手不重试。
+- `--provider openrouter --model <id>:free`：沙箱里 `NODE_USE_ENV_PROXY=1` 由代理注入 key；非 :free 的模型 id 直接拒绝。
+- 依据：Anthropic《Demystifying evals for AI agents》、τ-bench（arXiv:2406.12045）、天枢 benchmark 的 blocked 状态（Apache-2.0）。
