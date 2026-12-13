@@ -52,7 +52,7 @@ export async function runServe(argv: string[]): Promise<void> {
   const kernel = new Kernel({
     providers, ...(a.demo ? { registry: demoRegistry() } : mcp?.registry ? { registry: mcp.registry } : {}),
     ...(resolved?.compactModel ? { compactModel: resolved.compactModel } : {}),
-    ...(a.demo ? {} : { cacheLedgerDir: join(kiteHome(), "cache-ledger") }),
+    ...(a.demo ? {} : { cacheLedgerDir: join(kiteHome(), "cache-ledger"), hooks: true }),
   });
   // 引擎路由（非 demo）：新会话按配置/界面选 Codex（默认）或自研；Codex 起不来自动回退并提示
   let engineFromFile: "kite" | "codex" | undefined;

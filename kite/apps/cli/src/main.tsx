@@ -69,7 +69,7 @@ if (process.argv[2] === "exec") {
   k ??= new Kernel({
     providers, ...(ea.demo ? { registry: demoRegistry() } : mcp?.registry ? { registry: mcp.registry } : {}),
     ...(compactModel ? { compactModel } : {}),
-    ...(ea.demo ? {} : { cacheLedgerDir: join(kiteHome(), "cache-ledger") }),
+    ...(ea.demo ? {} : { cacheLedgerDir: join(kiteHome(), "cache-ledger"), hooks: true }),
   });
   // 技能清单拼在任务前面（appendix 增量，不进系统提示词）
   if (!ea.demo) ea.prompt = withSkillsAppendix(ea.prompt, await discoverSkillsSafe(ea.cwd));
@@ -124,7 +124,7 @@ if (!kernel && !args.demo) mcp = await wireMcp(mcpServers, { configErrors: mcpCo
 kernel ??= new Kernel({
   providers, ...(contextLimit ? { contextLimit } : {}), ...(args.demo ? { registry: demoRegistry() } : mcp?.registry ? { registry: mcp.registry } : {}),
   ...(compactModel ? { compactModel } : {}),
-  ...(args.demo ? {} : { cacheLedgerDir: join(kiteHome(), "cache-ledger") }),
+  ...(args.demo ? {} : { cacheLedgerDir: join(kiteHome(), "cache-ledger"), hooks: true }),
 });
 const skills = args.demo ? [] : await discoverSkillsSafe(cwd);
 let version = "0.0.1";

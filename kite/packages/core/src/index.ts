@@ -1,4 +1,9 @@
 export { Kernel, historyTurnsOf, missingProviderText, type KernelOptions, type Listener, type KernelLike } from "./kernel.ts";
+export {
+  HookEngine, loadHooks, parseHooksFile, trustHooks, readTrusted, hookHash, matcherHits, interpretHookResult, runHookCommand, commandFor,
+  projectHookFiles, kiteHomeDir, hookToolName, TOOL_ALIASES, HOOK_EVENTS, DEFAULT_HOOK_TIMEOUT_SEC,
+  type HookEvent, type HookHandler, type LoadedHook, type HookSet, type HookAggregate, type HookVerdict, type HookRunResult,
+} from "./hooks.ts";
 export { forkMessages, forkTitleOf, isTurnStartMessage, turnStartIndexes } from "./fork.ts";
 export { runTurn, needsApproval, kindOf, MAX_TOOL_RESULT_CHARS, type TurnDeps, type Draft, type TurnOutcome } from "./agent.ts";
 export {
