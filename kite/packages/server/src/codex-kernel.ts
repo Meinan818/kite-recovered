@@ -19,6 +19,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { resolve as resolvePath } from "node:path";
+import { realpathSync } from "node:fs";
 import { historyTurnsOf, titleOf, cleanSessionTitle, latestThoughtTitle, ExternalEventRecorder, pruneEventLogs, type Listener, type SessionSnapshot } from "@kite/core";
 import { migrateModelId, normalizeEffort, normalizeSandboxMode, type Command, type Effort, type FileChange, type KiteEvent, type ModelRef, type PermissionMode, type SandboxMode, type StepKind, type IsolationInfo } from "@kite/protocol";
 import type { ChatMessage } from "@kite/providers";
@@ -238,7 +239,7 @@ export class CodexKernel {
     model = migrateRef(model);
     const conn = await this.connection(model);
     const permission: PermissionMode = "ask", sandboxMode: SandboxMode = "workspace-write";
-    const r = await conn.rpc.request("thread/start", { cwd, model: model.model, approvalPolicy: approvalPolicyOf(permission), sandbox: sandboxOf(sandboxMode) });
+    const r = await conn.rpc.request("thread/start", { cwd: codexCwd(cwd), model: model.model, approvalPolicy: approvalPolicyOf(permission), sandbox: sandboxOf(sandboxMode) });
     const threadId: string | undefined = r?.thread?.id;
     if (!threadId) throw new Error("codex thread/start 没返回线程 id");
     const s = this.newSession(randomUUID(), cwd, model, effort);
@@ -260,7 +261,7 @@ export class CodexKernel {
   private async ensureThread(s: CSession): Promise<{ conn: CodexConnection; threadId: string }> {
     if (s.conn && s.threadId) return { conn: s.conn, threadId: s.threadId };
     const conn = await this.connection(s.model);
-    const common = { cwd: s.cwd, model: s.model.model, approvalPolicy: approvalPolicyOf(s.permission), sandbox: sandboxOf(s.sandboxMode) };
+    const common = { cwd: codexCwd(s.cwd), model: s.model.model, approvalPolicy: approvalPolicyOf(s.permission), sandbox: sandboxOf(s.sandboxMode) };
     let threadId: string | undefined;
     if (s.resumeThreadId) {
       try { threadId = (await conn.rpc.request("thread/resume", { threadId: s.resumeThreadId, ...common }))?.thread?.id; }
@@ -591,6 +592,16 @@ export class CodexKernel {
     for (const l of this.listeners) if (!l.sessionId || l.sessionId === s.id) l.fn(e);
     if (this.eventLogDir && this.sessions.has(s.id)) this.recorderOf(s)?.event(e);
   }
+}
+
+/**
+ * 发给 codex 的工作目录用真实长路径：Windows 受限令牌沙箱（unelevated）会把“按配置算的可写根”和“按真实路径算的可写根”
+ * 对一遍，8.3 短名（C:\Users\RUNNER~1\…，用户名超过 8 个字符时 %TEMP% 就是这样）和长名对不上，codex 0.177.3 直接拒绝执行
+ * （"cannot enforce split writable root sets directly; refusing to run unsandboxed"，codex-rs/sandboxing/src/windows.rs）。
+ * realpathSync.native 在 Windows 上会展开短名；目录不存在等就原样给。
+ */
+export function codexCwd(cwd: string): string {
+  try { return realpathSync.native(cwd); } catch { return cwd; }
 }
 
 /** 会话当前档位下的隔离：完全访问档就是没有；其它档用 codex 进程报的（还没连上就不报） */

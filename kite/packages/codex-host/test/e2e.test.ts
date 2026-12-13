@@ -5,7 +5,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { acceptReply, locateCodex, startCodexHost, type CodexHost } from "../src/index.ts";
@@ -18,7 +18,8 @@ try { locateCodex(); } catch { codexAvailable = false; }
 const skip = codexAvailable ? false : "本机没有 codex 二进制，跳过端到端测试";
 
 async function withHost(fn: (h: CodexHost, ctx: { cwd: string; approvals: string[]; items: ThreadItem[]; mock: Awaited<ReturnType<typeof startMockChat>> }) => Promise<void>) {
-  const root = mkdtempSync(path.join(os.tmpdir(), "kite-codex-e2e-"));
+  // 真实长路径：Windows 上 %TEMP% 可能是 8.3 短名（RUNNER~1），受限令牌沙箱比对可写根时短名长名对不上会拒绝执行（见 server codexCwd）
+  const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "kite-codex-e2e-")));
   const cwd = path.join(root, "repo");
   mkdirSync(cwd);
   writeFileSync(path.join(cwd, "readme-kite.md"), "# demo\n");

@@ -38,9 +38,11 @@ const writeCmd = (file: string, text: string): string[] => win
   ? ["cmd.exe", "/d", "/s", "/c", `echo ${text}> "${file}"`]
   : ["/bin/sh", "-c", `printf '%s' '${text}' > '${file}'`];
 
-async function withHost(fn: (h: CodexHost, dirs: { ws: string; outside: string }) => Promise<void>) {
-  // realpath：macOS 的 /var → /private/var、Windows 的 8.3 短名，沙箱按真实路径比对
-  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "kite-codex-sbx-")));
+async function withHost(fn: (h: CodexHost, dirs: { ws: string; outside: string; shortWs: string }) => Promise<void>) {
+  // realpath.native：macOS 的 /var → /private/var、Windows 的 8.3 短名（C:\Users\RUNNER~1）展开成长名——
+  // codex 的 Windows 受限令牌沙箱按真实路径比对可写根，短名会被拒（"split writable root sets"）
+  const short = mkdtempSync(path.join(os.tmpdir(), "kite-codex-sbx-"));
+  const root = realpathSync.native(short);
   const ws = path.join(root, "ws"), outside = path.join(root, "outside");
   mkdirSync(ws); mkdirSync(outside);
   const logs: string[] = [];
@@ -53,7 +55,7 @@ async function withHost(fn: (h: CodexHost, dirs: { ws: string; outside: string }
     log: (l) => logs.push(l),
   });
   try {
-    await fn(host, { ws, outside });
+    await fn(host, { ws, outside, shortWs: path.join(short, "ws") });
   } catch (e) {
     console.error(logs.slice(-40).join("\n"));
     throw e;
@@ -81,7 +83,7 @@ test("Codex 沙箱：Windows 上生成的 config.toml 开了 unelevated", { skip
 });
 
 test("Codex 沙箱：工作区可写档——写工作区内成功、写工作区外被拦（对照：完全访问档能写）", { skip, timeout: 120_000 }, async (t) => {
-  await withHost(async (host, { ws, outside }) => {
+  await withHost(async (host, { ws, outside, shortWs }) => {
     const inside = path.join(ws, "inside.txt");
     const out = path.join(outside, "escape.txt");
 
@@ -98,6 +100,14 @@ test("Codex 沙箱：工作区可写档——写工作区内成功、写工作�
     console.log(`[codex-sandbox] 越界写：exit=${r2.exitCode} stderr=${r2.stderr.trim().slice(0, 300)}`);
     assert.equal(existsSync(out), false, "工作区外的文件不该被写出来");
     assert.notEqual(r2.exitCode, 0, "越界写应失败");
+
+    // 诊断（不判对错）：用 8.3 短名的工作区路径再跑一次，记录 codex 的反应，佐证“为什么要传长路径”
+    if (win && shortWs !== ws) {
+      try {
+        const rs = await exec(host, { command: writeCmd(path.join(shortWs, "short.txt"), "kite-short"), cwd: shortWs, sandboxPolicy: wsWrite(shortWs), timeoutMs: 60_000 });
+        console.log(`[codex-sandbox] 短名路径 ${shortWs}：exit=${rs.exitCode}`);
+      } catch (e) { console.log(`[codex-sandbox] 短名路径 ${shortWs}：${(e as Error).message}`); }
+    }
 
     // 对照组：不隔离时同一条命令能写——证明上面是沙箱拦的
     const r3 = await exec(host, { command: writeCmd(out, "kite-ctl"), cwd: ws, sandboxPolicy: { type: "dangerFullAccess" }, timeoutMs: 60_000 });

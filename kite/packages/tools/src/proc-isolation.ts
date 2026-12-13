@@ -215,11 +215,11 @@ export function linkedGitDir(root: string): string | undefined {
 
 /**
  * 工作区可写档要放开写的目录：工作区本身、worktree 的主 .git、/tmp、$TMPDIR，
- * 外加 KITE_OS_SANDBOX_WRITABLE 里列的（冒号分隔，给要写 ~/.cache 之类的人自己加）。真实路径，去重、只留存在的。
+ * 外加 KITE_OS_SANDBOX_WRITABLE 里列的（按 PATH 的分隔符：Unix 冒号、Windows 分号，给要写 ~/.cache 之类的人自己加）。真实路径，去重、只留存在的。
  */
 export function writableRoots(root: string, env: NodeJS.ProcessEnv = process.env): string[] {
   const out = new Set<string>();
-  const extra = (env["KITE_OS_SANDBOX_WRITABLE"] ?? "").split(":").filter(Boolean);
+  const extra = (env["KITE_OS_SANDBOX_WRITABLE"] ?? "").split(path.delimiter).filter(Boolean);
   for (const p of [root, linkedGitDir(root), "/tmp", env["TMPDIR"], os.tmpdir(), ...extra]) if (p && isDir(p)) out.add(real(p));
   return [...out];
 }

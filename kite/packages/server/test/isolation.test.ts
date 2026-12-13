@@ -75,3 +75,15 @@ test("自研引擎：session.updated 也带隔离；完全访问档写“无沙�
   await kernel.handle({ type: "sandbox.set", sessionId: id, mode: "full-access" });
   assert.match(lastIsolation(events, id)?.label ?? "", /无沙箱（完全访问档）/);
 });
+
+test("codexCwd：发给 codex 的工作目录用真实长路径（Windows 展开 8.3 短名）；不存在就原样", async () => {
+  const { codexCwd } = await import("../src/codex-kernel.ts");
+  const { realpathSync } = await import("node:fs");
+  const dir = mkdtempSync(path.join(os.tmpdir(), "kite-cwd-"));
+  try {
+    assert.equal(codexCwd(dir), realpathSync.native(dir));
+    if (process.platform === "win32") assert.doesNotMatch(codexCwd(dir), /~\d/, "不应再有 8.3 短名");
+    const missing = path.join(dir, "nope");
+    assert.equal(codexCwd(missing), missing);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
