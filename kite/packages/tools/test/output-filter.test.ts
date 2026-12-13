@@ -54,7 +54,8 @@ test("原文落盘目录：只有其中的 .txt 绝对路径放行；相对路�
   const p = (await persistRawOutput("原文", "x"))!;
   assert.ok(p.startsWith(path.resolve(rawOutputDir())));
   assert.equal(isRawOutputPath(p), true);
-  assert.equal(isRawOutputPath(path.relative(process.cwd(), p)), false);
+  // 相对路径不放行（Windows 上跨盘的 path.relative 会返回绝对路径，所以直接给相对写法）
+  assert.equal(isRawOutputPath(path.join("kite-raw-output", path.basename(p))), false);
   assert.equal(isRawOutputPath(path.join(rawOutputDir(), "..", "evil.txt")), false);
   assert.equal(isRawOutputPath(path.join(os.tmpdir(), "x.txt")), false);
 });

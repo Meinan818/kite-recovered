@@ -14,8 +14,10 @@ import { startMockChat } from "./mock-chat.ts";
 test("钩子命令：Unix 单引号转义；Windows 双引号 + set ELECTRON_RUN_AS_NODE；纯 Node 不加前缀", () => {
   assert.equal(verifyGateCommand("/usr/bin/node", "/h/it's/g.cjs", "/h/state", "linux", false), `'/usr/bin/node' '/h/it'\\''s/g.cjs' '/h/state'`);
   assert.equal(verifyGateCommand("/Applications/Kite.app/Contents/MacOS/Kite", "/a/g.cjs", "/a/s", "darwin", true), `ELECTRON_RUN_AS_NODE=1 '/Applications/Kite.app/Contents/MacOS/Kite' '/a/g.cjs' '/a/s'`);
-  assert.equal(verifyGateCommand("C:\\Program Files\\Kite\\Kite.exe", "C:\\Users\\me\\.kite\\codex\\ds\\kite-hooks\\verify-gate.cjs", "C:\\Users\\me\\.kite\\codex\\ds\\kite-hooks\\state", "win32", true),
-    `set ELECTRON_RUN_AS_NODE=1&& "C:\\Program Files\\Kite\\Kite.exe" "C:\\Users\\me\\.kite\\codex\\ds\\kite-hooks\\verify-gate.cjs" "C:\\Users\\me\\.kite\\codex\\ds\\kite-hooks\\state"`);
+  // Windows：Codex 用 PowerShell -Command 跑钩子 → & 调用 + 单引号（' 写成 ''），Electron 用 $env: 设变量
+  assert.equal(verifyGateCommand("C:\\Program Files\\Kite\\Kite.exe", "C:\\Users\\张三\\.kite\\codex\\ds\\kite-hooks\\verify-gate.cjs", "C:\\Users\\O'Neil\\state", "win32", true),
+    `$env:ELECTRON_RUN_AS_NODE='1'; & 'C:\\Program Files\\Kite\\Kite.exe' 'C:\\Users\\张三\\.kite\\codex\\ds\\kite-hooks\\verify-gate.cjs' 'C:\\Users\\O''Neil\\state'`);
+  assert.equal(verifyGateCommand("C:\\node\\node.exe", "C:\\a.cjs", "C:\\s", "win32", false), `& 'C:\\node\\node.exe' 'C:\\a.cjs' 'C:\\s'`);
 });
 
 test("installVerifyGate：写脚本与 hooks.json（Windows 带 commandWindows）", () => {
@@ -25,7 +27,7 @@ test("installVerifyGate：写脚本与 hooks.json（Windows 带 commandWindows�
   const h = hooks.hooks.Stop[0].hooks[0];
   assert.equal(h.type, "command");
   assert.equal(h.commandWindows, h.command);
-  assert.match(h.command, /^set ELECTRON_RUN_AS_NODE=1&& "C:\\Kite\\Kite\.exe" ".*verify-gate\.cjs" ".*state"$/);
+  assert.match(h.command, /^\$env:ELECTRON_RUN_AS_NODE='1'; & 'C:\\Kite\\Kite\.exe' '.*verify-gate\.cjs' '.*state'$/);
   assert.equal(readFileSync(g.scriptPath, "utf8"), VERIFY_GATE_SCRIPT);
   const unix = installVerifyGate(home, { runtime: "/usr/bin/node", platform: "linux", electron: false });
   assert.equal(JSON.parse(readFileSync(unix.hooksPath, "utf8")).hooks.Stop[0].hooks[0].commandWindows, undefined);
@@ -88,7 +90,7 @@ test("真 codex：改了文件没测试 → Stop 钩子续一轮（只续一次�
     let turnId = "";
     host.client.onAnyNotification((n: any) => {
       if (n.method === "turn/started") turnId = n.params.turn.id;
-      if (n.method === "hook/completed") hookRuns.push(n.params.run.status);
+      if (n.method === "hook/completed") { hookRuns.push(n.params.run.status); if (n.params.run.status === "failed") logs.push("HOOK FAILED " + JSON.stringify(n.params.run)); }
       // 模拟 Kite 服务端：看到改文件就写“未验证”（真实现见 server/codex-kernel.ts）
       if (n.method === "item/completed" && n.params.item.type === "fileChange")
         writeVerifyState(host.verifyStateDir!, n.params.threadId, { turnId, status: "unverified", reason: "KITE-GATE：你改了 hello.txt 但没跑测试" });
@@ -104,6 +106,7 @@ test("真 codex：改了文件没测试 → Stop 钩子续一轮（只续一次�
     assert.match(String(prompts[0]!.content), /<hook_prompt[^>]*>KITE-GATE/);
   } catch (e) {
     console.error(logs.slice(-30).join("\n"));
+    console.error(readFileSync(path.join(root, "codex-home", "hooks.json"), "utf8"));
     throw e;
   } finally {
     await host.close();

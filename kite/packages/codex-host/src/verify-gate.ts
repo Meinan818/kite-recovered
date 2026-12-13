@@ -17,9 +17,11 @@
  * Kite 的 CODEX_HOME 是 Kite 独占的目录（不碰用户 ~/.codex），hooks.json 整个由 Kite 生成。
  *
  * 跨平台：脚本用跑 Kite 的那个 Node（Electron 主进程时加 ELECTRON_RUN_AS_NODE=1 当 Node 用）执行。
- * Codex 在 Unix 用 `$SHELL -lc`、在 Windows 用 `%COMSPEC% /C` 跑钩子命令（codex-rs/hooks command_runner.rs），
- * 所以 Unix 写 `ELECTRON_RUN_AS_NODE=1 '<exe>' '<脚本>' '<状态目录>'`，Windows 写
- * `set ELECTRON_RUN_AS_NODE=1&& "<exe>" "<脚本>" "<状态目录>"`（commandWindows）。
+ * Codex 0.177.3 用“会话的默认 shell”跑钩子命令（core/src/session/mod.rs → hooks command_runner.rs）：
+ * Unix 是用户的 bash/zsh `-c`；Windows 是 PowerShell `-Command`（没有默认 shell 时才退回 %COMSPEC% /C）。
+ * 所以 Unix 写 `ELECTRON_RUN_AS_NODE=1 '<exe>' '<脚本>' '<状态目录>'`；Windows（commandWindows）写 PowerShell：
+ * `$env:ELECTRON_RUN_AS_NODE='1'; & '<exe>' '<脚本>' '<状态目录>'`——之前写成 cmd 语法，CI 的 Windows 真机上钩子直接失败。
+ * 退回 cmd 的少见情况下这条命令会失败：Codex 把它当钩子出错、不拦收尾，Kite 回合尾照样标“未验证”。
  */
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -60,8 +62,10 @@ setTimeout(pass, 8000).unref();
 const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
 /** 拼钩子命令。runtime=跑脚本的可执行文件；electron=它是 Electron（要当 Node 用） */
+const psq = (s: string) => `'${s.replace(/'/g, "''")}'`;
+
 export function verifyGateCommand(runtime: string, script: string, stateDir: string, platform: NodeJS.Platform = process.platform, electron = !!process.versions.electron): string {
-  if (platform === "win32") return `${electron ? "set ELECTRON_RUN_AS_NODE=1&& " : ""}"${runtime}" "${script}" "${stateDir}"`;
+  if (platform === "win32") return `${electron ? "$env:ELECTRON_RUN_AS_NODE='1'; " : ""}& ${psq(runtime)} ${psq(script)} ${psq(stateDir)}`;
   return `${electron ? "ELECTRON_RUN_AS_NODE=1 " : ""}${shq(runtime)} ${shq(script)} ${shq(stateDir)}`;
 }
 
