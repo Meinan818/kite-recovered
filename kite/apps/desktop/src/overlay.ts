@@ -97,6 +97,12 @@ export function placeMenu(
   return { x, y: Math.max(M, Math.min(y, view.h - M - size.h)), up };
 }
 
+/** 菜单在它那一侧最多能有多高（上下各留 8px）：放不下时菜单内部滚动，绝不伸出窗口（look-1：等审批时权限菜单从审批卡上沿往上开，矮窗口里会被顶出屏幕） */
+export function menuMaxHeight(anchor: { top: number; bottom: number }, viewH: number, up: boolean): number {
+  const M = 8, G = 4;
+  return Math.max(120, Math.floor(up ? anchor.top - G - M : viewH - anchor.bottom - G - M));
+}
+
 /* ---------------- toast ---------------- */
 export interface ToastItem { id: number; text: string; err?: boolean; sticky?: boolean; action?: { label: string; run: () => void } }
 export const TOAST_MS = 8000;

@@ -8,7 +8,7 @@
  */
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { layers, menuKey, placeMenu } from "./overlay.ts";
+import { layers, menuKey, placeMenu, menuMaxHeight } from "./overlay.ts";
 import { Icon } from "./ui.tsx";
 import type { IconName } from "./icons.ts";
 
@@ -71,10 +71,12 @@ export function Menu({ open, anchor, at, avoid, items, title, prefer = "down", a
       const r = anchor?.getBoundingClientRect();
       const a = r ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom } : { left: at?.x ?? 0, top: at?.y ?? 0, right: at?.x ?? 0, bottom: at?.y ?? 0 };
       const av = avoid?.getBoundingClientRect();
-      if (av && av.height > 0 && prefer === "up" && av.top < a.top) a.top = av.top - 4;
       const estH = 8 + (title ? 26 : 0) + items.reduce((h, x) => h + (x === "sep" ? 9 : x.sub ? 58 : 32), 0);
+      // 让开审批卡；但审批卡上面放不下整张菜单时（矮窗口）宁可盖住审批卡一会儿，也不把菜单顶出屏幕
+      if (av && av.height > 0 && prefer === "up" && av.top < a.top && av.top - 4 - 8 - 4 >= estH) a.top = av.top - 4;
       const p = placeMenu(a, { w: width ?? 200, h: estH }, { w: innerWidth, h: innerHeight }, prefer, align);
       setPlace({ left: p.x, ...(p.up ? { top: "auto", bottom: Math.max(8, innerHeight - a.top + 4) } : { top: a.bottom + 4, bottom: "auto" }),
+        maxHeight: menuMaxHeight(a, innerHeight, p.up), overflowY: "auto",
         transformOrigin: `${align === "end" ? "right" : "left"} ${p.up ? "bottom" : "top"}`, ["--up" as string]: p.up ? 1 : 0 });
     }
   }
