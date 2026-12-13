@@ -15,8 +15,8 @@ function pick(dir: string): string | null {
   return null;
 }
 
-/** 返回按顺序（全局→根→cwd）拼好的文本；没有任何说明文件时返回空串。 */
-export function loadAgentsMd(cwd: string, home: string = homedir()): string {
+/** 会生效的说明文件路径（全局→根→cwd 顺序；/status 显示用，和 loadAgentsMd 同一口径） */
+export function agentsMdFiles(cwd: string, home: string = homedir()): string[] {
   const chain: string[] = [];
   let dir = resolve(cwd);
   for (;;) {
@@ -30,6 +30,12 @@ export function loadAgentsMd(cwd: string, home: string = homedir()): string {
   const g = pick(join(home, ".kite"));
   if (g) files.push(g);
   for (const d of chain) { const p = pick(d); if (p && !files.includes(p)) files.push(p); }
+  return files;
+}
+
+/** 返回按顺序（全局→根→cwd）拼好的文本；没有任何说明文件时返回空串。 */
+export function loadAgentsMd(cwd: string, home: string = homedir()): string {
+  const files = agentsMdFiles(cwd, home);
   let budget = AGENTS_MD_LIMIT;
   const parts: string[] = [];
   for (const f of files) {

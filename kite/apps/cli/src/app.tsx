@@ -5,6 +5,8 @@
 import React, { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { Box, Text, useApp, useInput, useStdout } from "ink";
 import type { KernelLike, SessionSnapshot, SessionStore } from "@kite/core";
+import { agentsMdFiles } from "@kite/core";
+import { formatStatus } from "./status.ts";
 import type { CheckpointInfo, Command, Effort, KiteEvent, ModelRef, PermissionMode } from "@kite/protocol";
 import { parseSlash, suggest, COMMANDS } from "./slash.ts";
 import { reduce, initialState, addUserMessage, addNotice, clearEntries, restoreEntries, resolveApproval, formatUsage, type UiState } from "./state.ts";
@@ -261,6 +263,13 @@ export function App(props: AppProps) {
       case "resume": void doResume(r.target); break;
       case "clear": dispatch({ type: "clear" }); break;
       case "usage": say(formatUsage(state)); break;
+      case "status": {
+        let agentsMd: string[] = [];
+        try { agentsMd = agentsMdFiles(state.cwd || props.cwd); } catch { /* 读不了目录就当没有 */ }
+        const mcp = props.mcpStatus ? { connected: props.mcpStatus.filter((m) => m.ok).length, total: props.mcpStatus.length } : undefined;
+        say(formatStatus(state, { agentsMd, ...(mcp ? { mcp } : {}), kernel: props.onLink ? "shared" : "standalone" }));
+        break;
+      }
       case "toggle-diff": setShowDiff((v) => !v); break;
       case "undo": cmd({ type: "changes.revert", sessionId: sid }); break;
       case "compact":
