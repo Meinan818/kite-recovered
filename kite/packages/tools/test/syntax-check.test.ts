@@ -70,3 +70,21 @@ test("syntaxReport：只列有错的文件，路径统一成 /（Windows 风格�
   assert.doesNotMatch(r, /ok\.ts/);
   assert.equal(await checkFileSyntax(path.join(cwd, "missing.ts")), undefined, "文件不存在跳过");
 });
+
+test("TS 检查的 worker 不拖住进程退出（检查完进程自己就能退，evals/kite exec 不挂住）", async () => {
+  const { pathToFileURL } = await import("node:url");
+  const mod = pathToFileURL(path.resolve(import.meta.dirname, "../src/syntax-check.ts")).href;
+  const code = `import { checkTsSyntax } from ${JSON.stringify(mod)}; const r = await checkTsSyntax("let x = ;", "a.ts"); console.log("RESULT " + JSON.stringify(r));`;
+  // 写成文件跑（-e 下 import.meta/require 的解析和真实入口不一样）
+  const f = path.join(await fs.mkdtemp(path.join(os.tmpdir(), "kite-sx-exit-")), "run.mjs");
+  await fs.writeFile(f, code);
+  const t0 = Date.now();
+  const r = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", f], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(r.signal, null, `进程没自己退出（被超时杀掉），用了 ${Date.now() - t0}ms；stderr=${r.stderr}`);
+  assert.equal(r.status, 0, r.stderr);
+  const line = r.stdout.split("\n").find((l) => l.startsWith("RESULT "));
+  assert.ok(line, r.stdout);
+  // 本仓库装了 typescript：真的查出了语法错（不是因为没起 worker 才退得快）
+  const diags = JSON.parse(line.slice(7));
+  assert.ok(Array.isArray(diags) && diags.length >= 1, line);
+});

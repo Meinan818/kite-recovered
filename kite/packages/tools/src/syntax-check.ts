@@ -211,11 +211,14 @@ function getWorker(): Worker | undefined {
   try {
     tsWorker = new Worker(WORKER_SRC, { eval: true, workerData: { tsPath: p } });
   } catch { tsBreaker = true; return undefined; }
-  tsWorker.unref(); // 不让它拖住进程退出
-  tsWorker.on("message", (m: { id: number; diags?: SyntaxIssue[]; infra?: string }) => { pending.get(m.id)?.(m); pending.delete(m.id); });
+  tsWorker.on("message", (m: { id: number; diags?: SyntaxIssue[]; infra?: string }) => { const r = pending.get(m.id); pending.delete(m.id); r?.(m); });
   const dead = () => { tsWorker = undefined; for (const [, r] of pending) r({ infra: "worker 退出" }); pending.clear(); };
   tsWorker.on("error", dead);
   tsWorker.on("exit", dead);
+  // 空闲时不让它拖住进程退出；有请求在等结果时 ref 上（见 checkTsSyntax），否则 await 中途事件循环就空了。
+  // 必须在挂完 message 监听之后再 unref：Node 22 挂 message 监听会把 worker 重新 ref 上，
+  // 以前先 unref 后挂监听 = 白 unref，evals/`kite exec` 跑完不退出（hooks-1 Windows CI evals 步骤挂住，2026-12-14）
+  tsWorker.unref();
   return tsWorker;
 }
 
@@ -227,9 +230,11 @@ export async function checkTsSyntax(text: string, fileName: string): Promise<Syn
   const id = nextId++;
   const timeoutMs = warmed ? TIMEOUT_MS : FIRST_TIMEOUT_MS;
   const r = await new Promise<{ diags?: SyntaxIssue[]; infra?: string }>((resolve) => {
-    const t = setTimeout(() => { pending.delete(id); resolve({ infra: "超时" }); }, timeoutMs);
+    const t = setTimeout(() => { pending.delete(id); if (!pending.size) try { w.unref(); } catch { /* 已退出 */ } resolve({ infra: "超时" }); }, timeoutMs);
     t.unref?.();
-    pending.set(id, (m) => { clearTimeout(t); resolve(m); });
+    const settle = (m: { diags?: SyntaxIssue[]; infra?: string }) => { clearTimeout(t); if (!pending.size) try { w.unref(); } catch { /* 已退出 */ } resolve(m); };
+    pending.set(id, settle);
+    w.ref();
     w.postMessage({ id, text, fileName: path.basename(fileName) });
   });
   if (r.infra) {

@@ -7,6 +7,8 @@ on:
 jobs:
   test:
     runs-on: windows-latest
+    # 有进程挂住不退时（2026-12-14 evals 步骤因 worker 没 unref 挂了几十分钟）别占满默认 6 小时
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: kite
