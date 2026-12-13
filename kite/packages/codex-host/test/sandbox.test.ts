@@ -99,10 +99,19 @@ test("Codex 沙箱：工作区可写档——写工作区内成功、写工作�
     }
     assert.match(readFileSync(inside, "utf8"), /kite-in/);
 
-    const r2 = await exec(host, { command: writeCmd(out, "kite-out"), cwd: ws, sandboxPolicy: wsWrite(ws), timeoutMs: 60_000 });
-    console.log(`[codex-sandbox] 越界写：exit=${r2.exitCode} ${(r2.stderr.split(/\r?\n/).find((l) => /E(PERM|ACCES|ROFS)|denied|read-only/i.test(l)) ?? r2.stderr.trim().slice(0, 200)).trim()}`);
+    // 越界写：Linux 上 codex 回 exitCode≠0（EROFS）；Windows 上 codex 直接回 JSON-RPC 错误“sandbox denied exec error … EPERM”（CI run 49155889175 实测）
+    const o2 = await exec(host, { command: writeCmd(out, "kite-out"), cwd: ws, sandboxPolicy: wsWrite(ws), timeoutMs: 60_000 })
+      .then((r) => ({ r, e: undefined }), (e: Error) => ({ r: undefined, e }));
+    let blockedBy: string;
+    if (o2.r) {
+      assert.notEqual(o2.r.exitCode, 0, `越界写应失败：${o2.r.stdout}${o2.r.stderr}`);
+      blockedBy = o2.r.stderr;
+    } else {
+      assert.match(o2.e!.message, /sandbox denied|EPERM|EACCES|EROFS|denied/i, `越界写应被沙箱拒绝，实际报错：${o2.e!.message}`);
+      blockedBy = o2.e!.message;
+    }
+    console.log(`[codex-sandbox] 越界写被拦：${(blockedBy.split(/\r?\n/).find((l) => /E(PERM|ACCES|ROFS)|denied|read-only/i.test(l)) ?? blockedBy.slice(0, 200)).trim()}`);
     assert.equal(existsSync(out), false, "工作区外的文件不该被写出来");
-    assert.notEqual(r2.exitCode, 0, "越界写应失败");
 
     // 诊断（不判对错）：用 8.3 短名的工作区路径再跑一次，记录 codex 的反应，佐证“为什么要传长路径”
     if (win && shortWs !== ws) {
