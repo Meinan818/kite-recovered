@@ -2,6 +2,30 @@ import { spawn } from "node:child_process";
 import type { Tool } from "../types.ts";
 import { resolveInside } from "../paths.ts";
 import { OutputDecoder, shortCommand } from "../decode.ts";
+import { applyCommandFilter, hasFailureSignature } from "../command-filters.ts";
+import { persistRawOutput } from "../output-store.ts";
+
+/** 原文在内存里最多攒这么多字（够大的测试日志；再多只留头尾，落盘的原文也注明） */
+const RAW_KEEP = 8 * 1024 * 1024;
+
+/**
+ * 把命令的完整原文变成给模型看的内容（纯函数部分，便于测试）：
+ *  - 测试 / tsc / git 输出按语义过滤（command-filters.ts）：只留失败摘要和汇总行；
+ *  - 过滤了或超长截断了，就把原文落盘，结尾告诉模型路径（read_file 读，不要重跑）；
+ *  - 退出码 0 但输出里有失败签名（error TS、not ok、N failed…），醒目标出来——管道会把退出码洗成 0。
+ * rawPath 由调用方先落盘后传入（没落盘就不提路径）。
+ */
+export function modelOutputFor(command: string, raw: string, exitCode: number, fallback: string, rawPath?: string): { text: string; filtered: boolean; failureSignature: boolean } {
+  const failureSignature = exitCode === 0 && hasFailureSignature(raw.replace(/\r\n/g, "\n"));
+  const filteredText = raw.trim() ? applyCommandFilter(command, raw, exitCode) : null;
+  const useFilter = filteredText !== null && filteredText.length < raw.length;
+  let text = useFilter ? filteredText! : fallback;
+  const where = rawPath ? `完整原文 ${raw.split("\n").length} 行已存到 ${rawPath}，需要时用 read_file 读这个路径（不要重跑命令）` : "";
+  if (useFilter) text += `\n[输出已按命令类型精简：只留失败/汇总相关的行${where ? `；${where}` : ""}]`;
+  else if (fallback.length < raw.length && where) text += `\n[${where}]`;
+  if (failureSignature) text += "\n[注意：退出码是 0，但输出里有失败签名（如 error TS / not ok / N failed），按失败处理——可能被管道或脚本吞了退出码]";
+  return { text, filtered: useFilter, failureSignature };
+}
 
 /**
  * 回给模型的输出上限约 16KB（以前 64KB 且只留头部：测试失败的汇总在尾部，反而被截掉）。
@@ -26,7 +50,7 @@ export function shellFor(command: string, platform: string = process.platform, c
 /** 运行命令：实时把输出推给终端标签；超时或用户中断时杀掉整个进程 */
 export const runCommand: Tool<{ command: string; cwd?: string; timeout_sec?: number }> = {
   name: "run_command",
-  description: "在工作目录运行一条 shell 命令（编译、测试、git 等），返回退出码和输出（上限约 16KB，超了保留头尾、省略中间）。默认超时 120 秒。输出太长时请自己收窄：加 | head / | tail / 只跑单个测试文件。",
+  description: "在工作目录运行一条 shell 命令（编译、测试、git 等），返回退出码和输出。测试/类型检查/git 的输出会自动精简成失败摘要与汇总行；输出超过约 16KB 保留头尾。被精简或截断时结尾会给出完整原文的路径，用 read_file 读即可，不必重跑。默认超时 120 秒。",
   parameters: {
     type: "object",
     properties: {
@@ -48,13 +72,14 @@ export const runCommand: Tool<{ command: string; cwd?: string; timeout_sec?: num
     return new Promise((resolve) => {
       // detached：Unix 下让它自成进程组，超时能连子进程一起杀
       const child = spawn(cmd, args, { cwd, env: process.env, detached: process.platform !== "win32", windowsVerbatimArguments: !!windowsVerbatimArguments, stdio: ["ignore", "pipe", "pipe"] });
-      let head = "", tail = "", total = 0;
+      let head = "", tail = "", total = 0, raw = "", rawOverflow = false;
       let reason: "" | "timeout" | "abort" = "";
       // Windows 中文输出常是 GBK：按字节攒行再解，UTF-8 失败回退 gb18030，不出菱形问号
       const decOut = new OutputDecoder(), decErr = new OutputDecoder();
       const push = (s: string) => {
         ctx.onOutput?.(s);
         total += s.length;
+        if (!rawOverflow) { if (raw.length + s.length <= RAW_KEEP) raw += s; else rawOverflow = true; }
         if (head.length < HEAD_KEEP) head += s.slice(0, HEAD_KEEP - head.length);
         tail = (tail + s).slice(-TAIL_KEEP);
       };
@@ -62,7 +87,7 @@ export const runCommand: Tool<{ command: string; cwd?: string; timeout_sec?: num
       const outText = (): string => {
         if (total <= HEAD_KEEP) return head;
         if (total <= MAX_COMMAND_OUTPUT) return head + tail.slice(tail.length - (total - HEAD_KEEP));
-        return head + "\n…（输出过长，中间省略 " + (total - HEAD_KEEP - TAIL_KEEP) + " 字；需要中间部分请收窄命令重跑，如加 | grep / | head / | tail）…\n" + tail;
+        return head + "\n…（输出过长，中间省略 " + (total - HEAD_KEEP - TAIL_KEEP) + " 字）…\n" + tail;
       };
       child.stdout.on("data", (c: Buffer) => { const s = decOut.push(c); if (s) push(s); });
       child.stderr.on("data", (c: Buffer) => { const s = decErr.push(c); if (s) push(s); });
@@ -73,7 +98,7 @@ export const runCommand: Tool<{ command: string; cwd?: string; timeout_sec?: num
       const onAbort = () => { reason = "abort"; kill(); };
       ctx.signal?.addEventListener("abort", onAbort, { once: true });
       if (ctx.signal?.aborted) onAbort();
-      const finish = (code: number | null, err?: Error) => {
+      const finish = async (code: number | null, err?: Error) => {
         for (const d of [decOut, decErr]) { const s = d.flush(); if (s) push(s); }
         clearTimeout(timer);
         ctx.signal?.removeEventListener("abort", onAbort);
@@ -82,15 +107,23 @@ export const runCommand: Tool<{ command: string; cwd?: string; timeout_sec?: num
         if (err) return resolve({ content: `无法启动命令：${err.message}`, isError: true, summary: `运行 ${cmd} · 启动失败` });
         if (reason === "timeout") return resolve({ content: `${out}\n[超时 ${timeoutMs / 1000}s，已终止]`, isError: true, summary: `运行 ${cmd} · 超时已终止` });
         if (reason === "abort") return resolve({ content: `${out}\n[已被用户中断]`, isError: true, summary: `运行 ${cmd} · 已中断` });
+        // 原文：攒满了就用头+尾代替（注明），否则全文
+        const full = rawOverflow ? `${out}\n（原文超过 ${RAW_KEEP / 1024 / 1024}MB，落盘的也只有头尾）` : raw;
+        const exit = code ?? -1;
+        const filtered = full.trim() ? applyCommandFilter(a.command, full, exit) : null;
+        const needRaw = (filtered !== null && filtered.length < full.length) || total > MAX_COMMAND_OUTPUT;
+        const rawPath = needRaw ? await persistRawOutput(full, a.command) : undefined;
+        const m = modelOutputFor(a.command, full, exit, out, rawPath);
         resolve({
-          content: `[退出码 ${code}]\n${out}`,
+          content: `[退出码 ${code}]\n${m.text}`,
           isError: code !== 0,
           exitCode: code ?? undefined,
-          summary: `运行 ${cmd} · 退出码 ${code}`,
+          ...(m.failureSignature ? { failureSignature: true } : {}),
+          summary: `运行 ${cmd} · 退出码 ${code}${m.failureSignature ? "（输出里有失败）" : ""}`,
         });
       };
-      child.on("error", (e) => finish(null, e));
-      child.on("close", (code) => finish(code));
+      child.on("error", (e) => void finish(null, e));
+      child.on("close", (code) => void finish(code));
     });
   },
 };

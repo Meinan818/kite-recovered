@@ -31,7 +31,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { shellFor, clipMiddle } from "@kite/tools";
+import { clipMiddle } from "@kite/tools";
 
 export const HOOK_EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "PreCompact"] as const;
 export type HookEvent = typeof HOOK_EVENTS[number];
@@ -242,6 +242,18 @@ function killTree(child: ChildProcess, platform: NodeJS.Platform): void {
   } catch { try { child.kill("SIGKILL"); } catch { /* 已退出 */ } }
 }
 
+/**
+ * 钩子命令怎么交给 shell：Unix 用 /bin/sh -c；Windows 用 %ComSpec% /d /s /c "<命令>"。
+ * Windows 必须在整条命令外再包一层双引号（Node 的 shell:true 与 Codex 的钩子执行器都这么做）：
+ * /s 会去掉第一个和最后一个引号，不包的话 `"C:\node.exe" "a.mjs"` 会被剥成 `C:\node.exe" "a.mjs` 而跑不起来
+ * （CI 的 Windows 真机上踩到的，2026-12-14）。
+ */
+export function hookShell(command: string, platform: NodeJS.Platform = process.platform, comSpec: string | undefined = process.env.ComSpec): { cmd: string; args: string[]; windowsVerbatimArguments?: boolean } {
+  return platform === "win32"
+    ? { cmd: comSpec ?? "cmd.exe", args: ["/d", "/s", "/c", `"${command}"`], windowsVerbatimArguments: true }
+    : { cmd: "/bin/sh", args: ["-c", command] };
+}
+
 /** 选这个平台要跑的命令：Windows 优先 commandWindows */
 export function commandFor(handler: HookHandler, platform: NodeJS.Platform = process.platform): string {
   return platform === "win32" && handler.commandWindows?.trim() ? handler.commandWindows : handler.command;
@@ -254,7 +266,7 @@ export function commandFor(handler: HookHandler, platform: NodeJS.Platform = pro
 export function runHookCommand(command: string, o: RunHookOptions): Promise<HookRunResult> {
   const platform = o.platform ?? process.platform;
   const t0 = Date.now();
-  const { cmd, args, windowsVerbatimArguments } = shellFor(command, platform);
+  const { cmd, args, windowsVerbatimArguments } = hookShell(command, platform);
   return new Promise((resolve) => {
     let done = false, timedOut = false;
     const out: Buffer[] = [], err: Buffer[] = [];

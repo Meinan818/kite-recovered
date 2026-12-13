@@ -93,6 +93,12 @@ own header.
        drop-and-retry-once correction (from src/api/reasoning-repetition.ts)
      - packages/codex-host/src/home.ts — autoCompactLimitFor uses the same
        window − output reserve − safety margin arithmetic
+     - packages/tools/src/command-filters.ts — command-aware output filters
+       (node:test / npm test / vitest / jest / tsc --noEmit / git status / log /
+       diff), failure-signature check, "no filtering on pipes" rule (from
+       src/tools/command-filters.ts; git log/diff filters there credit rtk)
+     - packages/tools/src/output-store.ts — raw command output persisted to a
+       temp directory for read_file recovery (from src/tools/output-store.ts)
    Written by Kite after Tianshu's design, with Tianshu's parameters
    (2026-12-10; MODIFIED, see file headers): packages/core/src/cache.ts
    (appendixDelta, CacheAdvisor thresholds), packages/core/src/tool-recovery.ts

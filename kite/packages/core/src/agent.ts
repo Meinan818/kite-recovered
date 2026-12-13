@@ -307,7 +307,8 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
         if (r.exec) {
           if (r.exec.paths.length) evidence.recordChange(r.exec.paths);
           const cmd = typeof (call.args as any)?.command === "string" ? (call.args as any).command as string : "";
-          if (call.name === "run_command") evidence.recordCommand(cmd, r.exec.exitCode);
+          // 退出码 0 但输出里有失败签名（管道吞了退出码）：按失败记
+          if (call.name === "run_command") evidence.recordCommand(cmd, r.exec.failureSignature ? 1 : r.exec.exitCode);
           else if (call.name === "exec_start") evidence.recordExecStart(cmd, r.exec.head);
           else if (call.name === "exec_poll") evidence.recordExecExit(String((call.args as any)?.id ?? ""), r.exec.exitCode);
         }
@@ -539,7 +540,7 @@ async function modelRound(deps: TurnDeps, turnId: string, signal: AbortSignal, a
 interface ToolCallResult {
   acted: boolean; changed: boolean; isError: boolean; errorText?: string;
   /** 工具真的执行过才有（被拦截/拒绝的没有）：验证证据用 */
-  exec?: { paths: string[]; exitCode?: number; head: string };
+  exec?: { paths: string[]; exitCode?: number; head: string; failureSignature?: boolean };
 }
 
 /** 执行一次工具调用：开步骤 → Plan/沙箱拦截 → （审批）→ 执行 → 收步骤 → 更新改动 */
@@ -683,6 +684,7 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal, 
     exec: {
       paths: (res.changes ?? (res.change ? [res.change] : [])).map((c) => c.path),
       ...(res.exitCode !== undefined ? { exitCode: res.exitCode } : {}),
+      ...(res.failureSignature ? { failureSignature: true } : {}),
       head: res.content.slice(0, 200),
     },
   };

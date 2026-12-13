@@ -21,7 +21,7 @@
  * 所以 Unix 写 `ELECTRON_RUN_AS_NODE=1 '<exe>' '<脚本>' '<状态目录>'`，Windows 写
  * `set ELECTRON_RUN_AS_NODE=1&& "<exe>" "<脚本>" "<状态目录>"`（commandWindows）。
  */
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 export const VERIFY_GATE_STATUS = "Kite 验证门";
@@ -99,20 +99,30 @@ export interface HookTrustRpc { request(method: string, params: unknown): Promis
  * 信任 Kite 自己写的钩子（只信任来源是这份 hooks.json 的；用户仓库里的 .codex/hooks.json 不碰）。
  * config.toml 每次启动都被 Kite 重写，信任记录随之清空，所以每次启动都要信任一次。返回信任了几条。
  */
-export async function trustKiteHooks(rpc: HookTrustRpc, codexHome: string, hooksPath = path.join(codexHome, "hooks.json")): Promise<number> {
+export async function trustKiteHooks(rpc: HookTrustRpc, codexHome: string, hooksPath = path.join(codexHome, "hooks.json"), command?: string): Promise<number> {
   const list = await rpc.request("hooks/list", { cwds: [codexHome] });
-  const norm = (p: string) => path.resolve(p).toLowerCase();
+  // 路径比较要经得起 Windows 的花样：8.3 短名（C:\Users\RUNNER~1）、\\?\ 前缀、大小写——都先化成真实长路径
+  const canon = (p: string) => {
+    let x = p.replace(/^\\\\\?\\/, "");
+    try { x = realpathSync.native(x); } catch { /* 不存在就按字面 */ }
+    return path.resolve(x).toLowerCase();
+  };
+  const want = canon(hooksPath);
   const ours = new Map<string, string>();
   for (const entry of list?.data ?? []) {
     for (const h of entry?.hooks ?? []) {
-      if (typeof h?.sourcePath !== "string" || norm(h.sourcePath) !== norm(hooksPath)) continue;
+      // 认自己的钩子：来源文件就是 Kite 写的 hooks.json，或命令与 Kite 写进去的一字不差
+      const mine = (typeof h?.sourcePath === "string" && canon(h.sourcePath) === want) || (!!command && h?.command === command && h?.source === "user");
+      if (!mine) continue;
       if (h.trustStatus === "trusted" || h.trustStatus === "managed") continue;
       if (typeof h.key === "string" && typeof h.currentHash === "string") ours.set(h.key, h.currentHash);
     }
   }
   if (!ours.size) return 0;
+  // keyPath 只写到 hooks.state，钩子 key（含 Windows 路径的反斜杠和冒号）放在 value 的对象键里：
+  // 不用在 keyPath 里转义路径，upsert 合并不动别的条目
   await rpc.request("config/batchWrite", {
-    edits: [...ours].map(([key, hash]) => ({ keyPath: `hooks.state.${JSON.stringify(key)}.trusted_hash`, value: hash, mergeStrategy: "upsert" })),
+    edits: [{ keyPath: "hooks.state", value: Object.fromEntries([...ours].map(([key, hash]) => [key, { trusted_hash: hash }])), mergeStrategy: "upsert" }],
   });
   return ours.size;
 }

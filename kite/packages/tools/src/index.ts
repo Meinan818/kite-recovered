@@ -14,5 +14,8 @@ export { discoverSkills, readSkill, type SkillInfo } from "./skills.ts";
 export { createWorktree, mergeWorktree, discardWorktree, listWorktrees, type WorktreeInfo } from "./worktree.ts";
 export { loadPty, ptyLoadError, stripAnsi, type PtyModule, type PtyProcess } from "./pty.ts";
 export { diffLines } from "./diff.ts";
+export { applyCommandFilter, hasFailureSignature } from "./command-filters.ts";
+export { persistRawOutput, rawOutputDir, isRawOutputPath } from "./output-store.ts";
+export { modelOutputFor } from "./builtin/shell.ts";
 export { syntaxReport, checkFileSyntax, checkJson, checkTsSyntax, checkPySyntax, stripJsonc, checkerFor, pythonCandidates, type SyntaxIssue } from "./syntax-check.ts";
 export { resolveInside } from "./paths.ts";

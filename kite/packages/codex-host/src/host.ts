@@ -133,9 +133,10 @@ export async function startCodexHost(opts: CodexHostOptions): Promise<CodexHost>
     let verifyStateDir: string | undefined;
     if (gate) {
       try {
-        const n = await trustKiteHooks(client, home.dir, gate.hooksPath);
-        verifyStateDir = gate.stateDir;
-        log?.(`[codex-host] 验证门已就绪（信任 ${n} 个 Kite 钩子）`);
+        const n = await trustKiteHooks(client, home.dir, gate.hooksPath, gate.command);
+        // 一个都没信任上 = 钩子不会跑：如实记日志、不交出状态目录（服务端就不写证据，回合尾照样标“未验证”）
+        if (n > 0) verifyStateDir = gate.stateDir;
+        log?.(n > 0 ? `[codex-host] 验证门已就绪（信任 ${n} 个 Kite 钩子）` : "[codex-host] 验证门没能启用：hooks/list 里没找到 Kite 的 Stop 钩子");
       } catch (e) { log?.(`[codex-host] 验证门没能启用：${e instanceof Error ? e.message : String(e)}`); }
     }
 

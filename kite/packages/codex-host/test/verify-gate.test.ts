@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { acceptReply, installVerifyGate, locateCodex, startCodexHost, verifyGateCommand, writeVerifyState, VERIFY_GATE_SCRIPT } from "../src/index.ts";
+import { acceptReply, installVerifyGate, locateCodex, startCodexHost, trustKiteHooks, verifyGateCommand, writeVerifyState, VERIFY_GATE_SCRIPT } from "../src/index.ts";
 import { startMockChat } from "./mock-chat.ts";
 
 test("钩子命令：Unix 单引号转义；Windows 双引号 + set ELECTRON_RUN_AS_NODE；纯 Node 不加前缀", () => {
@@ -29,6 +29,21 @@ test("installVerifyGate：写脚本与 hooks.json（Windows 带 commandWindows�
   assert.equal(readFileSync(g.scriptPath, "utf8"), VERIFY_GATE_SCRIPT);
   const unix = installVerifyGate(home, { runtime: "/usr/bin/node", platform: "linux", electron: false });
   assert.equal(JSON.parse(readFileSync(unix.hooksPath, "utf8")).hooks.Stop[0].hooks[0].commandWindows, undefined);
+});
+
+test("trustKiteHooks：按真实长路径认自己的钩子（Windows 8.3 短名 / \\\\?\\ 前缀 / 大小写），或命令一字不差；别人的不碰", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "kite-vg-"));
+  const g = installVerifyGate(home, { runtime: process.execPath, electron: false });
+  const writes: any[] = [];
+  const hooks = [
+    { key: "k1", currentHash: "h1", trustStatus: "untrusted", sourcePath: process.platform === "win32" ? "\\\\?\\" + g.hooksPath.toUpperCase() : g.hooksPath, source: "user", command: "x" },
+    { key: "k2", currentHash: "h2", trustStatus: "untrusted", sourcePath: "/somewhere/else/hooks.json", source: "user", command: g.command },
+    { key: "k3", currentHash: "h3", trustStatus: "untrusted", sourcePath: "/repo/.codex/hooks.json", source: "project", command: "evil" },
+    { key: "k4", currentHash: "h4", trustStatus: "trusted", sourcePath: g.hooksPath, source: "user", command: g.command },
+  ];
+  const rpc = { async request(method: string, params: any) { if (method === "hooks/list") return { data: [{ hooks }] }; writes.push(params); return {}; } };
+  assert.equal(await trustKiteHooks(rpc, home, g.hooksPath, g.command), 2);
+  assert.deepEqual(writes[0].edits, [{ keyPath: "hooks.state", value: { k1: { trusted_hash: "h1" }, k2: { trusted_hash: "h2" } }, mergeStrategy: "upsert" }]);
 });
 
 test("钩子脚本判定：未验证且没续过 → block；续过/回合对不上/没状态/坏 JSON → 放行", () => {
@@ -63,7 +78,8 @@ test("真 codex：改了文件没测试 → Stop 钩子续一轮（只续一次�
     upstream: { id: "mock", kind: "openai-chat", baseUrl: mock.baseUrl, apiKey: "mock" },
     upstreamModel: "deepseek-chat", model: "deepseek-chat",
     models: [{ slug: "deepseek-chat", contextWindow: 128_000 }],
-    approvalPolicy: "never", verifyGate: true, log: (l) => logs.push(l),
+    // 和生产一样 untrusted + 审批全同意（Windows 上 never 会因沙箱直接拒写文件）
+    approvalPolicy: "untrusted", verifyGate: true, log: (l) => logs.push(l),
   });
   try {
     assert.ok(host.verifyStateDir, logs.join("\n"));
@@ -77,7 +93,7 @@ test("真 codex：改了文件没测试 → Stop 钩子续一轮（只续一次�
       if (n.method === "item/completed" && n.params.item.type === "fileChange")
         writeVerifyState(host.verifyStateDir!, n.params.threadId, { turnId, status: "unverified", reason: "KITE-GATE：你改了 hello.txt 但没跑测试" });
     });
-    const { thread } = await host.client.startThread({ cwd, approvalPolicy: "never", sandbox: "workspace-write" });
+    const { thread } = await host.client.startThread({ cwd, approvalPolicy: "untrusted", sandbox: "workspace-write" });
     const done = host.client.waitTurnCompleted(thread.id, undefined, 90_000);
     await host.client.startTurn(thread.id, "创建 hello.txt 文件");
     const turn = await done;

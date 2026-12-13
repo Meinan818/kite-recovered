@@ -5,12 +5,11 @@ import os from "node:os";
 import path from "node:path";
 import type { Provider, ChatRequest, StreamEvent } from "@kite/providers";
 import type { KiteEvent } from "@kite/protocol";
-import { shellFor } from "@kite/tools";
 import {
   Kernel, HookEngine, loadHooks, parseHooksFile, trustHooks, hookHash, matcherHits, interpretHookResult, runHookCommand, commandFor,
   type HookRunResult,
 } from "../src/index.ts";
-import { hookPermissionMode, fromHookToolInput, hookToolInput } from "../src/hooks.ts";
+import { hookPermissionMode, fromHookToolInput, hookToolInput, hookShell } from "../src/hooks.ts";
 
 const NODE = JSON.stringify(process.execPath);
 const ok = (stdout = "", exitCode: number | null = 0, stderr = ""): HookRunResult => ({ exitCode, stdout, stderr, timedOut: false, durationMs: 1 });
@@ -69,13 +68,16 @@ test("结果解释：exit 2 阻断用 stderr；其它非 0 只报错不阻断；
   assert.match(interpretHookResult("Stop", ok("not json")).error!, /应输出 JSON/);
 });
 
-test("Windows：commandWindows 只在 win32 生效；win32 走 cmd.exe /d /s /c 且原样传参", () => {
+test("Windows：commandWindows 只在 win32 生效；win32 走 cmd.exe /d /s /c \"<命令>\"（外层再包引号，/s 剥掉的是这层）", () => {
   const h = { type: "command" as const, command: "python3 hooks/a.py", commandWindows: "py -3 C:\\hooks\\a.py" };
   assert.equal(commandFor(h, "win32"), "py -3 C:\\hooks\\a.py");
   assert.equal(commandFor(h, "linux"), "python3 hooks/a.py");
   assert.equal(commandFor({ type: "command", command: "node a.js" }, "win32"), "node a.js", "没写 commandWindows 就用 command");
-  const sh = shellFor(commandFor(h, "win32"), "win32", "C:\\Windows\\System32\\cmd.exe");
-  assert.deepEqual(sh, { cmd: "C:\\Windows\\System32\\cmd.exe", args: ["/d", "/s", "/c", "py -3 C:\\hooks\\a.py"], windowsVerbatimArguments: true });
+  const sh = hookShell(commandFor(h, "win32"), "win32", "C:\\Windows\\System32\\cmd.exe");
+  assert.deepEqual(sh, { cmd: "C:\\Windows\\System32\\cmd.exe", args: ["/d", "/s", "/c", "\"py -3 C:\\hooks\\a.py\""], windowsVerbatimArguments: true });
+  // 以引号开头的命令（node.exe 路径带空格时必然如此）也完整保住
+  assert.deepEqual(hookShell(`"C:\\Program Files\\nodejs\\node.exe" "C:\\h\\a.mjs"`, "win32", "cmd.exe").args[3], `""C:\\Program Files\\nodejs\\node.exe" "C:\\h\\a.mjs""`);
+  assert.deepEqual(hookShell("echo hi", "linux"), { cmd: "/bin/sh", args: ["-c", "echo hi"] });
 });
 
 test("工具参数映射：path 补 file_path 给脚本；改写回来映射回 path（含 Windows 路径）", () => {

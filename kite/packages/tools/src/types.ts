@@ -44,6 +44,8 @@ export interface ToolResult {
   changes?: { path: string; added: number; removed: number; diff: string }[];
   /** 命令退出码（run_command/exec 类工具给出，前端展开块右下角显示） */
   exitCode?: number;
+  /** 退出码是 0 但输出里有失败签名（error TS / not ok / N failed）：验证证据按失败记 */
+  failureSignature?: boolean;
 }
 
 export interface Tool<A = any> {
