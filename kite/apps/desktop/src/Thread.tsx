@@ -13,7 +13,7 @@
  */
 import { memo, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { visibleWindow, windowOf, diffTotals, MAX_VISIBLE_STEPS } from "./perf.ts";
-import { turnSummaryParts, type FileChange, type TurnSummary, type TurnSummaryPart } from "@kite/protocol";
+import { turnSummaryParts, turnSummaryWorthShowing, type FileChange, type TurnSummary, type TurnSummaryPart } from "@kite/protocol";
 import { decodeDisplayText, type Step, type Turn, type Plan } from "./store.ts";
 import { Icon, Rich, basename, dirname } from "./ui.tsx";
 import { Markdown } from "./Markdown.tsx";
@@ -438,7 +438,7 @@ function TurnViewInner({
       <LiveAnswer turnId={turn.id} text={turn.answer} done={done} />
       {turn.reason === "interrupted" && <div className="stopped"><Icon name="stop" size={12} />已停止</div>}
       {turn.reason === "error" && <div className="stopped err"><Icon name="warning" size={12} color={THEME.accent} />出错了{turn.error ? `：${turn.error}` : ""}</div>}
-      {done && turn.summary && <TurnTail summary={turn.summary} />}
+      {done && turn.summary && turnSummaryWorthShowing(turn.summary) && <TurnTail summary={turn.summary} />}
       {done && <div className="turnacts"><CopyAnswer turnId={turn.id} text={turn.answer} />{onFork && turnIndex !== undefined && (
         <button className="turnfork" onClick={() => onFork(turnIndex)} title="从此回合分叉一个新会话：历史截到这一回合，原会话保留不动，文件不回滚">
           ⋯

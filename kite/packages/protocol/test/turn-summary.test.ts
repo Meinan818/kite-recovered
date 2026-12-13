@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { formatDuration, normalizeTurnSummary, turnSummaryLine, turnSummaryParts } from "../src/index.ts";
+import { formatDuration, normalizeTurnSummary, turnSummaryLine, turnSummaryParts, turnSummaryWorthShowing } from "../src/index.ts";
 
 test("formatDuration：秒一位小数 / 整秒 / 分秒 / 时分", () => {
   assert.equal(formatDuration(0), "0.0s");
@@ -26,4 +26,11 @@ test("normalizeTurnSummary：坏数据 → undefined；好数据取整、截短�
   assert.equal(normalizeTurnSummary({ reads: -1, edits: 1, verification: "none", durationMs: 1 }), undefined);
   assert.deepEqual(normalizeTurnSummary({ reads: 2.7, edits: 1, verification: "verified", durationMs: 99.9, verifyCommand: "x".repeat(200) }),
     { reads: 2, edits: 1, verification: "verified", durationMs: 99, verifyCommand: "x".repeat(120) });
+});
+
+test("turnSummaryWorthShowing：纯问答（没读没改不用验证）不画；读过、改过或有验证结论就画", () => {
+  assert.equal(turnSummaryWorthShowing({ reads: 0, edits: 0, verification: "none", durationMs: 900 }), false);
+  assert.equal(turnSummaryWorthShowing({ reads: 1, edits: 0, verification: "none", durationMs: 900 }), true);
+  assert.equal(turnSummaryWorthShowing({ reads: 0, edits: 1, verification: "unverified", durationMs: 900 }), true);
+  assert.equal(turnSummaryWorthShowing({ reads: 0, edits: 0, verification: "failed", durationMs: 900 }), true);
 });

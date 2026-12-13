@@ -14,7 +14,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AddressInfo } from "node:net";
 import type { Provider } from "@kite/providers";
-import { Kernel, missingProviderText } from "@kite/core";
+import { Kernel, missingProviderText, turnSummaryOf, historyTurnsOf } from "@kite/core";
 import { ItemMapper, type Command, type KiteEvent, type ItemNotification } from "@kite/protocol";
 import { createServer, EngineRouter, codexConnector, probeCodex, displayCommand, diffStats } from "../src/index.ts";
 
@@ -101,6 +101,10 @@ test("Codex 正常一轮：思考 → 命令 → 审批 → 输出 → 回答 �
     assert.ok(done.summary, "Codex 引擎也带 summary");
     assert.equal(done.summary.reads, 1); assert.equal(done.summary.edits, 0); assert.equal(done.summary.verification, "none");
     assert.ok(done.summary.durationMs >= 0);
+    // 回合尾随会话存盘：记在这回合的用户原话上，回放（session.history / 分页）带得回来
+    const saved = router.snapshot(id).messages;
+    assert.deepEqual(turnSummaryOf(saved.find((m) => m.role === "user")!), done.summary);
+    assert.deepEqual(historyTurnsOf(saved).at(-1)!.summary, done.summary);
     assert.ok(types.indexOf("turn.started") < types.indexOf("approval.request") && types.indexOf("approval.request") < types.indexOf("turn.finished"));
     // /context：Codex 只给对话历史一段 + 说明，已用取 Codex 上报的真实值
     await router.handle({ type: "session.context", sessionId: id });

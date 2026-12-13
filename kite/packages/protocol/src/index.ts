@@ -162,7 +162,7 @@ export type KiteEvent = Base & (
    * 不认识它的旧前端忽略即可（CLI 自己按存盘历史重画，也忽略它，不重复）。
    * 只带最近一页：before = 更早还有几个回合（缺席 = 0，已是全部），前端往上翻再按页拉 GET /api/history。
    */
-  | { type: "session.history"; turns: { user?: string; answer: string }[]; before?: number }
+  | { type: "session.history"; turns: { user?: string; answer: string; /** 该回合的回合尾一行（随会话存盘；旧会话没有） */ summary?: TurnSummary }[]; before?: number }
   /** 本会话是分叉出来的（只在 fork 时发一次，进事件日志）：来源会话 + 回合序号 + 新标题 */
   | { type: "session.forked"; fromSessionId: string; turnIndex?: number; title: string }
   /** 目标状态变化（设/暂停/恢复/完成/停滞/清除）；清除时 goal 缺席。每开一个续跑回合也会发（rounds 递增） */

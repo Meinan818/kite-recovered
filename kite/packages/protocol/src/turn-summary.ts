@@ -34,6 +34,14 @@ export const VERIFY_LABEL: Record<Exclude<TurnVerification, "none">, string> = {
   unverified: "未验证",
 };
 
+/**
+ * 值不值得在界面上画：纯问答回合（没读、没改、不用验证）只剩“读 0 · 改 0 · 用时”，是噪音，桌面和 CLI 都不画。
+ * kite exec 的 stderr 一行照旧每回合都打（脚本按行解析，形状稳定更重要）。
+ */
+export function turnSummaryWorthShowing(s: TurnSummary): boolean {
+  return s.reads > 0 || s.edits > 0 || s.verification !== "none";
+}
+
 /** 一行里的几段（界面各自配图标；tone=warn 的那段用点缀色提醒） */
 export interface TurnSummaryPart { key: "reads" | "edits" | "verify" | "time"; text: string; tone?: "ok" | "warn"; title?: string }
 

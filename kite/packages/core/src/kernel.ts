@@ -17,7 +17,7 @@ import { sandboxNote } from "./sandbox.ts";
 import { newSession, type Session } from "./session.ts";
 import { cleanSessionTitle, titleOf, type SessionSnapshot } from "./store.ts";
 import { forkMessages, forkTitleOf, turnStartIndexes } from "./fork.ts";
-import { historyEvent, historyTurnsOf, pageOf, type HistoryPage } from "./history.ts";
+import { historyEvent, historyTurnsOf, pageOf, recordTurnSummary, type HistoryPage } from "./history.ts";
 import { planTool, PLAN_TOOL, enterPlan, leavePlan, rejectPlan, inheritPlan } from "./plan.ts";
 import { contextLimitForModel } from "./model-limit.ts";
 import { contextBreakdown } from "./context.ts";
@@ -925,6 +925,8 @@ export class Kernel implements KernelLike {
 
   private emit(s: Session, d: Draft) {
     const e = { ...d, sessionId: s.id, seq: ++s.seq, at: Date.now() } as KiteEvent;
+    // 回合尾一行记进会话消息（先记再通知监听者：存盘就是在 turn.finished 上触发的）
+    if (e.type === "turn.finished") recordTurnSummary(s.messages, e.summary);
     // 截图帧体积大且只对实时界面有用：不写进可回放日志，避免长会话/断线补发把内存撑爆。
     if (e.type !== "browser.frame") {
       s.log.push(e);

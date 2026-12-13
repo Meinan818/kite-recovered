@@ -5,7 +5,7 @@
  * v2 新增：计划（plan）、命令实时输出（out）、输出速度流水（flow，画速度图用）、
  * 本回合工具调用计数（turn）、回合完成汇总条（done 条目）、带行号的 diff。
  */
-import { normalizeEffort, normalizeTurnSummary, normalizeContextBreakdown, type TurnSummary, type ContextBreakdown, normalizeSessionMode, normalizeSandboxMode, type KiteEvent, StepKind, FileChange, ModelRef, Effort, PermissionMode, PlanItem, SessionMode, UsageTotals, SandboxMode } from "@kite/protocol";
+import { normalizeEffort, normalizeTurnSummary, turnSummaryWorthShowing, normalizeContextBreakdown, type TurnSummary, type ContextBreakdown, normalizeSessionMode, normalizeSandboxMode, type KiteEvent, StepKind, FileChange, ModelRef, Effort, PermissionMode, PlanItem, SessionMode, UsageTotals, SandboxMode } from "@kite/protocol";
 import { normalizeGoal, normalizeQueued, type GoalInfo } from "./extras.ts";
 import { isTurnStartMessage } from "@kite/core";
 
@@ -63,6 +63,8 @@ export type Entry =
   | { kind: "plan" }
   /** /context：上下文各段占多少（内核 context.breakdown） */
   | { kind: "context"; breakdown: ContextBreakdown }
+  /** 恢复的旧回合：存盘带回来的回合尾一行（读/改/验证/用时），跟在该回合回答后面 */
+  | { kind: "tail"; summary: TurnSummary }
   | DoneSummary;
 
 export interface ToolCounts { read: number; search: number; edit: number; run: number }
@@ -259,13 +261,21 @@ export function addNotice(s: UiState, text: string, level: "info" | "error" = "i
 }
 
 /** 恢复上次会话：把存盘历史里的“用户的话”和“最终回答”摆回屏幕（中间的工具过程不重放） */
-export function restoreEntries(s: UiState, messages: { role: string; content?: string; toolCalls?: unknown[] }[]): UiState {
+export function restoreEntries(s: UiState, messages: { role: string; content?: string; toolCalls?: unknown[]; turnSummary?: unknown }[]): UiState {
   const entries: Entry[] = [];
+  // 回合尾一行存在回合开头那条用户原话上（core recordTurnSummary），等这一回合的回答都摆完再放
+  let tail: TurnSummary | undefined;
+  const flush = () => { if (tail && turnSummaryWorthShowing(tail)) entries.push({ kind: "tail", summary: tail }); tail = undefined; };
   messages.forEach((m, i) => {
     // 合成注入（system-reminder/改向/摘要）不是用户原话，不上屏（与 fork/history 回放同口径）
-    if (m.role === "user" && m.content && isTurnStartMessage(m as never)) entries.push({ kind: "user", text: m.content });
+    if (m.role === "user" && m.content && isTurnStartMessage(m as never)) {
+      flush();
+      entries.push({ kind: "user", text: m.content });
+      tail = normalizeTurnSummary(m.turnSummary);
+    }
     else if (m.role === "assistant" && m.content && !m.toolCalls?.length) entries.push({ kind: "answer", turnId: `restored-${i}`, text: m.content });
   });
+  flush();
   const n = messages.filter((m) => isTurnStartMessage(m as never)).length;
   entries.push({ kind: "notice", level: "info", text: `已恢复上次会话（${n} 轮对话），接着聊吧` });
   const firstUser = messages.find((m) => m.role === "user" && m.content && isTurnStartMessage(m as never));

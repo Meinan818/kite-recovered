@@ -19,7 +19,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { resolve as resolvePath } from "node:path";
-import { TurnFacts, contextBreakdown, contextLimitForModel, historyEvent, historyTurnsOf, pageOf, type HistoryPage, titleOf, cleanSessionTitle, latestThoughtTitle, type Listener, type SessionSnapshot } from "@kite/core";
+import { TurnFacts, recordTurnSummary, contextBreakdown, contextLimitForModel, historyEvent, historyTurnsOf, pageOf, type HistoryPage, titleOf, cleanSessionTitle, latestThoughtTitle, type Listener, type SessionSnapshot } from "@kite/core";
 import { migrateModelId, normalizeEffort, normalizeSandboxMode, type Command, type Effort, type FileChange, type KiteEvent, type ModelRef, type PermissionMode, type SandboxMode, type StepKind } from "@kite/protocol";
 import type { ChatMessage } from "@kite/providers";
 
@@ -564,6 +564,8 @@ export class CodexKernel {
 
   private emit(s: CSession, d: Draft) {
     const e = { ...d, sessionId: s.id, seq: ++s.seq, at: Date.now() } as KiteEvent;
+    // 回合尾一行记进会话消息（同自研引擎；先记再通知，存盘在 turn.finished 上触发）
+    if (e.type === "turn.finished") recordTurnSummary(s.messages, e.summary);
     s.log.push(e);
     if (s.log.length > MAX_EVENT_LOG) s.log.splice(0, s.log.length - MAX_EVENT_LOG);
     for (const l of this.listeners) if (!l.sessionId || l.sessionId === s.id) l.fn(e);

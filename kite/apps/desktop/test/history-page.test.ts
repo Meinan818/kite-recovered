@@ -81,3 +81,18 @@ test("抢跑打开请求：会话 id 对得上才给、只给一次；结果回�
   assert.equal(previewOf({ restored: true, history: { turns: [], before: 0 } }), undefined);
   assert.deepEqual(previewOf({ restored: true, history: { turns: page(0, 1), before: -3 } }), { turns: page(0, 1), before: 0 });
 });
+
+test("回合尾一行随会话存盘：回放回合带 summary 就有 turn.summary（首屏/事件流/往上翻同口径），坏数据或旧会话不带", () => {
+  const sum = { reads: 3, edits: 2, verification: "verified", durationMs: 12000, verifyCommand: "npm test" };
+  const turns = [{ user: "问 0", answer: "答 0", summary: sum }, { user: "问 1", answer: "答 1" }, { user: "问 2", answer: "答 2", summary: { reads: "坏" } }];
+  for (const s of [
+    reduce(initial, { type: "event", e: hist(turns), t: 100 }),
+    reduce(initial, { type: "history.preview", turns, before: 0, t: 100 }),
+  ]) {
+    assert.deepEqual(s.turns[0]!.summary, sum);
+    assert.equal(s.turns[1]!.summary, undefined, "旧回合没有就不画");
+    assert.equal(s.turns[2]!.summary, undefined, "坏数据丢掉不报错");
+  }
+  const top = reduce(reduce(initial, { type: "event", e: hist(page(40, 2), 40), t: 100 }), { type: "history.older", turns: [{ user: "早", answer: "早答", summary: sum }], before: 39, t: 101 });
+  assert.deepEqual(top.turns[0]!.summary, sum, "往上翻拉回来的也带");
+});

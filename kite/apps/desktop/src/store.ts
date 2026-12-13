@@ -120,7 +120,8 @@ export type Action =
   /** 往上翻到顶：拉回来的更早一页（before = 这一页第一个回合的下标），接在最前面 */
   | { type: "history.older"; turns: HistoryTurn[]; before: number; t?: number };
 
-export type HistoryTurn = { user?: string; answer: string };
+/** summary：回合尾一行，随会话存盘（旧会话/旧内核没有） */
+export type HistoryTurn = { user?: string; answer: string; summary?: unknown };
 
 /** 回放回合 → 已结束回合。id 用全量下标（restored-<下标>）：首屏、事件流、往上翻拉回来的同一回合 id 一致，React 不重挂 */
 function restoredTurns(list: HistoryTurn[], base: number, at: number): Turn[] {
@@ -128,6 +129,8 @@ function restoredTurns(list: HistoryTurn[], base: number, at: number): Turn[] {
     ...newTurn(`restored-${base + i}`, at, x.user), answer: x.answer,
     answerParts: x.answer ? [{ text: x.answer, at }] : [],
     answerAt: x.answer ? at : undefined, finished: true, finishedAt: at, reason: "done" as const,
+    // 回合尾一行跟着存盘回来：重开旧会话每个回合也有“读 · 改 · 验证 · 用时”（坏数据丢掉不报错）
+    ...(normalizeTurnSummary(x.summary) ? { summary: normalizeTurnSummary(x.summary) } : {}),
   }));
 }
 const okBefore = (n: unknown): number => (typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.floor(n) : 0);

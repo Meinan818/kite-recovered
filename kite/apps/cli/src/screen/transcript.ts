@@ -9,7 +9,7 @@ import type { Entry, StepEntry, DiffLine, DoneSummary } from "../state.ts";
 import { outputProgress, testsPassed } from "../state.ts";
 import { S, spin, liveTitle, ratio } from "./common.ts";
 import type { ScreenModel } from "./model.ts";
-import { turnSummaryParts, contextUsedOf, contextEstimated, fmtTokens, pctOf, CONTEXT_PART_LABEL, type TurnSummary, type ContextBreakdown, type ContextPartKey } from "@kite/protocol";
+import { turnSummaryParts, turnSummaryWorthShowing, contextUsedOf, contextEstimated, fmtTokens, pctOf, CONTEXT_PART_LABEL, type TurnSummary, type ContextBreakdown, type ContextPartKey } from "@kite/protocol";
 import { sidebarWidth } from "./model.ts";
 
 export interface Row {
@@ -111,6 +111,8 @@ export function buildRows(m: ScreenModel, width: number): Row[] {
       }
       case "done": doneRows(row, e, m, i === lastIdx); break;
       case "context": gap(); contextRows(row, e.breakdown, width); row(); break;
+      // 恢复的旧回合：回合尾一行（回答后面已空过一行，这里不再补 gap）
+      case "tail": row(turnTailSegs(e.summary)); row(); break;
       case "step": {
         // 探索组：连续的读/搜步骤收成一组
         if (e.stepKind === "read" || e.stepKind === "search") {
@@ -285,7 +287,7 @@ function doneRows(row: (s?: Seg[], o?: Omit<Row, "segs">) => void, e: DoneSummar
   }
   row([], { slab: "top", done: a });
   row(segs, { slab: "mid", done: a });
-  if (e.summary) row(turnTailSegs(e.summary), { slab: "mid", done: a });
+  if (e.summary && turnSummaryWorthShowing(e.summary)) row(turnTailSegs(e.summary), { slab: "mid", done: a });
   row([], { slab: "bot", done: a });
 }
 

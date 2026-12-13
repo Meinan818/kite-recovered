@@ -21,6 +21,7 @@ import { pruneStaleToolResults, isContextOverflowError, PRUNE_HARD } from "./pru
 import { type Verification } from "./evidence.ts";
 import { TurnFacts, readKeyOf } from "./turn-facts.ts";
 import { recoverTextToolCalls, repairLooseJson, flushableLength } from "./tool-recovery.ts";
+import { messagesForModel } from "./history.ts";
 
 /** 去掉 sessionId/seq/at 的事件草稿（内核发出时补上） */
 export type Draft = KiteEvent extends infer E ? (E extends unknown ? Omit<E, "sessionId" | "seq" | "at"> : never) : never;
@@ -317,7 +318,8 @@ async function modelRound(deps: TurnDeps, turnId: string, signal: AbortSignal, a
   }
   // 中途切档不在这里追加：增量挂起到下一个 user 边界合并（mergeAppendixAtBoundary），
   // 回合内历史只追加工具结果，请求前缀逐字节稳定。
-  const messages: ChatMessage[] = [{ role: "system", content: s.promptCache }, ...s.messages];
+  // 回合尾一行（turnSummary）是 Kite 自己存盘用的，不进请求（见 history.ts messagesForModel）
+  const messages: ChatMessage[] = [{ role: "system", content: s.promptCache }, ...messagesForModel(s.messages)];
   const specs = registry.specs();
   const t0 = Date.now();
   let text = "", reasoning = "", emittedText = 0;

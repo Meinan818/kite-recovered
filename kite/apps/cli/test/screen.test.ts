@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { KiteEvent } from "@kite/protocol";
-import { reduce, initialState, addUserMessage, type UiState } from "../src/state.ts";
+import { reduce, initialState, addUserMessage, restoreEntries, type UiState } from "../src/state.ts";
 import { drawScreen, toAnsiLines, makeChalk, type ScreenModel } from "../src/screen/index.ts";
 import { buildRows, renderRows } from "../src/screen/transcript.ts";
 import { Grid, textWidth } from "../src/grid.ts";
@@ -145,4 +145,23 @@ test("直写渲染器：只重写变化的行，整帧包在同步输出里；re
   assert.equal(w.write(["a", "B", "c"]), 0);
   w.reset();
   assert.equal(w.write(["a", "B", "c"]), 3);
+});
+
+test("恢复上次会话：存盘的回合尾一行跟在该回合回答后面（合成提醒不算回合开头；旧回合没有就不画）", () => {
+  const sum = { reads: 2, edits: 1, verification: "unverified", durationMs: 8000 };
+  const s = restoreEntries(initialState("/p"), [
+    { role: "user", content: "第一问", turnSummary: sum },
+    { role: "assistant", content: "", toolCalls: [{}] },
+    { role: "user", content: "<system-reminder>中途提醒</system-reminder>" },
+    { role: "assistant", content: "第一答" },
+    { role: "user", content: "第二问", turnSummary: { reads: 0, edits: 0, verification: "none", durationMs: 500 } },
+    { role: "assistant", content: "第二答" },
+    { role: "user", content: "第三问" },
+    { role: "assistant", content: "第三答" },
+  ]);
+  // 第二回合是纯问答（读 0 改 0）不画；第三回合是旧会话没有回合尾
+  assert.deepEqual(s.entries.map((e) => e.kind), ["user", "answer", "tail", "user", "answer", "user", "answer", "notice"]);
+  const txt = screenText(model(s));
+  assert.match(txt, /读 2.*改 1.*未验证/);
+  assert.equal(txt.match(/读 \d/g)?.length, 1, "只有第一回合有回合尾");
 });
