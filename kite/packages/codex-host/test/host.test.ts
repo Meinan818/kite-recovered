@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -123,4 +123,34 @@ test("autoCompactLimitFor：1M 留 256K 输出 + 5% 余量；128K 留 min(32K, �
   assert.equal(autoCompactLimitFor(1_000_000), 694_000);
   assert.equal(autoCompactLimitFor(128_000), 128_000 - 32_000 - 12_800);
   for (const w of [32_000, 128_000, 200_000, 1_000_000]) assert.ok(autoCompactLimitFor(w) + (w >= 512_000 ? Math.min(256_000, w / 2) : Math.min(32_768, w / 4)) < w);
+});
+
+test("writeCodexHome：commandRules 的 deny/ask 写进 rules/kite.rules（forbidden/prompt），allow 不写；没有规则时删掉旧文件", async () => {
+  const { codexRulesText } = await import("../src/home.ts");
+  const root = tmp();
+  try {
+    const dir = path.join(root, "home");
+    const r = writeCodexHome({ dir, bridgeBaseUrl: "http://127.0.0.1:1/v1", model: "deepseek-flash", models: DEEPSEEK_MODELS,
+      rules: [{ prefix: ["rm"], decision: "deny" }, { prefix: ["git", "push"], decision: "ask" }, { prefix: ["npm", "test"], decision: "allow" }] });
+    assert.equal(r.rulesPath, path.join(dir, "rules", "kite.rules"));
+    const text = readFileSync(r.rulesPath!, "utf8");
+    assert.match(text, /prefix_rule\(pattern = \["rm"\], decision = "forbidden"/);
+    assert.match(text, /prefix_rule\(pattern = \["git","push"\], decision = "prompt"/);
+    assert.ok(!text.includes("npm"), "allow 不写进 codex（codex 的 allow 是沙箱外免问执行，更宽）");
+    // 带引号/反斜杠的前缀按 JSON 转义（Starlark 字符串字面量兼容）
+    assert.match(codexRulesText([{ prefix: ["say", 'a"b\\c'], decision: "deny" }])!, /\["say","a\\"b\\\\c"\]/);
+    assert.equal(codexRulesText([{ prefix: ["npm", "test"], decision: "allow" }]), undefined);
+    const r2 = writeCodexHome({ dir, bridgeBaseUrl: "http://127.0.0.1:1/v1", model: "deepseek-flash", models: DEEPSEEK_MODELS });
+    assert.equal(r2.rulesPath, undefined);
+    assert.ok(!existsSync(path.join(dir, "rules", "kite.rules")), "规则删光后旧文件不留");
+    // 有 codex 二进制时让它自己校验规则文件
+    let bin: string | undefined;
+    try { bin = locateCodex().bin; } catch { bin = undefined; }
+    if (bin) {
+      writeCodexHome({ dir, bridgeBaseUrl: "http://127.0.0.1:1/v1", model: "deepseek-flash", models: DEEPSEEK_MODELS, rules: [{ prefix: ["rm"], decision: "deny" }] });
+      const out = spawnSync(bin, ["execpolicy", "check", "--rules", path.join(dir, "rules", "kite.rules"), "--", "rm", "-rf", "x"], { encoding: "utf8", timeout: 30_000 });
+      assert.equal(out.status, 0, out.stderr);
+      assert.match(out.stdout, /forbidden/);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

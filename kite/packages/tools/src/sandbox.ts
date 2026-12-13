@@ -292,20 +292,80 @@ function analyze(cmd: string, cwd: string): Finding[] {
   return out;
 }
 
-/** 命中的第一条危险规则（没有就 undefined）：可查、可测 */
-export function matchDangerous(command: string): DisasterRule | undefined {
+/**
+ * 只读/只写文本、不执行参数的命令（按命令名，git 按子命令）。整条命令的每一段都在这里，才考虑把引号里的文字当数据。
+ * 不收：sed/awk（sed 的 e 标志、awk 的 system() 会执行）、find（-exec）、xargs、任何解释器与包装层。
+ */
+const INERT_CMDS = new Set(["echo", "printf", "grep", "egrep", "fgrep", "rg", "findstr", "select-string", "sls", "write-output", "write-host",
+  "cat", "head", "tail", "wc", "sort", "uniq", "cut", "tr", "tee", "ls", "dir", "pwd", "cd", "true", "out-file", "set-content", "add-content", "get-content", "gc", "jq"]);
+const INERT_GIT = new Set(["commit", "log", "tag", "status", "diff", "show", "add"]);
+/** 这些开关会让“只读命令”去执行别的程序（rg --pre、sort --compress-program、git grep -O/--open-files-in-pager、--pager） */
+const EXEC_OPTS = /^(?:--pre\b|--pre-glob|--pager|--compress-program|--open-files-in-pager|--exec|-o\S)/i;
+
+/**
+ * 把“只是作为数据出现”的引号文字换成占位符，例如 echo '- 别 git push --force' >> notes.md、grep 'rm -rf' -r src、
+ * git commit -m "说明为什么禁 git push -f"。宁严勿松，以下任一情况都不换（返回 undefined，照原样严判）：
+ *   - 有命令替换 $( ) / 反引号、heredoc <<、转义引号 \' \" ^"、变量赋值前缀（GIT_PAGER=… git log 会执行）；
+ *   - 任一段的命令不在 INERT_CMDS（含包装层 bash -c、管道给 sh/xargs/psql 之类、eval、解释器）；
+ *   - 带会执行程序的开关（rg --pre 等）。
+ * 只换单引号里的文字（bash/PowerShell 里都是字面量）；双引号里不含 $ 反引号 反斜杠时也换。反引号串永远不换。
+ */
+export function maskInertStrings(command: string): string | undefined {
+  // 转义的引号（bash 的 \' \"、cmd 的 ^"）会让引号边界和 shell 实际理解的不一样：echo \' ; git push -f ; echo \' 真会强推
+  if (/\$\(|`|<<|[\\^]["']/.test(command)) return undefined;
+  const toks = lex(command);
+  let seg: string[] = [];
+  const segs: string[][] = [];
+  for (const t of toks) { if (t === null) { if (seg.length) segs.push(seg); seg = []; } else seg.push(t); }
+  if (seg.length) segs.push(seg);
+  if (!segs.length) return undefined;
+  for (const sg of segs) {
+    if (/^[a-z_][a-z0-9_]*=/i.test(sg[0]!)) return undefined;
+    const name = cmdName(sg[0]!);
+    if (name === "git" ? !INERT_GIT.has((sg[1] ?? "").toLowerCase()) : !INERT_CMDS.has(name)) return undefined;
+    if (sg.some((t) => EXEC_OPTS.test(t))) return undefined;
+  }
+  let out = "", masked = false;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!;
+    if (ch !== "'" && ch !== '"') { out += ch; continue; }
+    const end = command.indexOf(ch, i + 1);
+    if (end < 0) return undefined; // 引号没配对：不猜
+    const body = command.slice(i + 1, end);
+    if (ch === "'" || !/[$`\\]/.test(body)) { out += " _str_ "; masked = true; }
+    else out += command.slice(i, end + 1);
+    i = end;
+  }
+  return masked ? out : undefined;
+}
+
+function rawDangerous(command: string): DisasterRule | undefined {
   const norm = normalizeCommand(command), cased = normalizeCommand(command, true);
   // 大小写敏感的形态（git branch -D 与 -d 不同）对保留大小写的视图再判一次
   return DANGEROUS_COMMANDS.find((r) => r.pattern.test(norm) || r.pattern.test(cased));
 }
 
+/** 命中的第一条危险规则（没有就 undefined）：可查、可测。命令原文只出现在“数据”引号里的不算（见 maskInertStrings） */
+export function matchDangerous(command: string): DisasterRule | undefined {
+  const hit = rawDangerous(command);
+  if (!hit) return undefined;
+  const masked = maskInertStrings(command);
+  return masked !== undefined && !rawDangerous(masked) ? undefined : hit;
+}
+
+const matchDisaster = (cmd: string) => { const lower = cmd.toLowerCase(), norm = normalizeCommand(cmd); return DISASTER_COMMANDS.find((r) => r.pattern.test(lower) || r.pattern.test(norm)); };
+
 export function checkCommandSandbox(command: string, mode: SandboxMode, cwd: string): SandboxVerdict {
   const cmd = typeof command === "string" ? command.trim() : "";
   if (!cmd) return { action: "deny", reason: "命令为空" };
-  const lower = cmd.toLowerCase();
-  const norm = normalizeCommand(cmd);
-  for (const rule of DISASTER_COMMANDS)
-    if (rule.pattern.test(lower) || rule.pattern.test(norm)) return { action: "deny", reason: `灾难命令（${rule.description}），任何模式都不执行` };
+  const disaster = matchDisaster(cmd);
+  if (disaster) {
+    // 灾难命令原文只出现在“数据”引号里（grep 'rm -rf /' notes.md）：不直接拒，降成危险——任何档位仍要用户点头
+    const masked = maskInertStrings(cmd);
+    if (masked === undefined || matchDisaster(masked)) return { action: "deny", reason: `灾难命令（${disaster.description}），任何模式都不执行` };
+    if (mode === "read-only") return { action: "deny", reason: "read-only 模式不执行任何 shell 命令（内核应直接拦 exec 工具；到这里一律拒绝）" };
+    return { action: "ask", dangerous: true, reason: `命令文字里出现了灾难命令原文（${disaster.description}），看着只是字符串，仍需你确认` };
+  }
   if (mode === "read-only")
     return { action: "deny", reason: "read-only 模式不执行任何 shell 命令（内核应直接拦 exec 工具；到这里一律拒绝）" };
 

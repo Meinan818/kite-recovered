@@ -52,6 +52,7 @@ export async function runServe(argv: string[]): Promise<void> {
   const kernel = new Kernel({
     providers, ...(a.demo ? { registry: demoRegistry() } : mcp?.registry ? { registry: mcp.registry } : {}),
     ...(resolved?.compactModel ? { compactModel: resolved.compactModel } : {}),
+    ...(resolved?.commandRules.length ? { commandRules: resolved.commandRules } : {}),
     ...(a.demo ? {} : { cacheLedgerDir: join(kiteHome(), "cache-ledger"), ...eventLogOpt() }),
   });
   // 引擎路由（非 demo）：新会话按配置/界面选 Codex（默认）或自研；Codex 起不来自动回退并提示
@@ -60,9 +61,12 @@ export async function runServe(argv: string[]): Promise<void> {
   const router = a.demo ? undefined : new EngineRouter({
     kite: kernel,
     ...(engineFromFile ? { engine: engineFromFile } : {}),
+    ...eventLogOpt(), // Codex 会话也写事件日志（kite replay 可查看）
+    ...(resolved?.commandRules.length ? { commandRules: resolved.commandRules } : {}),
     codexConnect: codexConnector({
       codexHome: join(kiteHome(), "codex"),
       providers: () => providers, models: () => resolved?.usable ?? [], contextWindow: contextLimitForModel,
+      ...(resolved?.commandRules.length ? { commandRules: resolved.commandRules } : {}),
     }),
   });
   const store = new SessionStore(join(kiteHome(), "sessions"));

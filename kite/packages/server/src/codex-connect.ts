@@ -23,6 +23,7 @@ interface CodexHostModule {
     model: string;
     models: { slug: string; displayName?: string; contextWindow: number; images?: boolean; autoCompactTokenLimit?: number }[];
     approvalPolicy?: "untrusted" | "on-request" | "never";
+    rules?: { prefix: string[]; decision: "allow" | "ask" | "deny" }[];
     locate?: CodexLocateOptions;
     env?: NodeJS.ProcessEnv;
     log?: (line: string) => void;
@@ -64,6 +65,8 @@ export interface CodexConnectOptions {
   env?: NodeJS.ProcessEnv;
   /** 估上下文窗口（不给按 128K） */
   contextWindow?: (model: string) => number;
+  /** 配置里的命令前缀规则（config.json commandRules）：deny/ask 写进 CODEX_HOME/rules，codex 自己也守 */
+  commandRules?: { prefix: string[]; decision: "allow" | "ask" | "deny" }[];
   log?: (line: string) => void;
 }
 
@@ -102,6 +105,7 @@ export function codexConnector(o: CodexConnectOptions): CodexConnect {
         return { ...(known ?? {}), slug, contextWindow: o.contextWindow?.(slug) ?? known?.contextWindow ?? 128_000 };
       }),
       approvalPolicy: "untrusted",
+      ...(o.commandRules?.length ? { rules: o.commandRules } : {}),
       locate: locateOpts(o),
       ...(o.env ? { env: o.env } : {}),
       ...(o.log ? { log: o.log } : {}),

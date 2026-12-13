@@ -761,12 +761,14 @@ export class Kernel implements KernelLike {
   private runOneTurn(s: Session, provider: Provider, text: string, images: ImagePart[], label?: string): Promise<TurnOutcome> {
     const contextLimit = this.opts.contextLimit ?? contextLimitForModel(s.model.model);
     const rec = this.recorderOf(s);
-    if (rec) { rec.turnStart(text, images.length, contextLimit, label); provider = rec.wrap(provider); }
+    let registry = this.registryFor(s);
+    // 记日志时 spawn_agent / wait_agent 的结果也记下（子 agent 在后台跑、不进日志；回放按记录代答，见 replay.ts）
+    if (rec) { rec.turnStart(text, images.length, contextLimit, label); provider = rec.wrap(provider); registry = rec.wrapRegistry(registry, [SPAWN_AGENT, WAIT_AGENT]); }
     // 压缩模型解耦：单独配了且服务在，就用它；否则同主模型
     const cm = this.opts.compactModel;
     const compactProvider = cm ? this.opts.providers[cm.provider] : undefined;
     return runTurn({
-      session: s, provider, registry: this.registryFor(s), contextLimit,
+      session: s, provider, registry, contextLimit,
       ...(this.opts.maxRounds ? { maxRounds: this.opts.maxRounds } : {}),
       emit: (d) => this.emit(s, d), newId: (p) => `${p}_${randomUUID().slice(0, 8)}`,
       ...(compactProvider && cm ? { compactProvider, compactModel: migrateRef(cm).model } : {}),
@@ -917,7 +919,7 @@ export class Kernel implements KernelLike {
     if (!r || !parent) return;
     if (e.type === "step.started") r.steps++;
     else if (e.type === "step.title") this.emit(parent, { type: "agent.progress", agentId: r.id, text: e.title, steps: r.steps });
-    else if (e.type === "approval.request") this.emit(parent, { ...e, type: "approval.request", description: `子 agent「${r.title}」：${e.description}` } as Draft);
+    else if (e.type === "approval.request") this.emit(parent, { ...e, type: "approval.request", description: `子 agent「${r.title}」：${e.description}`, agentId: r.id } as Draft);
     else if (e.type === "turn.finished") c.lastFinish = { reason: e.reason, ...(e.error ? { error: e.error } : {}) };
   }
 

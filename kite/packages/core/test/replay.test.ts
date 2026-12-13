@@ -165,3 +165,64 @@ test("日志保留：超过保留天数的会话日志被清掉，新的留着",
   assert.deepEqual((await fs.readdir(dir)).sort(), ["keep.txt", "new.jsonl"]);
   assert.equal(pruneEventLogs(path.join(dir, "nope")), 0);
 });
+
+/** 主会话派子 agent 并等它：同一个假模型按“是不是子 agent 的请求”分两套剧本 */
+function withChild(): Provider {
+  let main = 0;
+  const mainRounds: StreamEvent[][] = [
+    [call("m1", "spawn_agent", { task: "看看 a.txt 写了什么", mode: "explore", title: "看 a.txt" }), done("tool_use")],
+    [call("m2", "wait_agent", { timeoutSeconds: 30 }), done("tool_use")],
+    [{ type: "text", text: "子 agent 说 a.txt 里是 hi。" }, done("end")],
+  ];
+  return {
+    id: "fake",
+    async *stream(req) {
+      const firstUser = req.messages.find((m) => m.role === "user");
+      const isChild = !!firstUser && typeof firstUser.content === "string" && firstUser.content.includes("派出的只读探索子 agent");
+      const r = isChild ? [{ type: "text", text: "a.txt 里是 hi" }, done("end")] as StreamEvent[] : mainRounds[main++] ?? [{ type: "text", text: "(完)" }, done("end")];
+      for (const e of r) yield e;
+    },
+  };
+}
+
+test("含子 agent 的回合：spawn_agent / wait_agent 结果记成 tool 记录，回放按记录代答、agent.* 事件不比，不再误报分歧", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "kite-replay-sub-"));
+  const cwd = path.join(root, "work"); const logDir = path.join(root, "logs");
+  await fs.mkdir(cwd);
+  const kernel = new Kernel({ providers: { fake: withChild() }, eventLogDir: logDir, checkpoints: false });
+  const events: KiteEvent[] = [];
+  const { sessionId } = (await kernel.handle({ type: "session.create", cwd, model: { provider: "fake", model: "m" }, effort: "high" }))!;
+  kernel.subscribe((e) => events.push(e));
+  await kernel.handle({ type: "message.send", sessionId, text: "派个子 agent 看看" });
+  await kernel.idle(sessionId);
+  kernel.flushEventLogs();
+  assert.ok(events.some((e) => e.type === "agent.finished"), "子 agent 真跑完了");
+  const file = path.join(logDir, `${sessionId}.jsonl`);
+  const log = readEventLog(file);
+  assert.deepEqual(log.turns[0]!.tools.map((x) => x.name), ["spawn_agent", "wait_agent"]);
+  assert.match(log.turns[0]!.tools[1]!.result.content, /a\.txt 里是 hi/);
+  const r = await replayTurn(log, 0, { cwd: await freshDir(root, "rp") });
+  assert.ok(r.ok, describeReplay(r));
+  assert.equal(r.modelCalls, 3);
+  assert.ok(!r.events.some((e) => e.type.startsWith("agent.")), "回放不真派子 agent");
+
+  // 旧日志（没有 tool 记录）：如实报“子 agent 结果没记录”，不装作一致
+  const legacy = readFileSync(file, "utf8").split("\n").filter((l) => !l.includes('"kind":"tool"')).join("\n");
+  const r2 = await replayTurn(readEventLog(legacy), 0, { cwd: await freshDir(root, "rp2") });
+  assert.ok(!r2.ok);
+  assert.equal(r2.divergences[0]!.kind, "subagent");
+  assert.match(r2.divergences[0]!.detail, /spawn_agent.*没有记录/);
+});
+
+test("normalizeEvents：子 agent 转来的事件（agent.* 与带 agentId 的审批）不参与比对，主会话自己的审批照比", () => {
+  const b = { sessionId: "s", seq: 1, at: 1 };
+  const evs = [
+    { ...b, type: "agent.started", agentId: "a1", childSessionId: "c", title: "t", task: "x", mode: "explore" },
+    { ...b, type: "approval.request", approvalId: "p1", description: "子 agent「t」：运行命令", agentId: "a1" },
+    { ...b, type: "approval.request", approvalId: "p2", description: "运行命令 ls" },
+    { ...b, type: "agent.finished", agentId: "a1", status: "done", summary: "", durationMs: 3 },
+  ] as unknown as KiteEvent[];
+  const n = normalizeEvents(evs, "/x");
+  assert.equal(n.length, 1);
+  assert.equal(n[0]!.description, "运行命令 ls");
+});

@@ -35,3 +35,38 @@ test("kite replay：列回合、回放一致返回 0、工作区不同返回 1�
   assert.equal(await runReplayCmd(["no-such-session"], env, out), 2);
   assert.equal(await runReplayCmd([], env, out), 2);
 });
+
+test("kite replay：Codex 引擎会话列回合标明 Codex、--show 只看当时事件、--turn 回放明说不能重跑（退出码 2）", async () => {
+  const { ExternalEventRecorder } = await import("@kite/core");
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "kite-home-"));
+  const settings = { model: { provider: "fake", model: "m" }, effort: "high" as const, permission: "ask" as const, sandboxMode: "workspace-write" as const, mode: "normal" as const };
+  const rec = new ExternalEventRecorder(path.join(home, "events"), { sessionId: "cx1", cwd: "/repo", settings, engine: "codex" });
+  rec.turnStart("列目录", 0, [], settings);
+  const ev = (d: Record<string, unknown>) => ({ ...d, sessionId: "cx1", seq: 1, at: 1 }) as never;
+  rec.event(ev({ type: "turn.started", turnId: "t1" }));
+  rec.codex("item/commandExecution/outputDelta", { delta: "x" });
+  rec.codex("item/completed", { item: { type: "commandExecution" } });
+  rec.event(ev({ type: "terminal.output", stepId: "s1", chunk: "a\n" }));
+  rec.event(ev({ type: "terminal.output", stepId: "s1", chunk: "b\n" }));
+  rec.approval("ap1", true, false);
+  rec.event(ev({ type: "answer.delta", text: "有两个" }));
+  rec.event(ev({ type: "answer.delta", text: "文件" }));
+  rec.event(ev({ type: "turn.finished", turnId: "t1", reason: "done" }));
+  rec.flush();
+  const env = { ...process.env, KITE_HOME: home };
+  const lines: string[] = [];
+  const out = (s: string) => lines.push(s);
+  assert.equal(await runReplayCmd(["cx1"], env, out), 0);
+  assert.match(lines.join("\n"), /Codex 引擎[\s\S]*#0  列目录  · codex 记录 1 条/);
+  lines.length = 0;
+  assert.equal(await runReplayCmd(["cx1", "--turn", "0", "--show"], env, out), 0);
+  const shown = lines.join("\n");
+  assert.match(shown, /terminal\.output  a⏎b⏎/, "终端输出分块合并");
+  assert.match(shown, /answer\.delta  有两个文件/);
+  assert.match(shown, /\[审批回复\] 允许/);
+  assert.match(shown, /codex 原始记录 1 条：item\/completed/);
+  lines.length = 0;
+  assert.equal(await runReplayCmd(["cx1", "--turn", "0"], env, out), 2);
+  assert.match(lines.join("\n"), /Codex 引擎的会话.*不能重跑/);
+  assert.equal(await runReplayCmd(["cx1", "--turn", "5", "--show"], env, out), 2);
+});

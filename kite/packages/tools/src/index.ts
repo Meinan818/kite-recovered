@@ -9,7 +9,7 @@ export {
   browserOpen, browserSnapshot, browserClick, browserType, browserPress, browserScreenshot, browserClose, browserTools,
 } from "./builtin/index.ts";
 export { McpClient, registerMcpServer, registerMcpServers, connectMcpServers, type McpServerConfig, type McpConnectResult } from "./mcp.ts";
-export { checkCommandSandbox, DISASTER_COMMANDS, DANGEROUS_COMMANDS, matchDangerous, normalizeCommand, isOutsideWorkspace, isSystemPath, type SandboxMode, type SandboxVerdict, type DisasterRule } from "./sandbox.ts";
+export { checkCommandSandbox, DISASTER_COMMANDS, DANGEROUS_COMMANDS, matchDangerous, maskInertStrings, normalizeCommand, isOutsideWorkspace, isSystemPath, type SandboxMode, type SandboxVerdict, type DisasterRule } from "./sandbox.ts";
 export { evaluateCommand, suggestRules, addRules, ruleMatches, describeRule, type CommandRule, type RuleDecision, type PolicyVerdict } from "./exec-policy.ts";
 export { commandSegments } from "./sandbox.ts";
 export { discoverSkills, readSkill, type SkillInfo } from "./skills.ts";

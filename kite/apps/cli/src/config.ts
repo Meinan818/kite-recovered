@@ -19,6 +19,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { createProvider, PRESETS, type Provider, type ProviderKind } from "@kite/providers";
 import { migrateModelId, normalizeEffort, type Effort, type ModelRef, type PermissionMode } from "@kite/protocol";
+import type { CommandRule } from "@kite/tools";
 
 /** 配置文件里一个模型服务的写法 */
 export interface ProviderEntry {
@@ -61,6 +62,13 @@ export interface ConfigFile {
    * 改 default / 界面里切主模型都不动它；不配就同主模型。环境变量 KITE_COMPACT_MODEL 优先。
    */
   compactModel?: string;
+  /**
+   * 命令前缀规则（两个引擎都生效）：{"npm test": "allow", "git push": "ask", "rm": "deny"}。
+   * 按命令词前缀匹配，复合命令（&& ; |）拆开逐段判、最严的说了算；deny 任何档位都不执行，
+   * ask 任何档位都每次问（“完全自动”也问），allow 在“询问”档也免问；危险命令（强推、reset --hard…）不受 allow 影响，照样问。
+   * Codex 引擎另把 deny/ask 写进它的 CODEX_HOME/rules/kite.rules，codex 自己也守（allow 不写，见 codex-host home.ts）。
+   */
+  commandRules?: Record<string, string>;
   providers?: Record<string, ProviderEntry>;
 }
 
@@ -79,8 +87,24 @@ export interface Resolved {
   compactModel?: ModelRef;
   /** 已校验的 MCP 服务表（写坏的条目不在这里，原因在 mcpConfigErrors） */
   mcpServers: Record<string, McpServerEntry>;
-  /** mcpServers 里写坏的条目说明（人话）；不抛错，免得一个 MCP 写坏整个起不来 */
+  /** mcpServers 里写坏的条目说明（人话）；不抛错，免得一个 MCP 写坏整个起不来。commandRules 写坏的也记在这（带“commandRules：”前缀） */
   mcpConfigErrors: string[];
+  /** 配置里的命令前缀规则（已校验） */
+  commandRules: CommandRule[];
+}
+
+/** 校验 commandRules：好的留下，坏的逐条说明（不抛错） */
+export function parseCommandRules(raw: unknown): { rules: CommandRule[]; errors: string[] } {
+  const rules: CommandRule[] = [], errors: string[] = [];
+  if (raw === undefined) return { rules, errors };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { rules, errors: ["commandRules：应是 {\"命令前缀\": \"allow|ask|deny\"} 这样的对象，已忽略"] };
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const prefix = k.trim().split(/\s+/).filter(Boolean);
+    if (!prefix.length) { errors.push("commandRules：有一条前缀是空的，已忽略"); continue; }
+    if (v !== "allow" && v !== "ask" && v !== "deny") { errors.push(`commandRules：「${k}」的值应是 allow / ask / deny，写的是 ${JSON.stringify(v)}，已忽略`); continue; }
+    rules.push({ prefix, decision: v });
+  }
+  return { rules, errors };
 }
 
 /**
@@ -244,10 +268,11 @@ export function resolveConfig(file: ConfigFile | undefined, env: NodeJS.ProcessE
   const compactModel = compactWant ? parseModelRef(compactWant, models) : undefined;
   if (compactWant && !compactModel) throw new Error(`compactModel 指向的模型 ${compactWant} 不在 providers 里`);
   const mcp = parseMcpServers(file?.mcpServers);
+  const cr = parseCommandRules(file?.commandRules);
   const model = want ?? fromFile ?? models[0]!;
   const usableDefault = usable.find((m) => m.provider === model.provider && m.model === model.model) ?? usable[0];
   return { providers, models, model, usable, ...(usableDefault ? { usableDefault } : {}), ...(compactModel ? { compactModel } : {}),
-    mcpServers: mcp.servers, mcpConfigErrors: mcp.errors };
+    mcpServers: mcp.servers, mcpConfigErrors: [...mcp.errors, ...cr.errors], commandRules: cr.rules };
 }
 
 /** 入口用：读文件 + 合并 */

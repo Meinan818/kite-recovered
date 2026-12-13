@@ -106,7 +106,10 @@ export const COMMAND_TOOLS = new Set(["run_command", "exec_start"]);
 export function needsApproval(mode: PermissionMode, tool: Tool, alwaysAllow: Set<string>, command?: string, rules?: readonly CommandRule[]): boolean {
   if (tool.risk === "read") return false;
   if (command !== undefined && COMMAND_TOOLS.has(tool.name)) {
-    if (evaluateCommand(command, rules ?? []).decision === "allow") return false;
+    const v = evaluateCommand(command, rules ?? []);
+    if (v.decision === "allow") return false;
+    // 规则里明写 ask（如配置 "git push": "ask"）：每次都问，“完全自动”档也不免（与 Codex 的 prompt 规则同义）
+    if (v.segments.some((x) => x.rule?.decision === "ask")) return true;
   } else if (alwaysAllow.has(tool.name)) return false;
   if (mode === "full-auto") return false;
   if (mode === "auto-edit") return tool.risk === "exec";

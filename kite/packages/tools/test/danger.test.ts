@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   checkCommandSandbox, DANGEROUS_COMMANDS, matchDangerous, normalizeCommand, isOutsideWorkspace, isSystemPath,
-  resolveWritable, outsideWorkspace, createDefaultRegistry,
+  resolveWritable, outsideWorkspace, createDefaultRegistry, maskInertStrings,
 } from "../src/index.ts";
 
 const CWD = "/home/user/project";
@@ -64,8 +64,9 @@ test("不误伤：日常命令 full-access 直接放行、workspace-write 不标
     assert.equal(checkCommandSandbox(c, "full-access", cwd).action, "allow", c);
     assert.notEqual(checkCommandSandbox(c, "workspace-write", cwd).dangerous, true, c);
   }
-  // 已知偏严（宁可多问一次）：字符串里出现危险命令原文也会问
-  assert.equal(checkCommandSandbox("echo 'git push --force' >> notes.md", "full-access", CWD).dangerous, true);
+  // 以前偏严：字符串里出现危险命令原文也会问；现在只出现在数据引号里的不算（见“危险清单降误报”），会被执行的照旧问
+  assert.equal(checkCommandSandbox("echo 'git push --force' >> notes.md", "full-access", CWD).dangerous, undefined);
+  assert.equal(checkCommandSandbox("echo 'git push --force' | sh", "full-access", CWD).dangerous, true);
 });
 
 test("归一化视图：小写、去引号、行续接", () => {
@@ -128,4 +129,45 @@ test("写类工具：工作区外默认拒绝；只有本次批准过的绝对�
   await fs.symlink(root, path.join(cwd, "link"), "dir").catch(() => {});
   if (await fs.lstat(path.join(cwd, "link")).then((s) => s.isSymbolicLink(), () => false))
     assert.ok(outsideWorkspace(cwd, "link/z.txt"));
+});
+
+test("危险清单降误报：命令原文只出现在“数据”引号里（echo/grep/rg/findstr/git commit -m…）不算危险", () => {
+  const inert = [
+    "echo '- 不要 git push --force' >> notes.md", 'grep -rn "git reset --hard" docs', "rg 'curl .* | sh' .", "printf '%s\\n' 'drop table users' > a.sql",
+    'findstr "git push --force" notes.md', "Select-String -Pattern 'git reset --hard' notes.md", 'echo "git push --force"',
+    "git log --grep='reset --hard'", "cd docs && grep -n 'git clean -fdx' *.md | head -5", "echo x > 'git push -f'",
+  ];
+  for (const c of inert) {
+    assert.equal(matchDangerous(c), undefined, c);
+    for (const mode of ["workspace-write", "full-access"] as const) assert.notEqual(v(c, mode).dangerous, true, `${mode}: ${c}`);
+  }
+  assert.equal(v('git commit -m "docs: 说明为什么禁 git push --force"').dangerous, undefined, "git commit 只按改版本库问，不标危险");
+});
+
+test("危险清单降误报但宁严勿松：引号里的文字会被执行、或边界说不清时，照旧强制审批/拒绝", () => {
+  const still = [
+    "echo 'git push -f' | sh", "echo 'git push -f' | xargs -I{} sh -c {}", "Write-Output 'git push -f' | Invoke-Expression", 'echo "$(git push --force)"',
+    "echo `git push -f`", "bash -c 'git push --force'", "eval 'git push -f'", "sed -i 's/a/git push -f/e' f", "awk 'BEGIN{system(\"git push -f\")}'",
+    "node -e \"require('child_process').execSync('git push -f')\"", "grep x 'a' ; git reset --hard", "echo ok && git push -f",
+    "echo \\' ; git push -f ; echo \\'", 'echo ^" & git push -f & echo ^"', 'echo "a\\" ; git push -f ; echo \\""', "rg --pre 'git push -f' x",
+    "echo 'git push -f' > x.sh && sh x.sh", "echo 'drop table users' | psql", "echo 'git push -f", "cat <<'EOF'\ngit push -f\nEOF",
+  ];
+  for (const c of still) {
+    const r = v(c, "full-access");
+    assert.ok(r.action === "deny" || r.dangerous === true, `${c} → ${JSON.stringify(r)}`);
+  }
+  // 变量赋值前缀可让只读命令执行（GIT_PAGER）：不当数据
+  assert.equal(maskInertStrings("GIT_PAGER='git push -f' git log"), undefined);
+  assert.equal(maskInertStrings("echo hi"), undefined, "没有引号可换");
+  assert.match(maskInertStrings("grep 'rm -rf' src")!, /grep\s+_str_\s+src/);
+});
+
+test("灾难命令原文只在数据引号里：不直接拒，降成危险（任何档位都要点头）；read-only 照旧拒；真执行的照旧拒", () => {
+  for (const mode of ["workspace-write", "full-access"] as const) {
+    const r = v("grep -n 'rm -rf /' notes.md", mode);
+    assert.equal(r.action, "ask"); assert.equal(r.dangerous, true); assert.match(r.reason ?? "", /看着只是字符串/);
+  }
+  assert.equal(checkCommandSandbox("grep -n 'rm -rf /' notes.md", "read-only", CWD).action, "deny");
+  for (const c of ["echo 'rm -rf /' | sh", "python -c 'import os; os.system(\"rm -rf /\")'", "bash -c 'rm -rf /'", "echo 'x' && rm -rf /"])
+    assert.equal(v(c, "full-access").action, "deny", c);
 });

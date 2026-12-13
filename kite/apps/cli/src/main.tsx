@@ -4,6 +4,7 @@ import React from "react";
 import { render } from "ink";
 import { join } from "node:path";
 import { Kernel, SessionStore, readCacheLedger, formatCacheLedger } from "@kite/core";
+import type { CommandRule } from "@kite/tools";
 import type { KernelLike } from "@kite/core";
 import { connectShared } from "./shared.ts";
 import { App } from "./app.tsx";
@@ -54,10 +55,10 @@ if (process.argv[2] === "cache") {
 if (process.argv[2] === "exec") {
   const { parseExecArgs, runExec } = await import("./exec.ts");
   let ea; try { ea = parseExecArgs(process.argv.slice(3)); } catch (e) { console.error(e instanceof Error ? e.message : e); process.exit(2); }
-  let providers, model, compactModel, mcpServers = {}, mcpConfigErrors: string[] = [];
+  let providers, model, compactModel, mcpServers = {}, mcpConfigErrors: string[] = [], commandRules: CommandRule[] = [];
   if (ea.demo) { providers = { demo: demoProvider() }; model = { provider: "demo", model: "kite-demo" }; ea.cwd = await makeDemoProject(); }
   else {
-    try { const r = resolveFromDisk(); providers = r.providers; model = r.model; compactModel = r.compactModel; mcpServers = r.mcpServers; mcpConfigErrors = r.mcpConfigErrors; } catch (e) { console.error("配置有问题：" + (e instanceof Error ? e.message : e)); process.exit(1); }
+    try { const r = resolveFromDisk(); providers = r.providers; model = r.model; compactModel = r.compactModel; mcpServers = r.mcpServers; mcpConfigErrors = r.mcpConfigErrors; commandRules = r.commandRules; } catch (e) { console.error("配置有问题：" + (e instanceof Error ? e.message : e)); process.exit(1); }
     if (ea.model) { const [p, ...m] = ea.model.split("/"); model = { provider: p!, model: m.join("/") }; }
   }
   // 默认走共享后台服务；演示 / --standalone / 服务起不来时用进程内私有内核
@@ -73,7 +74,7 @@ if (process.argv[2] === "exec") {
   }
   k ??= new Kernel({
     providers, ...(ea.demo ? { registry: demoRegistry() } : mcp?.registry ? { registry: mcp.registry } : {}),
-    ...(compactModel ? { compactModel } : {}),
+    ...(compactModel ? { compactModel } : {}), ...(commandRules.length ? { commandRules } : {}),
     ...(ea.demo ? {} : { cacheLedgerDir: join(kiteHome(), "cache-ledger"), ...eventLogOpt() }),
   });
   // 技能清单拼在任务前面（appendix 增量，不进系统提示词）
@@ -86,7 +87,7 @@ const args = parseArgs(process.argv.slice(2));
 if (args.help) { console.log(HELP); process.exit(0); }
 
 let cwd = args.cwd;
-let providers, model, models, compactModel, mcpServers = {}, mcpConfigErrors: string[] = [];
+let providers, model, models, compactModel, mcpServers = {}, mcpConfigErrors: string[] = [], commandRules: CommandRule[] = [];
 if (args.demo) {
   cwd = await makeDemoProject();
   providers = { demo: demoProvider() };
@@ -95,7 +96,7 @@ if (args.demo) {
 } else {
   try {
     const r = resolveFromDisk();
-    ({ providers, model, models, compactModel, mcpServers, mcpConfigErrors } = r);
+    ({ providers, model, models, compactModel, mcpServers, mcpConfigErrors, commandRules } = r);
   } catch (e) {
     console.error("配置有问题：" + (e instanceof Error ? e.message : e));
     process.exit(1);
@@ -128,7 +129,7 @@ let mcp: McpWiring | undefined;
 if (!kernel && !args.demo) mcp = await wireMcp(mcpServers, { configErrors: mcpConfigErrors });
 kernel ??= new Kernel({
   providers, ...(contextLimit ? { contextLimit } : {}), ...(args.demo ? { registry: demoRegistry() } : mcp?.registry ? { registry: mcp.registry } : {}),
-  ...(compactModel ? { compactModel } : {}),
+  ...(compactModel ? { compactModel } : {}), ...(commandRules.length ? { commandRules } : {}),
   ...(args.demo ? {} : { cacheLedgerDir: join(kiteHome(), "cache-ledger"), ...eventLogOpt() }),
 });
 const skills = args.demo ? [] : await discoverSkillsSafe(cwd);

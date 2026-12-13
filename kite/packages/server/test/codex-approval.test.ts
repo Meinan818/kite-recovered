@@ -51,3 +51,38 @@ test("Codex 引擎：总是允许按命令前缀记；危险命令 full-auto 也
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("Codex 引擎：配置预置规则生效——deny 直接拒不问、ask 完全自动档也问、allow 询问档免问；deny/ask 写进 CODEX_HOME/rules", { timeout: 60_000 }, async () => {
+  const { existsSync, readFileSync } = await import("node:fs");
+  const run = async (rules: { prefix: string[]; decision: "allow" | "ask" | "deny" }[], mode: "ask" | "full-auto") => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "kite-codex-rules-"));
+    const router = new EngineRouter({
+      kite: new Kernel({ providers: { fake }, checkpoints: false }), engine: "codex", commandRules: rules,
+      codexConnect: codexConnector({ codexHome: path.join(root, "codex"), providers: () => ({ fake }), models: () => [model], bin: FAKE, commandRules: rules, env: { ...process.env, FAKE_CODEX_STEP_MS: "2" } }),
+    });
+    const events: KiteEvent[] = [];
+    router.subscribe((e) => {
+      events.push(e);
+      if (e.type === "approval.request") void router.handle({ type: "approval.reply", sessionId: e.sessionId, approvalId: e.approvalId, allow: true });
+    });
+    try {
+      const id = (await router.handle({ type: "session.create", cwd: process.cwd(), model, effort: "high" }))!.sessionId;
+      await router.handle({ type: "session.setPermission", sessionId: id, mode });
+      await router.handle({ type: "message.send", sessionId: id, text: "列目录" }); await router.idle(id);
+      const rulesFile = path.join(root, "codex", "fake", "rules", "kite.rules");
+      return { events, asks: events.filter((e) => e.type === "approval.request").length, rulesText: existsSync(rulesFile) ? readFileSync(rulesFile, "utf8") : undefined };
+    } finally { await router.close(); rmSync(root, { recursive: true, force: true }); }
+  };
+  const deny = await run([{ prefix: ["ls"], decision: "deny" }], "full-auto");
+  assert.equal(deny.asks, 0);
+  assert.ok(deny.events.some((e) => e.type === "notice" && /已按规则拒绝命令 ls -la（ls 开头禁止）/.test(e.text)), "说明拒了哪条");
+  assert.ok(deny.events.some((e) => e.type === "step.finished" && e.ok === false), "命令没执行");
+  assert.match(deny.rulesText ?? "", /pattern = \["ls"\], decision = "forbidden"/);
+  const ask = await run([{ prefix: ["ls"], decision: "ask" }], "full-auto");
+  assert.equal(ask.asks, 1, "明写 ask 的命令完全自动档也问");
+  const allow = await run([{ prefix: ["ls"], decision: "allow" }], "ask");
+  assert.equal(allow.asks, 0, "预置 allow：询问档免问");
+  assert.equal(allow.rulesText, undefined, "allow 不写进 codex 规则文件");
+  const none = await run([], "full-auto");
+  assert.equal(none.asks, 0, "没规则：完全自动档照旧不问");
+});

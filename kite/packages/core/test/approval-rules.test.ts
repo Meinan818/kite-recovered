@@ -118,3 +118,15 @@ test("写工作区外：默认自动档也必须问；批准才写，拒绝不�
   // read-only 下写外面：直接拦（不给批准通道）
   assert.ok(sandboxDecision({ ...s, sandboxMode: "read-only" }, "write_file", writeTool, { path: "../a", content: "" }).block);
 });
+
+test("预置 ask 规则（配置写 \"node\": \"ask\"）：完全自动档也每次都问；没写规则的命令完全自动档照旧不问", async () => {
+  const t = await setup([
+    [call("c1", "run_command", { command: "node -e \"console.log(1)\"" }), done("tool_use")],
+    [call("c2", "run_command", { command: "echo plain" }), done("tool_use")], say("完")],
+    { permission: "full-auto", reply: () => ({ allow: true }), opts: { commandRules: [{ prefix: ["node"], decision: "ask" }] } });
+  await t.run("跑");
+  const asks = t.approvals();
+  assert.equal(asks.length, 1);
+  assert.match(asks[0]!.command ?? "", /^node -e/);
+  assert.ok(t.events.some((e) => e.type === "terminal.output" && /plain/.test(e.chunk)));
+});
