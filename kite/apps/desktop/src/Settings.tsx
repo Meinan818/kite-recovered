@@ -13,7 +13,7 @@ import { Icon, Canvas } from "./ui.tsx";
 import { layers } from "./overlay.ts";
 import { usePresence } from "./Menu.tsx";
 import { Toggle, Seg, Dropdown, Btn, Keys } from "./controls.tsx";
-import { SECTIONS, ROWS, SHORTCUTS, KITE_VERSION, searchSettings, highlight, sectionLabel, engineNote, codexWhereNote, type SectionId, type RowMeta, type UiPrefs, type ModelRef, type EngineStatusView } from "./settingsModel.ts";
+import { SECTIONS, ROWS, SHORTCUTS, KITE_VERSION, searchSettings, highlight, sectionLabel, engineNote, codexWhereNote, defaultModelNote, type DefaultModelTarget, type SectionId, type RowMeta, type UiPrefs, type ModelRef, type EngineStatusView } from "./settingsModel.ts";
 import { ACCESS_INFO, ACCESS_ORDER, type Access } from "./access.ts";
 import { QuickKey } from "./ModelService.tsx";
 import { ProviderManager, CREDITS } from "./Setup.tsx";
@@ -37,6 +37,9 @@ export interface SettingsProps {
   models: { provider: string; model: string; name: string }[];
   defaultModel: ModelRef | undefined;
   base: string; token?: string | undefined; canSaveKey: boolean; onKeySaved: () => void;
+  /** 默认模型写到哪（settingsModel.ts defaultModelTarget）；选了新的交给 App 去写配置 */
+  defaultTarget?: DefaultModelTarget;
+  onDefaultModel?: (m: ModelRef) => void;
   /** Codex 是否起得来（设置页打开时自己问服务端 /api/engine，不用 App 传） */
   engineStatus?: EngineStatusView | undefined;
   /** 设置页内部：改完 Codex 位置后刷新上面的状态 */
@@ -226,9 +229,9 @@ function control(id: string, p: SettingsProps): { ctl?: ReactNode; below?: React
       const cur = p.defaultModel ? p.defaultModel.provider + "/" + p.defaultModel.model : undefined;
       return {
         ctl: items.length
-          ? <Dropdown label="默认模型" width={280} items={items} value={cur} placeholder="跟随配置" onPick={(v) => { const m = p.models.find((x) => x.provider + "/" + x.model === v); if (m) setUi({ defaultModel: { provider: m.provider, model: m.model } }); }} />
+          ? <Dropdown label="默认模型" width={280} items={items} value={cur} placeholder="跟随配置" onPick={(v) => { const m = p.models.find((x) => x.provider + "/" + x.model === v); if (!m) return; if (p.onDefaultModel) p.onDefaultModel({ provider: m.provider, model: m.model }); else setUi({ defaultModel: { provider: m.provider, model: m.model } }); }} />
           : undefined,
-        note: items.length ? undefined : "还没有可用模型：先在下面填一个 API key。",
+        note: items.length ? defaultModelNote(p.defaultTarget ?? "local") : "还没有可用模型：先在下面填一个 API key。",
       };
     }
     case "apiKey":

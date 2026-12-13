@@ -36,6 +36,11 @@ export interface ServerOptions {
    * 不给就 404（桌面版走 Electron IPC + safeStorage，不开这个口）。
    */
   saveApiKey?: (provider: string, key: string) => Promise<void> | void;
+  /**
+   * 设置页“默认模型”：POST /api/config/default { provider, model } 写进配置文件（config.json 的 default），
+   * 之后 GET /api/models 的 default 就是它。不给就 404（桌面版走 Electron IPC 改同一份配置）。
+   */
+  setDefaultModel?: (ref: { provider: string; model: string }) => Promise<void> | void;
   /** 会话存盘目录，GET /api/sessions 列出 */
   store?: SessionStore;
 }
@@ -210,7 +215,17 @@ export function createServer(opts: ServerOptions): http.Server {
       if (req.method === "GET" && url.pathname === "/api/models") {
         const models = typeof opts.models === "function" ? opts.models() : opts.models ?? [];
         const def = typeof opts.defaultModel === "function" ? opts.defaultModel() : opts.defaultModel;
-        return json(200, { models, ...(def ? { default: def } : {}), canSaveKey: !!opts.saveApiKey });
+        return json(200, { models, ...(def ? { default: def } : {}), canSaveKey: !!opts.saveApiKey, canSetDefault: !!opts.setDefaultModel });
+      }
+      if (req.method === "POST" && url.pathname === "/api/config/default") {
+        if (!opts.setDefaultModel) return json(404, { error: "not found" });
+        const body = JSON.parse(await readBody(req) || "{}") as { provider?: unknown; model?: unknown };
+        if (typeof body.provider !== "string" || !body.provider || typeof body.model !== "string" || !body.model) return json(400, { error: "要给 provider 和 model" });
+        try { await opts.setDefaultModel({ provider: body.provider, model: body.model }); }
+        catch (e) { return json(400, { error: e instanceof Error ? e.message : String(e) }); }
+        const models = typeof opts.models === "function" ? opts.models() : opts.models ?? [];
+        const def = typeof opts.defaultModel === "function" ? opts.defaultModel() : opts.defaultModel;
+        return json(200, { ok: true, models, ...(def ? { default: def } : {}) });
       }
       // 引擎：GET 看偏好与 Codex 是否可用；POST { engine } 改偏好（只影响之后新建的会话）
       if (url.pathname === "/api/engine" || url.pathname === "/api/config/engine") {

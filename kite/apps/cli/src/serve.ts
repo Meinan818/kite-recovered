@@ -10,7 +10,7 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { Kernel, SessionStore, contextLimitForModel } from "@kite/core";
 import { createServer, writeLock, removeLock, discover, lockPath, EngineRouter, codexConnector, normalizeEngine } from "@kite/server";
-import { resolveFromDisk, kiteHome, configPath, saveKeyToConfigFile, loadConfigFile, type Resolved } from "./config.ts";
+import { resolveFromDisk, kiteHome, configPath, saveKeyToConfigFile, setDefaultInConfigFile, loadConfigFile, type Resolved } from "./config.ts";
 import { demoProvider, demoRegistry } from "./demo.ts";
 import { wireMcp } from "./mcp.ts";
 
@@ -80,11 +80,17 @@ export async function runServe(argv: string[]): Promise<void> {
     Object.assign(providers, next.providers);
     resolved = next;
   };
+  // 设置页改默认模型：写 config.json 的 default（终端版同一份），重读配置让 /api/models 的 default 立刻跟上
+  const setDefaultModel = a.demo ? undefined : (ref: { provider: string; model: string }) => {
+    setDefaultInConfigFile(configPath(), ref);
+    resolved = resolveFromDisk();
+  };
   const server = createServer({
     kernel: router ?? kernel, store,
     models: () => (a.demo ? demoModels : resolved?.usable ?? []),
     defaultModel: () => (a.demo ? demoModels[0] : resolved?.usableDefault),
     ...(saveApiKey ? { saveApiKey } : {}),
+    ...(setDefaultModel ? { setDefaultModel } : {}),
     ...(token ? { token } : {}), ...(a.origin ? { allowOrigin: a.origin } : {}),
   });
   const listen = (port: number) => new Promise<void>((ok, bad) => { server.once("error", bad); server.listen(port, a.host, () => { server.off("error", bad); ok(); }); });

@@ -304,6 +304,24 @@ export const HELP = `Kite — 你自己的 coding agent
 `;
 
 /**
+ * 网页版/`kite serve` 的“设置 → 默认模型”：把 default 写进 config.json（终端版、桌面版读的是同一份）。
+ * 只认配置里有的服务/模型（resolveConfig 同口径校验）；其余字段原样保留，压缩模型不动。
+ */
+export function setDefaultInConfigFile(file: string, ref: ModelRef, env: NodeJS.ProcessEnv = process.env): ConfigFile {
+  const cfg: ConfigFile = loadConfigFile(file) ?? {};
+  const all = resolveConfig(cfg, env).models;
+  const model = ref.provider.startsWith("deepseek") ? migrateModelId(ref.model) : ref.model;
+  if (!all.some((m) => m.provider === ref.provider && m.model === model)) throw new Error(`模型 ${ref.provider}/${ref.model} 不在配置的模型列表里`);
+  const next: ConfigFile = { ...cfg, default: `${ref.provider}/${model}` };
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n", { mode: 0o600 });
+  renameSync(tmp, file);
+  try { chmodSync(file, 0o600); } catch { /* Windows 上忽略 */ }
+  return next;
+}
+
+/**
  * 网页版/`kite serve` 的“设置 → 模型服务”：把 DeepSeek（或其它预设）的 key 写进 config.json（文件权限 0600）。
  * 桌面版（Electron）不走这里：它用 safeStorage 加密存 ~/.kite/secrets.json，config 里只写 apiKeyEnv。
  * 已有同名服务就只换 key（保留 models 等其它字段）；没有就按预设新建；没有默认模型时顺手设成它。

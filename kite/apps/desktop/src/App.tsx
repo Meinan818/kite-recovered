@@ -32,7 +32,7 @@ import { PetStage } from "./PetStage.tsx";
 import { untilBeat } from "./beat.ts";
 import { liveAppend, setLiveGrow } from "./live.ts";
 import { Settings } from "./Settings.tsx";
-import { parseUiPrefs, serializeUiPrefs, UI_PREFS_KEY, DEFAULT_UI, enterAction, busyQueue, approvalKeyOwner, approvalDock, type UiPrefs, type SectionId } from "./settingsModel.ts";
+import { parseUiPrefs, serializeUiPrefs, UI_PREFS_KEY, DEFAULT_UI, defaultModelTarget, shownDefaultModel, dropUiDefault, enterAction, busyQueue, approvalKeyOwner, approvalDock, type UiPrefs, type SectionId } from "./settingsModel.ts";
 import { isComposingKey } from "./keys.ts";
 import { layers, routeKey, pushToast, type ToastItem } from "./overlay.ts";
 import { Menu, Dialog, usePresence, type MenuEntry } from "./Menu.tsx";
@@ -141,6 +141,11 @@ export function App() {
   };
   /** 配置里的默认模型（/api/models 的 default） */
   const [cfgDefault, setCfgDefault] = useState<{ provider: string; model: string } | undefined>(undefined);
+  /** 内核能不能把默认模型写回配置（kite serve 的 POST /api/config/default）；桌面版走 IPC 不看它 */
+  const [canSetDefault, setCanSetDefault] = useState(false);
+  const defTarget = defaultModelTarget({ desktop: !DEMO && !!window.kite?.setup, canSetDefault });
+  const defTargetRef = useRef(defTarget); defTargetRef.current = defTarget;
+  const cfgDefaultRef = useRef(cfgDefault); cfgDefaultRef.current = cfgDefault;
   /** 桌宠右键菜单（贴鼠标）；outfit = 第二层“换装”菜单 */
   const [petMenu, setPetMenu] = useState<(PetMenuInfo & { outfit?: boolean }) | undefined>(undefined);
   const lastPetMenu = useRef(petMenu); if (petMenu) lastPetMenu.current = petMenu;
@@ -507,9 +512,10 @@ export function App() {
       openP?.catch(() => {}); // 模型清单那步先失败时，这个结果没人等，别报未处理的 rejection
       try {
         const r = await fetch(`${base}/api/models${q}`);
-        const j = await r.json().catch(() => ({})) as { models?: { provider: string; model: string }[]; default?: { provider: string; model: string }; canSaveKey?: boolean; error?: string };
+        const j = await r.json().catch(() => ({})) as { models?: { provider: string; model: string }[]; default?: { provider: string; model: string }; canSaveKey?: boolean; canSetDefault?: boolean; error?: string };
         if (!r.ok) throw new Error(j.error ?? `内核返回 ${r.status}`);
-        list = j.models ?? []; def = j.default; setCanSaveKey(!!j.canSaveKey); setCfgDefault(j.default);
+        list = j.models ?? []; def = j.default; setCanSaveKey(!!j.canSaveKey); setCfgDefault(j.default); setCanSetDefault(!!j.canSetDefault);
+        defTargetRef.current = defaultModelTarget({ desktop: !!window.kite?.setup, canSetDefault: !!j.canSetDefault });
       } catch (e) {
         down(`连不上内核（${base}）：${e instanceof Error ? e.message : e}`);
         return;
@@ -528,7 +534,8 @@ export function App() {
         return;
       }
       // 没指定会话：用选好的模型新建（配置默认 → 地址栏 → 上次用的 → 第一个）；一个模型都没有就不建，界面提示去配置
-      const model = chooseModel(list, { pref: uiRef.current.defaultModel, def, url: urlModel(params), last: parseLastModel(localStorage.getItem(LAST_MODEL_KEY)) });
+      // 默认模型从配置读：能写配置时（桌面版 / 新内核）界面里的旧偏好不再压着配置的 default
+      const model = chooseModel(list, { pref: defTargetRef.current === "local" ? uiRef.current.defaultModel : undefined, def, url: urlModel(params), last: parseLastModel(localStorage.getItem(LAST_MODEL_KEY)) });
       if (!model) { setConn({ state: "ok" }); return; }
       try {
         const r = await fetch(`${base}/api/command${q}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(sessionCreateCommand(params, model, uiRef.current.engine)) });
@@ -581,6 +588,24 @@ export function App() {
   useEffect(() => { if (!DEMO && s.cwd) void loadSkills(s.cwd); }, [s.cwd]);
   const nonce = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   /** 选项目是主流程（侧边栏常驻入口）：切换后开新会话归属新项目，当前会话不被偷换、不弹设置 */
+  /** 设置页改默认模型：写回配置（桌面 IPC / kite serve 接口），写成了清掉界面里的旧偏好；旧内核才只记在界面里 */
+  const saveDefaultModel = async (m: { provider: string; model: string }) => {
+    const t = defTargetRef.current;
+    if (t === "local") { setUiPrefs({ ...uiRef.current, defaultModel: m }); return; }
+    try {
+      if (t === "desktop") {
+        const r = await window.kite!.setup!.setDefaultModel(m.provider, m.model);
+        if (!r.ok) throw new Error(r.error);
+      } else {
+        const r = await fetch(`${apiBase()}/api/config/default${apiQ()}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(m) });
+        const j = await r.json().catch(() => ({})) as { error?: string };
+        if (!r.ok) throw new Error(j.error ?? `内核返回 ${r.status}`);
+      }
+      setCfgDefault(m); cfgDefaultRef.current = m;
+      if (uiRef.current.defaultModel) setUiPrefs(dropUiDefault(uiRef.current));
+      toast(`默认模型已改为 ${m.model}，新会话会用它`);
+    } catch (e) { toast(`默认模型没改成：${e instanceof Error ? e.message : e}`, true); }
+  };
   const pickProject = async () => {
     if (DEMO) { toast("演示模式不能选项目文件夹"); return; }
     if (!window.kite) { toast("网页版不能选文件夹：请用桌面版，或在地址栏加 ?cwd=项目路径", true); return; }
@@ -609,8 +634,9 @@ export function App() {
     const token = params.get("token") ?? undefined;
     const q = token ? `?token=${encodeURIComponent(token)}` : "";
     // 没有可用模型就不建会话（输入框上方提示条会指去设置）；有会话时沿用它的模型
-    // 设置里选了默认模型（且还可用）就用它；否则沿用当前会话的模型
-    const pref = uiRef.current.defaultModel && (modelList ?? []).some((m) => m.provider === uiRef.current.defaultModel!.provider && m.model === uiRef.current.defaultModel!.model) ? uiRef.current.defaultModel : undefined;
+    // 默认模型（配置里的 default；旧内核时是界面里选的）还可用就用它；否则沿用当前会话的模型
+    const want = shownDefaultModel(uiRef.current, cfgDefaultRef.current, defTargetRef.current);
+    const pref = want && (modelList ?? []).some((m) => m.provider === want.provider && m.model === want.model) ? want : undefined;
     const model = pref ?? sRef.current.model ?? chooseModel(modelList ?? [], { last: parseLastModel(localStorage.getItem(LAST_MODEL_KEY)) });
     if (!model) { clear(); force(); return; }
     const cmd: Command = { type: "session.create", cwd: sRef.current.cwd || params.get("cwd") || ".", model, effort: sRef.current.effort };
@@ -1631,7 +1657,7 @@ export function App() {
       <Settings open={settings.open} section={settings.section} focus={settings.focus} onSection={(sec) => { lastSection.current = sec; }} onClose={closeSettings}
         project={project} cwd={s.cwd || params.get("cwd") || ""} canPickProject={!DEMO && !!window.kite} onPickProject={() => void pickProject()}
         ui={uiPrefs} onUi={setUiPrefs} autoVerify={autoVerify} onAutoVerify={(on) => { if (on !== autoVerifyRef.current) toggleAutoVerify(); }}
-        models={models} defaultModel={uiPrefs.defaultModel ?? cfgDefault}
+        models={models} defaultModel={shownDefaultModel(uiPrefs, cfgDefault, defTarget)} defaultTarget={defTarget} onDefaultModel={(m) => void saveDefaultModel(m)}
         base={params.get("server") ?? "http://127.0.0.1:4317"} token={params.get("token") ?? undefined} canSaveKey={canSaveKey}
         onKeySaved={() => { if (!sid.current) retryRef.current(); else void fetch(`${params.get("server") ?? "http://127.0.0.1:4317"}/api/models${params.get("token") ? `?token=${encodeURIComponent(params.get("token")!)}` : ""}`).then((r) => r.json()).then((j: { models?: { provider: string; model: string }[] }) => setModelList(j.models ?? [])).catch(() => {}); }}
         access={access} canSetAccess={DEMO || !!sid.current} onAccess={setAccess}

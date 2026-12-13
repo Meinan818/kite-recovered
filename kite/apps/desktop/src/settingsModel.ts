@@ -126,6 +126,29 @@ export function parseUiPrefs(raw: string | null): UiPrefs {
 }
 export const serializeUiPrefs = (p: UiPrefs) => JSON.stringify(p);
 
+/**
+ * 默认模型存哪（feat-1：默认模型从配置读、改了也写回配置）：
+ * - desktop：Electron IPC 改 ~/.kite/config.json 的 default（终端版读同一份），改完内核服务自动重载；
+ * - server：网页版连的 kite serve 开了 POST /api/config/default，同样写 config.json；
+ * - local：都没有（旧内核）时才退回只记在这台电脑的界面偏好里。
+ */
+export type DefaultModelTarget = "desktop" | "server" | "local";
+export function defaultModelTarget(o: { desktop: boolean; canSetDefault: boolean }): DefaultModelTarget {
+  return o.desktop ? "desktop" : o.canSetDefault ? "server" : "local";
+}
+/** 设置页里显示的默认模型：界面里的旧偏好（只在没法写配置时才会有）优先，否则配置里的 default */
+export function shownDefaultModel(ui: UiPrefs, cfg: ModelRef | undefined, target: DefaultModelTarget): ModelRef | undefined {
+  return target === "local" ? ui.defaultModel ?? cfg : cfg ?? ui.defaultModel;
+}
+/** 写进配置后，界面里那份旧偏好就该清掉（否则新建会话时它还压着配置的 default） */
+export function dropUiDefault(ui: UiPrefs): UiPrefs {
+  const { defaultModel: _d, ...rest } = ui;
+  void _d;
+  return rest;
+}
+export const defaultModelNote = (t: DefaultModelTarget) =>
+  t === "local" ? "只记在这台电脑的界面里（这个内核不支持改配置）" : "写进 ~/.kite/config.json 的 default，终端版也用它";
+
 /** 服务端 GET /api/engine 的回答：codex 是否起得来（unknown = 还没试过） */
 export interface EngineStatusView {
   preferred?: Engine; codex: "unknown" | "ready" | "unavailable"; reason?: string;

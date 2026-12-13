@@ -59,7 +59,7 @@ test("startLocalService：真起服务、登记锁文件、带令牌、/api/mode
     assert.equal(found?.token, h.info.token);
     assert.equal((await fetch(`${h.baseUrl}/api/models`)).status, 401); // 没令牌进不去
     const r = await fetch(`${h.baseUrl}/api/models`, { headers: { authorization: `Bearer ${h.info.token}` } });
-    assert.deepEqual(await r.json(), { models: [{ provider: "relay", model: "m1" }, { provider: "relay", model: "m2" }], default: { provider: "relay", model: "m1" }, canSaveKey: false });
+    assert.deepEqual(await r.json(), { models: [{ provider: "relay", model: "m1" }, { provider: "relay", model: "m2" }], default: { provider: "relay", model: "m1" }, canSaveKey: false, canSetDefault: false });
     // 第二个桌面窗口/终端来找：复用同一个
     const again = await ensureService({ discover: () => discoverIn(home), startLocal: async () => { throw new Error("不该再起"); } });
     assert.equal(again.info.port, h.info.port);
