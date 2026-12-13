@@ -54,6 +54,11 @@ export interface Tool<A = any> {
   /** JSON Schema，直接发给模型 */
   parameters: Record<string, unknown>;
   risk: Risk;
+  /**
+   * 只读且彼此无副作用、可以和同一轮里相邻的同类调用一起并发跑（read_file / list_dir / search / find_files / web_fetch）。
+   * 内核只在不需要审批、没有 PreToolUse 钩子时并发；结果仍按模型发出的顺序回填。
+   */
+  parallelSafe?: boolean;
   /** 前端“进行中”那行的标题，例如“正在读取 src/a.ts” */
   title(args: A): string;
   /** 给审批弹窗看的说明（可选，默认用 title） */

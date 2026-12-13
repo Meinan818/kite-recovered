@@ -105,6 +105,7 @@ export const webFetch: Tool<{ url: string; max_chars?: number }> = {
   description: "抓取一个网页并返回可读文本（HTML 会去掉标签，默认最多约 20K 字）。用于读文档、报错说明。",
   parameters: { type: "object", properties: { url: { type: "string" }, max_chars: { type: "integer", description: "默认 20000，最大 40000" } }, required: ["url"] },
   risk: "read",
+  parallelSafe: true,
   title: (a) => `正在读取网页 ${a.url}`,
   async run(a, ctx) {
     if (!/^https?:\/\//i.test(a.url)) throw new Error("只支持 http(s) 链接");

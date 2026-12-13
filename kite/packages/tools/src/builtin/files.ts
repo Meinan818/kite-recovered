@@ -78,6 +78,7 @@ export const readFile: Tool<{ path: string; offset?: number; limit?: number }> =
     required: ["path"],
   },
   risk: "read",
+  parallelSafe: true,
   title: (a) => `正在读取 ${a.path}`,
   async run(a, ctx) {
     // 工作区外只放行一种：run_command 落盘的命令原文（output-store.ts），模型按提示里的绝对路径取回
@@ -221,6 +222,7 @@ export const listDir: Tool<{ path?: string }> = {
   description: "列出目录下的文件和子目录（不递归）。默认列工作目录根。",
   parameters: { type: "object", properties: { path: { type: "string", description: "默认 ." } } },
   risk: "read",
+  parallelSafe: true,
   title: (a) => `正在查看目录 ${a.path ?? "."}`,
   async run(a, ctx) {
     const abs = resolveInside(ctx.cwd, a.path ?? ".");

@@ -297,43 +297,54 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
         return { kind: "done", ...stats, verification: st };
       }
       let loopWarn: string | undefined;
-      for (const call of result.toolCalls) {
+      // 相邻的只读并发安全调用一批并发跑（见 parallelBatches），结果按模型发出的顺序回填历史；
+      // 其余调用一个一个跑。每批跑完马上按原顺序做统计/证据/防打转（打转了就不再跑后面的批）。
+      for (const batch of parallelBatches(deps, result.toolCalls)) {
         if (abort.signal.aborted) throw new DOMException("interrupted", "AbortError");
-        const r = await runToolCall(deps, call, abort.signal, turnId);
-        stats.toolCalls++;
-        if (r.acted) stats.acted = true;
-        if (r.changed) stats.changedFiles++;
-        // 验证证据：记文件改动与命令退出码（只记真的执行过的调用）
-        if (r.exec) {
-          if (r.exec.paths.length) evidence.recordChange(r.exec.paths);
-          const cmd = typeof (call.args as any)?.command === "string" ? (call.args as any).command as string : "";
-          // 退出码 0 但输出里有失败签名（管道吞了退出码）：按失败记
-          if (call.name === "run_command") evidence.recordCommand(cmd, r.exec.failureSignature ? 1 : r.exec.exitCode);
-          else if (call.name === "exec_start") evidence.recordExecStart(cmd, r.exec.head);
-          else if (call.name === "exec_poll") evidence.recordExecExit(String((call.args as any)?.id ?? ""), r.exec.exitCode);
+        let ran: Array<[ToolCall, ToolCallResult]>;
+        if (batch.length === 1) ran = [[batch[0]!, await runToolCall(deps, batch[0]!, abort.signal, turnId)]];
+        else {
+          const sinks = batch.map(() => [] as ChatMessage[]);
+          const rs = await Promise.all(batch.map((c, k) => runToolCall(deps, c, abort.signal, turnId, sinks[k])));
+          for (const sink of sinks) s.messages.push(...sink);
+          ran = batch.map((c, k) => [c, rs[k]!]);
         }
-        {
-          // 轮询类工具同参数连发是正常等待，不算原地打转
-          const pollLike = call.name === "exec_poll" || call.name === "wait_agent";
-          const callKey = pollLike ? "" : `${call.name}:${JSON.stringify(call.args ?? {})}`;
-          sameCall = callKey && callKey === lastCallKey ? sameCall + 1 : 1;
-          lastCallKey = callKey;
-          const errorKey = r.isError ? `${call.name}:${r.errorText ?? ""}` : "";
-          sameError = errorKey && errorKey === lastErrorKey ? sameError + 1 : errorKey ? 1 : 0;
-          lastErrorKey = errorKey;
-          const stuckWhy = sameError >= STUCK_SAME_ERROR
-            ? `卡住了：工具 ${call.name} 连续 ${sameError} 次报同一个错误（${(r.errorText ?? "").slice(0, 120)}），已停下避免空转`
-            : sameCall >= STUCK_SAME_CALL
-              ? `卡住了：工具 ${call.name} 同参数连续调用 ${sameCall} 次没有进展，已停下避免空转`
-              : undefined;
-          const loop = stuckWhy ? ({ kind: "ok" } as const) : loopGuard.record(call.name, call.args, { changed: r.changed, planDone: planDoneNow() });
-          if (loop.kind === "warn") loopWarn = loop.text;
-          const stopWhy = stuckWhy ?? (loop.kind === "stop" ? loop.why : undefined);
-          if (stopWhy) {
-            // 本轮剩余未执行的工具调用补结果，历史才完整（同中断处理）
-            patchDanglingToolCalls(s.messages);
-            emit({ type: "turn.finished", turnId, reason: "error", error: stopWhy });
-            return { kind: "stuck", error: stopWhy, ...stats };
+        for (const [call, r] of ran) {
+          stats.toolCalls++;
+          if (r.acted) stats.acted = true;
+          if (r.changed) stats.changedFiles++;
+          // 验证证据：记文件改动与命令退出码（只记真的执行过的调用）
+          if (r.exec) {
+            if (r.exec.paths.length) evidence.recordChange(r.exec.paths);
+            const cmd = typeof (call.args as any)?.command === "string" ? (call.args as any).command as string : "";
+            // 退出码 0 但输出里有失败签名（管道吞了退出码）：按失败记
+            if (call.name === "run_command") evidence.recordCommand(cmd, r.exec.failureSignature ? 1 : r.exec.exitCode);
+            else if (call.name === "exec_start") evidence.recordExecStart(cmd, r.exec.head);
+            else if (call.name === "exec_poll") evidence.recordExecExit(String((call.args as any)?.id ?? ""), r.exec.exitCode);
+          }
+          {
+            // 轮询类工具同参数连发是正常等待，不算原地打转
+            const pollLike = call.name === "exec_poll" || call.name === "wait_agent";
+            const callKey = pollLike ? "" : `${call.name}:${JSON.stringify(call.args ?? {})}`;
+            sameCall = callKey && callKey === lastCallKey ? sameCall + 1 : 1;
+            lastCallKey = callKey;
+            const errorKey = r.isError ? `${call.name}:${r.errorText ?? ""}` : "";
+            sameError = errorKey && errorKey === lastErrorKey ? sameError + 1 : errorKey ? 1 : 0;
+            lastErrorKey = errorKey;
+            const stuckWhy = sameError >= STUCK_SAME_ERROR
+              ? `卡住了：工具 ${call.name} 连续 ${sameError} 次报同一个错误（${(r.errorText ?? "").slice(0, 120)}），已停下避免空转`
+              : sameCall >= STUCK_SAME_CALL
+                ? `卡住了：工具 ${call.name} 同参数连续调用 ${sameCall} 次没有进展，已停下避免空转`
+                : undefined;
+            const loop = stuckWhy ? ({ kind: "ok" } as const) : loopGuard.record(call.name, call.args, { changed: r.changed, planDone: planDoneNow() });
+            if (loop.kind === "warn") loopWarn = loop.text;
+            const stopWhy = stuckWhy ?? (loop.kind === "stop" ? loop.why : undefined);
+            if (stopWhy) {
+              // 本轮剩余未执行的工具调用补结果，历史才完整（同中断处理）
+              patchDanglingToolCalls(s.messages);
+              emit({ type: "turn.finished", turnId, reason: "error", error: stopWhy });
+              return { kind: "stuck", error: stopWhy, ...stats };
+            }
           }
         }
       }
@@ -543,8 +554,39 @@ interface ToolCallResult {
   exec?: { paths: string[]; exitCode?: number; head: string; failureSignature?: boolean };
 }
 
+/** 一批里最多并发几个 */
+export const MAX_PARALLEL_TOOLS = 8;
+
+/**
+ * 把一轮的工具调用切成批：相邻的「并发安全」调用（工具声明 parallelSafe、只读、不用审批）合成一批并发跑，
+ * 其余每个单独一批、按原顺序串行。有 PreToolUse 钩子时一律串行（钩子可能要求弹审批、改写参数）。
+ * 思路参考 Codex codex-rs/core/src/tools/parallel.rs（可并发的拿读锁、其余拿写锁），按 Kite 的回合结构重写。
+ */
+export function parallelBatches(deps: Pick<TurnDeps, "session" | "registry" | "hooks">, calls: ToolCall[]): ToolCall[][] {
+  const { session: s, registry } = deps;
+  const serialOnly = !!deps.hooks?.has("PreToolUse");
+  const safe = (c: ToolCall): boolean => {
+    if (serialOnly) return false;
+    const t = registry.get(c.name);
+    return !!t && t.parallelSafe === true && t.risk === "read" && !needsApproval(s.permission, t, s.alwaysAllow);
+  };
+  const out: ToolCall[][] = [];
+  let cur: ToolCall[] = [];
+  for (const c of calls) {
+    if (safe(c)) {
+      cur.push(c);
+      if (cur.length >= MAX_PARALLEL_TOOLS) { out.push(cur); cur = []; }
+      continue;
+    }
+    if (cur.length) { out.push(cur); cur = []; }
+    out.push([c]);
+  }
+  if (cur.length) out.push(cur);
+  return out;
+}
+
 /** 执行一次工具调用：开步骤 → Plan/沙箱拦截 → （审批）→ 执行 → 收步骤 → 更新改动 */
-async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal, turnId = ""): Promise<ToolCallResult> {
+async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal, turnId = "", sink?: ChatMessage[]): Promise<ToolCallResult> {
   const { session: s, registry, emit, newId } = deps;
   const tool = registry.get(call.name);
   const stepId = newId("step");
@@ -555,7 +597,7 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal, 
   // 入历史前统一过总上限兜底截断（见 MAX_TOOL_RESULT_CHARS）
   const reply = (content: string, isError?: boolean) => {
     const body = isError ? `[工具执行失败] ${content}` : content;
-    s.messages.push({ role: "tool", callId: call.id, content: clipMiddle(body, MAX_TOOL_RESULT_CHARS, "工具结果"), ...(isError ? { isError } : {}) });
+    (sink ?? s.messages).push({ role: "tool", callId: call.id, content: clipMiddle(body, MAX_TOOL_RESULT_CHARS, "工具结果"), ...(isError ? { isError } : {}) });
   };
 
   emit({ type: "step.started", stepId, kind: kindOf(call.name) });

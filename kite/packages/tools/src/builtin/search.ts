@@ -47,6 +47,7 @@ export const search: Tool<{ pattern: string; path?: string; glob?: string; ignor
     required: ["pattern"],
   },
   risk: "read",
+  parallelSafe: true,
   title: (a) => `正在搜索 “${a.pattern}”`,
   async run(a, ctx) {
     const root = resolveInside(ctx.cwd, a.path ?? ".");
@@ -88,6 +89,7 @@ export const findFiles: Tool<{ glob: string; path?: string }> = {
     required: ["glob"],
   },
   risk: "read",
+  parallelSafe: true,
   title: (a) => `正在查找 ${a.glob}`,
   async run(a, ctx) {
     const root = resolveInside(ctx.cwd, a.path ?? ".");
