@@ -57,6 +57,11 @@ export class ChangeTracker {
     return n;
   }
 
+  /** 导出原始快照（事件日志回放用：回合开始前的“改动”起点） */
+  exportOriginals(): [string, string | null][] { return [...this.originals]; }
+  /** 导入原始快照（回放恢复起点） */
+  importOriginals(entries: [string, string | null][]): void { this.originals = new Map(entries); }
+
   /** 提交成功后调用：当前状态成为新的起点 */
   clear(): void { this.originals.clear(); }
 

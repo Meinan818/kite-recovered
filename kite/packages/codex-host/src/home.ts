@@ -9,7 +9,7 @@
  *   kite-models.json     —— model_catalog_json：为 DeepSeek 等声明上下文窗口、工具形态、系统提示
  * 其它文件（sessions/、*.sqlite）由 Codex 自己管理，保留不动。
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -65,6 +65,13 @@ export interface CodexHomeOptions {
   envKey?: string;
   approvalPolicy?: "untrusted" | "on-request" | "never";
   sandboxMode?: "read-only" | "workspace-write" | "danger-full-access";
+  /**
+   * 配置里的命令前缀规则（config.json 的 commandRules）。写进 CODEX_HOME/rules/kite.rules，让 codex 自己也守：
+   * deny → forbidden（codex 直接拒，full-auto 档也拦），ask → prompt（每次都问）。
+   * allow 故意不写：codex 的 allow 意思是“在沙箱外免问执行”，比 Kite 的“免问”宽，宁严勿松；
+   * allow 由 Kite 在 codex 来要审批时代答（codex-kernel.ts）。
+   */
+  rules?: { prefix: string[]; decision: "allow" | "ask" | "deny" }[];
 }
 
 export interface CodexHomeResult {
@@ -72,6 +79,20 @@ export interface CodexHomeResult {
   configPath: string;
   catalogPath: string;
   envKey: string;
+  /** 写了规则文件时的路径（没有 deny/ask 规则就不写，并删掉旧的） */
+  rulesPath?: string;
+}
+
+/** Kite 前缀规则 → codex execpolicy 的 Starlark（只出 deny/ask，见 CodexHomeOptions.rules） */
+export function codexRulesText(rules: readonly { prefix: string[]; decision: "allow" | "ask" | "deny" }[]): string | undefined {
+  const out: string[] = [];
+  for (const r of rules) {
+    if (r.decision === "allow" || !r.prefix.length || r.prefix.some((w) => !w)) continue;
+    out.push(`prefix_rule(pattern = ${JSON.stringify(r.prefix)}, decision = ${JSON.stringify(r.decision === "deny" ? "forbidden" : "prompt")},` +
+      ` justification = ${JSON.stringify(r.decision === "deny" ? `Kite 配置禁止「${r.prefix.join(" ")}」开头的命令` : `Kite 配置要求「${r.prefix.join(" ")}」开头的命令每次都问`)})`);
+  }
+  if (!out.length) return undefined;
+  return ["# 由 Kite 按 config.json 的 commandRules 自动生成，每次启动都会覆盖；请不要手改。", ...out, ""].join("\n");
 }
 
 const PROVIDER_ID = "kite";
@@ -176,5 +197,9 @@ export function writeCodexHome(opts: CodexHomeOptions): CodexHomeResult {
     "",
   ];
   writeFileSync(configPath, lines.join("\n"));
-  return { dir, configPath, catalogPath, envKey };
+  const rulesDir = path.join(dir, "rules"), rulesPath = path.join(rulesDir, "kite.rules");
+  const rulesText = codexRulesText(opts.rules ?? []);
+  if (rulesText) { mkdirSync(rulesDir, { recursive: true }); writeFileSync(rulesPath, rulesText); }
+  else rmSync(rulesPath, { force: true });
+  return { dir, configPath, catalogPath, envKey, ...(rulesText ? { rulesPath } : {}) };
 }

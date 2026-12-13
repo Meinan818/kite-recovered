@@ -30,6 +30,11 @@ export interface ToolContext {
    * 历史被压缩（旧结果被摘要替代）时内核必须清空它，否则提示会指向模型已经看不到的内容。
    */
   readCache?: Map<string, ReadCacheEntry>;
+  /**
+   * 用户本次已批准写入的工作区外绝对路径（内核在审批“写工作区外文件”通过后传入，只对这一次调用有效）。
+   * 写类工具用 resolveWritable 解析路径：在工作区内照常；在外面只有命中这里才放行，否则照旧拒绝。
+   */
+  approvedOutside?: ReadonlySet<string>;
 }
 
 /** 工具执行结果：content 回给模型；其余给前端画界面用 */

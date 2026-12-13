@@ -149,3 +149,18 @@ test("gemini 预设不写 models 时默认 gemini-4-hydrogen / gemini-3.5-flash"
   const r = resolveConfig({ providers: { gemini: { preset: "gemini", apiKey: "k" } } }, {});
   assert.deepEqual(r.models.map((m) => m.model), ["gemini-4-hydrogen", "gemini-3.5-flash"]);
 });
+
+test("config.json 的 commandRules：好的进 Resolved.commandRules，写坏的逐条进 mcpConfigErrors 不抛错", async () => {
+  const { parseCommandRules } = await import("../src/config.ts");
+  const file = { default: "deepseek/deepseek-flash", providers: { deepseek: { preset: "deepseek", apiKey: "sk-x", models: ["deepseek-flash"] } },
+    commandRules: { "npm  test": "allow", "git push": "ask", "rm": "deny", "  ": "allow", "curl": "yes" } } as never;
+  const r = resolveConfig(file, {});
+  assert.deepEqual(r.commandRules, [
+    { prefix: ["npm", "test"], decision: "allow" }, { prefix: ["git", "push"], decision: "ask" }, { prefix: ["rm"], decision: "deny" }]);
+  assert.equal(r.mcpConfigErrors.filter((e) => e.startsWith("commandRules：")).length, 2);
+  assert.ok(r.mcpConfigErrors.some((e) => /「curl」的值应是 allow \/ ask \/ deny/.test(e)));
+  // 不写 = 空；写成数组 = 一句说明、不抛
+  assert.deepEqual(parseCommandRules(undefined), { rules: [], errors: [] });
+  assert.equal(parseCommandRules(["npm test"]).errors.length, 1);
+  assert.deepEqual(resolveConfig({ default: "deepseek/deepseek-flash", providers: { deepseek: { preset: "deepseek", apiKey: "sk-x", models: ["deepseek-flash"] } } } as never, {}).commandRules, []);
+});

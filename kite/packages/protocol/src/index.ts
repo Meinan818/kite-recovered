@@ -181,7 +181,7 @@ export type KiteEvent = Base & (
   | { type: "step.finished"; stepId: string; summary: string; ok: boolean; stats?: { added: number; removed: number }; durationMs: number; /** 命令步骤的退出码（展开块右下角 ✓/✗ 用） */ exitCode?: number; /** 内部检查步（如压缩未发生）：前端不展示，不许当警告刷屏 */ hidden?: boolean }
   /** 最终回答（流式） */
   | { type: "answer.delta"; turnId: string; text: string }
-  | { type: "approval.request"; approvalId: string; description: string; command?: string }
+  | { type: "approval.request"; approvalId: string; description: string; command?: string; /** 危险操作（强推/丢弃改动/写系统目录/写工作区外）：任何档位都会问，界面标红 */ danger?: boolean; /** 命令点“总是允许”会记成什么规则（人话，如“npm test 开头”）；危险命令不给 */ remember?: string; /** 子 agent 转到主会话上的审批：是哪个子 agent */ agentId?: string }
   /** 文件改动：驱动右侧“改动”标签和末尾改动条 */
   | { type: "changes.updated"; files: FileChange[]; /** 本步改动（files 是累计全表；stepChange 只含这一步改的文件，步骤行只显它不重复刷累计表） */ stepId?: string; stepChange?: FileChange }
   /** 右侧“浏览器”标签：截图 + 当前 URL */

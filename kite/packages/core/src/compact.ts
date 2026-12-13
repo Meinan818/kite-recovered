@@ -4,6 +4,7 @@
  */
 import type { Provider, ChatMessage } from "@kite/providers";
 import { estimateTokens } from "./cache.ts";
+import { isTurnStartMessage } from "./fork.ts";
 
 export const COMPACT_RATIO = 0.8;
 const KEEP_USER_TURNS = 2;
@@ -37,12 +38,24 @@ const SUMMARY_PREFIX = "【此前对话的摘要（自动压缩生成）】\n";
 export const shouldCompact = (used: number, limit: number, ratio?: number): boolean =>
   limit > 0 && used >= limit * (ratio ?? compactPolicy(limit).ratio);
 
-/** 找到保留段起点：倒数第 KEEP_USER_TURNS 条用户消息；不足则返回 0（无可压缩） */
+/**
+ * 找到保留段起点：倒数第 keep 个“真回合”的开头；不足则返回 0（无可压缩）。
+ * 只数用户原话（isTurnStartMessage）：回合中途注入的提醒（验证门/防转圈/截断续写/改向/纠错）
+ * 和 appendix 增量块都是 role=user，以前被当成回合数，一个长回合里提醒多了，
+ * 就会把“当前回合用户说的那句话”切进摘要、只留下回合尾巴。
+ * 起点再往前带上紧挨着的 appendix 增量块（它属于这个回合的边界，和 forkMessages 同口径）。
+ */
 export function cutIndex(messages: ChatMessage[], keep = KEEP_USER_TURNS): number {
-  const users = messages.flatMap((m, i) => (m.role === "user" && !isSummary(m) ? [i] : []));
-  return users.length > keep ? users[users.length - keep]! : 0;
+  const starts = messages.flatMap((m, i) => (isTurnStartMessage(m) ? [i] : []));
+  if (starts.length <= keep) return 0;
+  let cut = starts[starts.length - keep]!;
+  while (cut > 0) {
+    const prev = messages[cut - 1]!;
+    if (prev.role === "user" && typeof prev.content === "string" && prev.content.startsWith("<" + "system-reminder" + ">")) cut--;
+    else break;
+  }
+  return cut;
 }
-const isSummary = (m: ChatMessage) => m.role === "user" && typeof m.content === "string" && m.content.startsWith(SUMMARY_PREFIX);
 
 /** 把消息渲染成给总结用的纯文本，工具输出只留头尾，避免总结请求自己也爆 */
 export function renderForSummary(messages: ChatMessage[], maxChars = 60000): string {

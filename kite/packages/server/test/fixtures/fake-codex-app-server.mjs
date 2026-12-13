@@ -44,7 +44,8 @@ async function runTurn(threadId, turnId, text) {
 
   // 2) 命令 + 审批
   const cid = `call_${++itemN}`;
-  const command = "/bin/bash -lc 'ls -la'";
+  // 消息里带“强推”时跑危险命令（审批分级测试用），否则 ls -la
+  const command = /强推/.test(text) ? "/bin/bash -lc 'git push --force'" : "/bin/bash -lc 'ls -la'";
   notify("item/started", { threadId, turnId, startedAtMs: Date.now(), item: { type: "commandExecution", id: cid, command, cwd: "/repo", processId: null, source: "agent", status: "inProgress", commandActions: [{ type: "listFiles", command: "ls -la", path: null }], aggregatedOutput: null, exitCode: null, durationMs: null } });
   const r = await ask("item/commandExecution/requestApproval", { kind: "command", threadId, turnId, itemId: cid, startedAtMs: Date.now(), environmentId: null, command, cwd: "/repo", reason: null });
   if (!alive()) return finish();

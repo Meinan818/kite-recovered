@@ -12,6 +12,7 @@ import { createServer, discover, writeLock, removeLock, lockPath, EngineRouter, 
 import { resolveConfig, loadConfigFile } from "@kite/cli/src/config.ts";
 import { wireMcp, type McpStatus } from "@kite/cli/src/mcp.ts";
 import { setCodexPath } from "./settings.ts";
+import type { CommandRule } from "@kite/tools";
 
 export interface ServiceHandle {
   info: DaemonInfo;
@@ -74,6 +75,7 @@ export async function startLocalService(o: LocalOptions): Promise<ServiceHandle>
   let configError: string | undefined;
   let mcpServers: Parameters<typeof wireMcp>[0] = {};
   let mcpConfigErrors: string[] = [];
+  let commandRules: CommandRule[] = [];
   let engine: "kite" | "codex" | undefined;
   let codexPath: string | undefined;
   try {
@@ -85,7 +87,7 @@ export async function startLocalService(o: LocalOptions): Promise<ServiceHandle>
     // 内核也只拿有 key 的服务：没填 key 时两个引擎都回同一句“去 设置 → 模型与引擎 填 key”，不去打一个必然 401 的请求
     providers = Object.fromEntries(Object.entries(r.providers).filter(([id]) => r.usable.some((m) => m.provider === id)));
     models = r.usable; model = r.usableDefault; compactModel = r.compactModel;
-    mcpServers = r.mcpServers; mcpConfigErrors = r.mcpConfigErrors;
+    mcpServers = r.mcpServers; mcpConfigErrors = r.mcpConfigErrors; commandRules = r.commandRules;
   } catch (e) { configError = e instanceof Error ? e.message : String(e); }
 
   // 本进程是共享服务的宿主时在这里连 MCP（终端连上来共用）；失败只警告不挡启动
@@ -94,8 +96,11 @@ export async function startLocalService(o: LocalOptions): Promise<ServiceHandle>
   const kernel = new Kernel({
     providers, ...(mcp.registry ? { registry: mcp.registry } : {}),
     ...(compactModel ? { compactModel } : {}),
+    ...(commandRules.length ? { commandRules } : {}),
     cacheLedgerDir: path.join(o.home, "cache-ledger"),
     hooks: true,
+    // 会话事件日志（可回放，见 core/replay.ts）；KITE_EVENT_LOG=0 关闭
+    ...(process.env.KITE_EVENT_LOG === "0" ? {} : { eventLogDir: path.join(o.home, "events") }),
   });
   // 引擎路由：新会话按设置选 Codex / 自研；起不来自动回退。
   // 找 codex：设置里的路径 → 安装包 <resources>/codex/ → 用户目录 ~/.kite/codex-bin/<版本>/ → node_modules（开发）→ PATH。
@@ -105,6 +110,7 @@ export async function startLocalService(o: LocalOptions): Promise<ServiceHandle>
   const codexOpts: CodexConnectOptions = {
     codexHome: path.join(o.home, "codex"),
     providers: () => providers, models: () => models, contextWindow: contextLimitForModel,
+    ...(commandRules.length ? { commandRules } : {}),
     ...(res ? { resourcesDir: res } : {}),
     downloadDir: path.join(o.home, "codex-bin"),
     bin: () => router?.codexPath,
@@ -112,6 +118,9 @@ export async function startLocalService(o: LocalOptions): Promise<ServiceHandle>
   router = new EngineRouter({
     kite: kernel,
     ...(engine ? { engine } : {}),
+    ...(commandRules.length ? { commandRules } : {}),
+    // Codex 会话也写事件日志（同自研内核目录，kite replay 可查看）
+    ...(process.env.KITE_EVENT_LOG === "0" ? {} : { eventLogDir: path.join(o.home, "events") }),
     ...(codexPath ? { codexPath } : {}),
     codexConnect: codexConnector(codexOpts),
     probe: () => probeCodex(codexOpts),

@@ -23,6 +23,7 @@ interface CodexHostModule {
     model: string;
     models: { slug: string; displayName?: string; contextWindow: number; images?: boolean; autoCompactTokenLimit?: number }[];
     approvalPolicy?: "untrusted" | "on-request" | "never";
+    rules?: { prefix: string[]; decision: "allow" | "ask" | "deny" }[];
     locate?: CodexLocateOptions;
     env?: NodeJS.ProcessEnv;
     log?: (line: string) => void;
@@ -65,6 +66,8 @@ export interface CodexConnectOptions {
   env?: NodeJS.ProcessEnv;
   /** 估上下文窗口（不给按 128K） */
   contextWindow?: (model: string) => number;
+  /** 配置里的命令前缀规则（config.json commandRules）：deny/ask 写进 CODEX_HOME/rules，codex 自己也守 */
+  commandRules?: { prefix: string[]; decision: "allow" | "ask" | "deny" }[];
   log?: (line: string) => void;
   /** 验证门（Codex Stop 钩子），默认开；false 关 */
   verifyGate?: boolean;
@@ -107,6 +110,7 @@ export function codexConnector(o: CodexConnectOptions): CodexConnect {
       approvalPolicy: "untrusted",
       // 验证门：改了代码没跑通验证就让 Codex 再干一轮（最多一次），见 codex-host/src/verify-gate.ts
       verifyGate: o.verifyGate !== false,
+      ...(o.commandRules?.length ? { rules: o.commandRules } : {}),
       locate: locateOpts(o),
       ...(o.env ? { env: o.env } : {}),
       ...(o.log ? { log: o.log } : {}),

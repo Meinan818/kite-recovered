@@ -10,7 +10,7 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { Kernel, SessionStore, contextLimitForModel } from "@kite/core";
 import { createServer, writeLock, removeLock, discover, lockPath, EngineRouter, codexConnector, normalizeEngine } from "@kite/server";
-import { resolveFromDisk, kiteHome, configPath, saveKeyToConfigFile, loadConfigFile, type Resolved } from "./config.ts";
+import { resolveFromDisk, kiteHome, eventLogOpt, configPath, saveKeyToConfigFile, loadConfigFile, type Resolved } from "./config.ts";
 import { demoProvider, demoRegistry } from "./demo.ts";
 import { wireMcp } from "./mcp.ts";
 
@@ -52,7 +52,8 @@ export async function runServe(argv: string[]): Promise<void> {
   const kernel = new Kernel({
     providers, ...(a.demo ? { registry: demoRegistry() } : mcp?.registry ? { registry: mcp.registry } : {}),
     ...(resolved?.compactModel ? { compactModel: resolved.compactModel } : {}),
-    ...(a.demo ? {} : { cacheLedgerDir: join(kiteHome(), "cache-ledger"), hooks: true }),
+    ...(resolved?.commandRules.length ? { commandRules: resolved.commandRules } : {}),
+    ...(a.demo ? {} : { cacheLedgerDir: join(kiteHome(), "cache-ledger"), hooks: true, ...eventLogOpt() }),
   });
   // 引擎路由（非 demo）：新会话按配置/界面选 Codex（默认）或自研；Codex 起不来自动回退并提示
   let engineFromFile: "kite" | "codex" | undefined;
@@ -60,9 +61,12 @@ export async function runServe(argv: string[]): Promise<void> {
   const router = a.demo ? undefined : new EngineRouter({
     kite: kernel,
     ...(engineFromFile ? { engine: engineFromFile } : {}),
+    ...eventLogOpt(), // Codex 会话也写事件日志（kite replay 可查看）
+    ...(resolved?.commandRules.length ? { commandRules: resolved.commandRules } : {}),
     codexConnect: codexConnector({
       codexHome: join(kiteHome(), "codex"),
       providers: () => providers, models: () => resolved?.usable ?? [], contextWindow: contextLimitForModel,
+      ...(resolved?.commandRules.length ? { commandRules: resolved.commandRules } : {}),
     }),
   });
   const store = new SessionStore(join(kiteHome(), "sessions"));

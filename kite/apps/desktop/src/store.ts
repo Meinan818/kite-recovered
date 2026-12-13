@@ -47,7 +47,7 @@ export interface Turn {
   pending?: boolean;
 }
 /** diff：要改的补丁预览（统一 diff）。当前内核不发，前端兼容读取：将来内核在 approval.request 带上 diff 即可显示 */
-export interface Approval { id: string; description: string; command?: string; diff?: string; at: number }
+export interface Approval { id: string; description: string; command?: string; diff?: string; /** 危险操作（内核标的）：卡片标红 */ danger?: boolean; /** 命令“总是允许”会记成的规则（人话） */ remember?: string; at: number }
 export interface State {
   lastSeq: number; cwd: string;
   /** 会话标题（内核 session.updated/forked 带；分叉会话带分叉标注，旧内核不带则缺席） */
@@ -229,7 +229,7 @@ export function reduce(s: State, a: Action): State {
         return { ...x, plan: { stepId: old?.stepId ?? e.stepId, items: e.items, at: t, firstAt: old?.firstAt ?? t, since } };
       });
     }
-    case "approval.request": { const diff = (e as { diff?: unknown }).diff; return { ...s, approval: { id: e.approvalId, description: e.description, command: e.command, ...(typeof diff === "string" && diff ? { diff } : {}), at: t } }; }
+    case "approval.request": { const diff = (e as { diff?: unknown }).diff; return { ...s, approval: { id: e.approvalId, description: e.description, command: e.command, ...(e.danger ? { danger: true } : {}), ...(e.remember ? { remember: e.remember } : {}), ...(typeof diff === "string" && diff ? { diff } : {}), at: t } }; }
     case "changes.updated": {
       const s2 = { ...s, changes: e.files, changesAt: t };
       // 本步改动挂到对应步骤上；累计表只驱动改动面板/回合收尾条

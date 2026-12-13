@@ -33,6 +33,8 @@ export interface CodexHostOptions {
   models: KiteModelSpec[];
   approvalPolicy?: "untrusted" | "on-request" | "never";
   sandboxMode?: "read-only" | "workspace-write" | "danger-full-access";
+  /** 配置里的命令前缀规则，写进 CODEX_HOME/rules/kite.rules（见 home.ts） */
+  rules?: { prefix: string[]; decision: "allow" | "ask" | "deny" }[];
   /** 定位 codex 二进制的选项（生产期传 resourcesDir） */
   locate?: LocateOptions;
   /** 额外环境变量 */
@@ -105,6 +107,7 @@ export async function startCodexHost(opts: CodexHostOptions): Promise<CodexHost>
       models: opts.models,
       ...(opts.approvalPolicy ? { approvalPolicy: opts.approvalPolicy } : {}),
       ...(opts.sandboxMode ? { sandboxMode: opts.sandboxMode } : {}),
+      ...(opts.rules ? { rules: opts.rules } : {}),
     });
     const gate = opts.verifyGate ? installVerifyGate(home.dir) : undefined;
     const env = buildCodexEnv({ base: { ...process.env, ...opts.env }, codexHome: home.dir, envKey: home.envKey, token, pathDirs: codex.pathDirs });

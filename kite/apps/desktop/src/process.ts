@@ -156,6 +156,13 @@ export function turnSummary(steps: Step[], seconds: number, changes?: readonly {
 export const failedCount = (steps: Step[]): number => steps.filter((s) => s.done && !s.ok).length;
 
 /** 审批卡选项（Codex 式竖排带编号） */
+/** “本会话都允许”那一项的说明：命令按前缀规则记（“npm test 开头的不再询问”）；危险操作不会记住 */
+export function approvalRememberHint(ap: { command?: string; danger?: boolean; remember?: string } | undefined): string | undefined {
+  if (!ap) return undefined;
+  if (ap.danger) return "危险操作不会记住，下次仍会询问";
+  if (ap.command && ap.remember) return `${ap.remember}的命令不再询问`;
+  return undefined;
+}
 export const APPROVAL_OPTIONS = [
   { key: "1", label: "允许", hint: "回车" },
   { key: "2", label: "本会话都允许", hint: "同类操作不再询问" },

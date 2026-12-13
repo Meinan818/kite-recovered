@@ -292,3 +292,49 @@ test("历史分支不一致：倒带后另起对话，再倒带旧分支检查�
   assert.match((hist[0] as any).content, /倒带/);
   assert.ok(t.notices().some((n) => /历史已重置/.test(n)));
 });
+
+test("一键回滚到任一回合：三个回合各改一次，倒带到第 2 回合开始前 / 第 1 回合开始前都精确还原", async () => {
+  const t = await setup([
+    [call("c1", "write_file", { path: "f.txt", content: "v1\n" }), done("tool_use")], text("1 好了"),
+    [call("c2", "write_file", { path: "f.txt", content: "v2\n" }), done("tool_use")], [call("c3", "write_file", { path: "g.txt", content: "g\n" }), done("tool_use")], text("2 好了"),
+    [call("c4", "run_command", { command: `node -e "require('fs').writeFileSync('f.txt','v3\\n');require('fs').rmSync('g.txt')"` }), done("tool_use")], text("3 好了"),
+  ]);
+  await fs.writeFile(path.join(t.cwd, "f.txt"), "v0\n");
+  for (const m of ["第一", "第二", "第三"]) { await t.kernel.handle({ type: "message.send", sessionId: t.sessionId, text: m }); await t.kernel.idle(t.sessionId); }
+  assert.equal(await read(t.cwd, "f.txt"), "v3\n");
+  assert.equal(await exists(t.cwd, "g.txt"), false);
+  const turns = (await t.checkpoints()).filter((c) => c.kind === "turn");
+  assert.deepEqual(turns.map((c) => c.label).sort(), ["第一", "第三", "第二"].sort());
+  const byLabel = (l: string) => turns.find((c) => c.label === l)!;
+  // 倒带到第 2 回合开始前：f=v1，g 不存在（第 2 回合才建）
+  await t.kernel.handle({ type: "checkpoint.rewind", sessionId: t.sessionId, checkpointId: byLabel("第二").id });
+  assert.equal(await read(t.cwd, "f.txt"), "v1\n");
+  assert.equal(await exists(t.cwd, "g.txt"), false);
+  assert.deepEqual(t.kernel.history(t.sessionId).filter((m) => m.role === "user" && !m.content.startsWith("（系统")).map((m) => m.content), ["第一"]);
+  // 倒带到第 3 回合开始前（跨过上一次倒带，旧分支检查点仍能用）：f=v2，g 存在
+  await t.kernel.handle({ type: "checkpoint.rewind", sessionId: t.sessionId, checkpointId: byLabel("第三").id });
+  assert.equal(await read(t.cwd, "f.txt"), "v2\n");
+  assert.equal(await read(t.cwd, "g.txt"), "g\n");
+  // 再到第 1 回合开始前：最初的 v0
+  await t.kernel.handle({ type: "checkpoint.rewind", sessionId: t.sessionId, checkpointId: byLabel("第一").id });
+  assert.equal(await read(t.cwd, "f.txt"), "v0\n");
+  assert.equal(await exists(t.cwd, "g.txt"), false);
+});
+
+test("清单被改成 Windows 形态路径（反斜杠、盘符、UNC、..\\）：倒带逐条拒绝，不写出工作区", async () => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "kite-cp-win-"));
+  const baseDir = await fs.mkdtemp(path.join(os.tmpdir(), "kite-cp-store-"));
+  await fs.writeFile(path.join(cwd, "a.txt"), "a");
+  const mgr = new CheckpointManager({ cwd, sessionId: "w1", baseDir });
+  const cp = await mgr.create({ label: "x", kind: "manual", messageIndex: 0, generation: 0 });
+  const file = path.join(baseDir, "w1", `${cp.id}.json`);
+  const manifest = JSON.parse(await fs.readFile(file, "utf8"));
+  const h = manifest.entries[0].hash;
+  for (const p of ["..\\evil.txt", "C:\\Windows\\evil.txt", "C:/evil.txt", "\\\\server\\share\\x", "sub\\..\\..\\x", "/etc/evil", "a/../../x", "./a.txt"])
+    manifest.entries.push({ path: p, hash: h, size: 1, mode: 0o644 });
+  await fs.writeFile(file, JSON.stringify(manifest));
+  const out = await new CheckpointManager({ cwd, sessionId: "w1", baseDir }).rewind(cp.id, { messageIndex: 0, generation: 0, historySnapshot: [] });
+  assert.ok(out.errors.filter((e) => /不安全的路径/.test(e)).length >= 8, JSON.stringify(out.errors));
+  assert.equal(await read(cwd, "a.txt"), "a", "正常条目照样恢复");
+  assert.equal(await exists(path.dirname(cwd), "evil.txt"), false);
+});

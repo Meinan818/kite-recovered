@@ -108,3 +108,38 @@ test("回合：一轮里的只读调用真的并发跑，结果按模型发出�
   // 每个调用都有自己的步骤开始/结束
   assert.equal(events.filter((e) => e.type === "step.finished").length, 6);
 });
+
+test("回合（int-1 合 safe-1）：并行批次里同样的失败按模型发出的顺序记账——先完成的不抢“第 1 次”，下一批接着数", async () => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "kite-par-err-"));
+  const failRead: Tool<{ tag: string; ms: number }> = {
+    name: "fail_read", description: "测试用", parameters: { type: "object" }, risk: "read", parallelSafe: true,
+    title: (a) => `失败读 ${a.tag}`,
+    async run(a) { await new Promise((r) => setTimeout(r, a.ms)); throw new Error(`ENOENT: no such file or directory, open 'missing-${a.tag}.txt'`); },
+    // 文件名各不相同：连续同错（原文完全一样）的打转检测不触发，但错误指纹（引号内容归一）相同，账本算同一种失败
+  };
+  const registry = createDefaultRegistry().register(planTool).register(failRead);
+  const provider = scripted([
+    [
+      // c1 最慢、c3 最快：完成顺序 c3,c2,c1；记账要按 c1,c2,c3
+      call("c1", "fail_read", { tag: "1", ms: 150 }), call("c2", "fail_read", { tag: "2", ms: 60 }), call("c3", "fail_read", { tag: "3", ms: 5 }),
+      { type: "done", stopReason: "tool_use" },
+    ],
+    [call("c4", "fail_read", { tag: "4", ms: 1 }), { type: "done", stopReason: "tool_use" }],
+    [{ type: "text", text: "换办法" }, { type: "done", stopReason: "end" }],
+  ]);
+  const kernel = new Kernel({ providers: { fake: provider }, registry, checkpointDir: path.join(cwd, ".cp") });
+  const events: KiteEvent[] = [];
+  kernel.subscribe((e) => events.push(e));
+  const { sessionId } = (await kernel.handle({ type: "session.create", cwd, model: { provider: "fake", model: "m" }, effort: "high" }))!;
+  await kernel.handle({ type: "session.setPermission", sessionId, mode: "full-auto" });
+  await kernel.handle({ type: "message.send", sessionId, text: "读" });
+  await kernel.idle(sessionId);
+  const tools = provider.requests[2]!.messages.filter((m: any) => m.role === "tool") as any[];
+  assert.deepEqual(tools.map((m) => m.callId), ["c1", "c2", "c3", "c4"]);
+  assert.ok(tools.every((m) => m.isError && /^\[工具执行失败\]/.test(m.content)), "失败结果都带结构化反馈前缀");
+  assert.doesNotMatch(tools[0].content, /本回合第 \d+ 次/, "c1 是第 1 次（不提次数）");
+  assert.match(tools[1].content, /本回合第 2 次同样的失败/);
+  assert.match(tools[2].content, /本回合第 3 次同样的失败/);
+  assert.match(tools[3].content, /本回合第 4 次同样的失败/, "下一批串行调用接着同一本账数");
+  assert.equal((events.find((e) => e.type === "turn.finished") as any).reason, "done");
+});

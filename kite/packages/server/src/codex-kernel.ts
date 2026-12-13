@@ -20,9 +20,10 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join as joinPath, resolve as resolvePath } from "node:path";
-import { historyTurnsOf, titleOf, cleanSessionTitle, latestThoughtTitle, EvidenceTracker, type Listener, type SessionSnapshot } from "@kite/core";
+import { historyTurnsOf, titleOf, cleanSessionTitle, latestThoughtTitle, EvidenceTracker, ExternalEventRecorder, pruneEventLogs, type Listener, type SessionSnapshot } from "@kite/core";
 import { migrateModelId, normalizeEffort, normalizeSandboxMode, type Command, type Effort, type FileChange, type KiteEvent, type ModelRef, type PermissionMode, type SandboxMode, type StepKind } from "@kite/protocol";
 import type { ChatMessage } from "@kite/providers";
+import { evaluateCommand, suggestRules, addRules, matchDangerous, describeRule, type CommandRule } from "@kite/tools";
 
 /** 去掉 Base 字段的事件草稿 */
 type Draft = KiteEvent extends infer E ? E extends KiteEvent ? Omit<E, "sessionId" | "seq" | "at"> : never : never;
@@ -84,6 +85,8 @@ interface CSession {
   approvals: Map<string, PendingApproval>;
   /** 本会话“都允许”过的审批类别 */
   alwaysAllow: Set<"command" | "file">;
+  /** 命令前缀规则（@kite/tools exec-policy）：命令的“总是允许”记在这里 */
+  commandRules: CommandRule[];
   queue: string[];
   /** 本回合验证证据（改了代码之后有没有通过的测试/类型检查/构建），同自研引擎 evidence.ts */
   evidence?: EvidenceTracker;
@@ -165,7 +168,29 @@ export class CodexKernel {
   private byThread = new Map<string, CSession>();
 
   private readonly connect: CodexConnect;
-  constructor(connect: CodexConnect) { this.connect = connect; }
+  /** 配置里的预置命令前缀规则：每个新会话都带上（会话里点“总是允许”再往上加） */
+  private readonly presetRules: CommandRule[];
+  /** 事件日志目录（同自研内核的 eventLogDir，格式见 core replay.ts；不给不落盘） */
+  private readonly eventLogDir: string | undefined;
+  private readonly recorders = new Map<string, ExternalEventRecorder>();
+  private eventLogPruned = false;
+  constructor(connect: CodexConnect, o: { commandRules?: readonly CommandRule[]; eventLogDir?: string } = {}) {
+    this.connect = connect;
+    this.presetRules = addRules([], o.commandRules ?? []);
+    this.eventLogDir = o.eventLogDir;
+  }
+
+  private recorderOf(s: CSession): ExternalEventRecorder | undefined {
+    if (!this.eventLogDir) return undefined;
+    let r = this.recorders.get(s.id);
+    if (!r) {
+      if (!this.eventLogPruned) { this.eventLogPruned = true; pruneEventLogs(this.eventLogDir); }
+      r = new ExternalEventRecorder(this.eventLogDir, { sessionId: s.id, cwd: s.cwd, settings: settingsOf(s), engine: "codex",
+        firstTurn: s.messages.filter((m) => m.role === "user").length });
+      this.recorders.set(s.id, r);
+    }
+    return r;
+  }
 
   has(sessionId: string): boolean { return this.sessions.has(sessionId); }
 
@@ -224,7 +249,7 @@ export class CodexKernel {
       case "turn.interrupt": this.interrupt(s); return;
       case "approval.reply": {
         const p = s.approvals.get(cmd.approvalId);
-        if (p) { s.approvals.delete(cmd.approvalId); p.resolve(cmd.allow, !!cmd.always); }
+        if (p) { s.approvals.delete(cmd.approvalId); this.recorderOf(s)?.approval(cmd.approvalId, cmd.allow, !!cmd.always); p.resolve(cmd.allow, !!cmd.always); }
         return;
       }
       case "session.setModel": s.model = migrateRef(cmd.model); this.emitSettings(s); return;
@@ -256,7 +281,7 @@ export class CodexKernel {
   private newSession(id: string, cwd: string, model: ModelRef, effort: Effort): CSession {
     return {
       id, cwd, model, effort, permission: "ask", sandboxMode: "workspace-write", messages: [], log: [], seq: 0, answer: "",
-      steps: new Map(), answerStreamed: new Set(), changes: new Map(), approvals: new Map(), alwaysAllow: new Set(), queue: [],
+      steps: new Map(), answerStreamed: new Set(), changes: new Map(), approvals: new Map(), alwaysAllow: new Set(), commandRules: this.presetRules.map((r) => ({ prefix: [...r.prefix], decision: r.decision })), queue: [],
     };
   }
 
@@ -284,6 +309,7 @@ export class CodexKernel {
     s.turnId = turnId; s.codexTurnId = undefined; s.interruptWanted = false; s.answer = "";
     s.evidence = new EvidenceTracker(); s.gateFired = false;
     s.running = new Promise<void>((r) => { s.done = r; });
+    this.recorderOf(s)?.turnStart(text, attachments?.length ?? 0, s.messages, settingsOf(s));
     s.messages.push({ role: "user", content: text });
     s.title ??= cleanSessionTitle(titleOf(s.messages));
     this.emit(s, { type: "turn.started", turnId });
@@ -319,6 +345,7 @@ export class CodexKernel {
   private onNotification(method: string, p: any) {
     const s = this.sessionOf(p);
     if (!s) return;
+    this.recorderOf(s)?.codex(method, p);
     switch (method) {
       case "turn/started":
         if (p?.turn?.id) s.codexTurnId ??= p.turn.id;
@@ -482,13 +509,27 @@ export class CodexKernel {
       : req.method === "item/fileChange/requestApproval" || req.method === "applyPatchApproval" ? "file" : undefined;
     const reply = (allow: boolean, always = false) => legacy ? { decision: allow ? (always ? "approved_for_session" : "approved") : "denied" } : { decision: allow ? (always ? "acceptForSession" : "accept") : "decline" };
     if (req.method === "item/permissions/requestApproval") return { permissions: {}, scope: "turn" };
+    if (s) this.recorderOf(s)?.codex(req.method, req.params);
     if (!kind) throw Object.assign(new Error(`Kite 未实现服务端请求 ${req.method}`), { code: -32601 });
     if (!s || !s.running) return reply(false);
-    if (s.permission === "full-auto" || (kind === "file" && s.permission === "auto-edit") || s.alwaysAllow.has(kind)) return reply(true);
-
     const p = req.params ?? {};
     const rawCmd = typeof p.command === "string" ? p.command : Array.isArray(p.command) ? p.command.join(" ") : undefined;
     const command = rawCmd ? displayCommand(rawCmd) : undefined;
+    // 危险命令（强推/丢弃改动/下载即执行…）：任何档位都问，“总是允许”也不记（与自研引擎同一份清单）
+    const danger = kind === "command" && !!command && !!matchDangerous(command);
+    // 命令的“总是允许”按前缀规则记（npm test 开头允许），复合命令逐段判；以前按 kind 记，点一次放行所有命令
+    const policy = kind === "command" && command ? evaluateCommand(command, s.commandRules) : undefined;
+    // 规则里的 deny（配置/用户写的“rm 开头禁止”）：直接拒，不问、任何档位都绕不过（与自研引擎一致）
+    if (policy?.decision === "deny") {
+      const hit = policy.segments.find((x) => x.decision === "deny")?.rule;
+      this.emit(s, { type: "notice", level: "info", text: `已按规则拒绝命令 ${short(command!, 80)}（${hit ? describeRule(hit) : "deny"}）` });
+      return reply(false);
+    }
+    // 规则里明写的 ask（不是“没有规则覆盖”）：每次都问，“完全自动”档也不免
+    const mustAsk = !!policy?.segments.some((x) => x.rule?.decision === "ask");
+    const remembered = kind === "command" ? policy?.decision === "allow" : s.alwaysAllow.has(kind);
+    if (!danger && !mustAsk && (s.permission === "full-auto" || (kind === "file" && s.permission === "auto-edit") || remembered)) return reply(true);
+
     const step = p.itemId ? s.steps.get(p.itemId) : undefined;
     const description = kind === "command"
       ? `运行命令${command ? ` ${short(command, 120)}` : ""}${p.reason ? `（${p.reason}）` : ""}`
@@ -496,10 +537,15 @@ export class CodexKernel {
     const approvalId = `appr_${randomUUID()}`;
     const allowed = await new Promise<{ allow: boolean; always: boolean }>((resolve) => {
       s.approvals.set(approvalId, { kind, resolve: (allow, always) => resolve({ allow, always }) });
-      this.emit(s, { type: "approval.request", approvalId, description, ...(command ? { command } : {}) });
+      this.emit(s, { type: "approval.request", approvalId, description, ...(command ? { command } : {}), ...(danger ? { danger: true } : {}),
+        ...(kind === "command" && command && !danger ? { remember: suggestRules(command).map((r) => `${r.prefix.join(" ")} 开头`).join("、") } : {}) });
     });
-    if (allowed.allow && allowed.always) s.alwaysAllow.add(kind);
-    return reply(allowed.allow, allowed.always);
+    if (allowed.allow && allowed.always && !danger) {
+      if (kind === "command") { if (command) s.commandRules = addRules(s.commandRules, suggestRules(command)); }
+      else s.alwaysAllow.add(kind);
+    }
+    // 危险命令不把 acceptForSession 交给 Codex（它会按原命令整会话放行）
+    return reply(allowed.allow, allowed.always && !danger);
   }
 
   private finishTurn(s: CSession, reason: "done" | "interrupted" | "error", error?: string) {
@@ -571,6 +617,7 @@ export class CodexKernel {
 
   /** 关掉所有 codex 进程（服务退出时） */
   async close(): Promise<void> {
+    for (const r of this.recorders.values()) r.flush();
     const all = [...this.conns.values()]; this.conns.clear();
     await Promise.all(all.map((p) => p.then((c) => c.close()).catch(() => {})));
   }
@@ -590,8 +637,11 @@ export class CodexKernel {
     s.log.push(e);
     if (s.log.length > MAX_EVENT_LOG) s.log.splice(0, s.log.length - MAX_EVENT_LOG);
     for (const l of this.listeners) if (!l.sessionId || l.sessionId === s.id) l.fn(e);
+    if (this.eventLogDir && this.sessions.has(s.id)) this.recorderOf(s)?.event(e);
   }
 }
+
+const settingsOf = (s: CSession) => ({ model: { ...s.model }, effort: s.effort, permission: s.permission, sandboxMode: s.sandboxMode, mode: "normal" as const });
 
 const UNSUPPORTED: Partial<Record<Command["type"], string>> = {
   "changes.revert": "撤销改动", "changes.commit": "提交改动", "checkpoint.create": "建检查点", "checkpoint.rewind": "倒带",

@@ -39,3 +39,18 @@ export function resolveInside(cwd: string, p: unknown): string {
 export function display(cwd: string, abs: string): string {
   return path.relative(path.resolve(cwd), abs).split(path.sep).join("/") || ".";
 }
+
+/** 写类工具解析路径：工作区内同 resolveInside；工作区外只有用户本次批准过的绝对路径才放行 */
+export function resolveWritable(ctx: { cwd: string; approvedOutside?: ReadonlySet<string> }, p: unknown): string {
+  try { return resolveInside(ctx.cwd, p); }
+  catch (e) {
+    if (typeof p === "string" && p && ctx.approvedOutside?.has(path.resolve(ctx.cwd, p))) return path.resolve(ctx.cwd, p);
+    throw e;
+  }
+}
+
+/** 这个路径（相对 cwd 或绝对）写下去是否落在工作区外（含链接绕出）；路径参数非法时返回 false 交给工具自己报错 */
+export function outsideWorkspace(cwd: string, p: unknown): string | undefined {
+  if (typeof p !== "string" || p === "") return undefined;
+  try { resolveInside(cwd, p); return undefined; } catch { return path.resolve(cwd, p); }
+}

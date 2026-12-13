@@ -9,7 +9,9 @@ export {
   browserOpen, browserSnapshot, browserClick, browserType, browserPress, browserScreenshot, browserClose, browserTools,
 } from "./builtin/index.ts";
 export { McpClient, registerMcpServer, registerMcpServers, connectMcpServers, type McpServerConfig, type McpConnectResult } from "./mcp.ts";
-export { checkCommandSandbox, DISASTER_COMMANDS, type SandboxMode, type SandboxVerdict, type DisasterRule } from "./sandbox.ts";
+export { checkCommandSandbox, DISASTER_COMMANDS, DANGEROUS_COMMANDS, matchDangerous, maskInertStrings, normalizeCommand, isOutsideWorkspace, isSystemPath, type SandboxMode, type SandboxVerdict, type DisasterRule } from "./sandbox.ts";
+export { evaluateCommand, suggestRules, addRules, ruleMatches, describeRule, type CommandRule, type RuleDecision, type PolicyVerdict } from "./exec-policy.ts";
+export { commandSegments } from "./sandbox.ts";
 export { discoverSkills, readSkill, type SkillInfo } from "./skills.ts";
 export { createWorktree, mergeWorktree, discardWorktree, listWorktrees, type WorktreeInfo } from "./worktree.ts";
 export { loadPty, ptyLoadError, stripAnsi, type PtyModule, type PtyProcess } from "./pty.ts";
@@ -18,5 +20,5 @@ export { applyCommandFilter, hasFailureSignature } from "./command-filters.ts";
 export { persistRawOutput, rawOutputDir, isRawOutputPath } from "./output-store.ts";
 export { modelOutputFor } from "./builtin/shell.ts";
 export { syntaxReport, checkFileSyntax, checkJson, checkTsSyntax, checkPySyntax, stripJsonc, checkerFor, pythonCandidates, type SyntaxIssue } from "./syntax-check.ts";
-export { resolveInside } from "./paths.ts";
+export { resolveInside, resolveWritable, outsideWorkspace } from "./paths.ts";
 export { killProcessTree, type KillTreeResult } from "./kill-tree.ts";

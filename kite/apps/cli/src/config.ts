@@ -19,6 +19,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { createProvider, presetDefaultModels, PRESETS, type Provider, type ProviderKind } from "@kite/providers";
 import { migrateModelId, normalizeEffort, type Effort, type ModelRef, type PermissionMode } from "@kite/protocol";
+import type { CommandRule } from "@kite/tools";
 
 /** 配置文件里一个模型服务的写法 */
 export interface ProviderEntry {
@@ -61,6 +62,13 @@ export interface ConfigFile {
    * 改 default / 界面里切主模型都不动它；不配就同主模型。环境变量 KITE_COMPACT_MODEL 优先。
    */
   compactModel?: string;
+  /**
+   * 命令前缀规则（两个引擎都生效）：{"npm test": "allow", "git push": "ask", "rm": "deny"}。
+   * 按命令词前缀匹配，复合命令（&& ; |）拆开逐段判、最严的说了算；deny 任何档位都不执行，
+   * ask 任何档位都每次问（“完全自动”也问），allow 在“询问”档也免问；危险命令（强推、reset --hard…）不受 allow 影响，照样问。
+   * Codex 引擎另把 deny/ask 写进它的 CODEX_HOME/rules/kite.rules，codex 自己也守（allow 不写，见 codex-host home.ts）。
+   */
+  commandRules?: Record<string, string>;
   providers?: Record<string, ProviderEntry>;
 }
 
@@ -79,8 +87,24 @@ export interface Resolved {
   compactModel?: ModelRef;
   /** 已校验的 MCP 服务表（写坏的条目不在这里，原因在 mcpConfigErrors） */
   mcpServers: Record<string, McpServerEntry>;
-  /** mcpServers 里写坏的条目说明（人话）；不抛错，免得一个 MCP 写坏整个起不来 */
+  /** mcpServers 里写坏的条目说明（人话）；不抛错，免得一个 MCP 写坏整个起不来。commandRules 写坏的也记在这（带“commandRules：”前缀） */
   mcpConfigErrors: string[];
+  /** 配置里的命令前缀规则（已校验） */
+  commandRules: CommandRule[];
+}
+
+/** 校验 commandRules：好的留下，坏的逐条说明（不抛错） */
+export function parseCommandRules(raw: unknown): { rules: CommandRule[]; errors: string[] } {
+  const rules: CommandRule[] = [], errors: string[] = [];
+  if (raw === undefined) return { rules, errors };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { rules, errors: ["commandRules：应是 {\"命令前缀\": \"allow|ask|deny\"} 这样的对象，已忽略"] };
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const prefix = k.trim().split(/\s+/).filter(Boolean);
+    if (!prefix.length) { errors.push("commandRules：有一条前缀是空的，已忽略"); continue; }
+    if (v !== "allow" && v !== "ask" && v !== "deny") { errors.push(`commandRules：「${k}」的值应是 allow / ask / deny，写的是 ${JSON.stringify(v)}，已忽略`); continue; }
+    rules.push({ prefix, decision: v });
+  }
+  return { rules, errors };
 }
 
 /**
@@ -129,6 +153,9 @@ export function parseMcpServers(raw: unknown): { servers: Record<string, McpServ
 
 /** Kite 的家目录：配置、会话都放这里 */
 export const kiteHome = (env: NodeJS.ProcessEnv = process.env) => env.KITE_HOME ?? join(homedir(), ".kite");
+/** 会话事件日志目录（可回放，见 @kite/core replay.ts）；KITE_EVENT_LOG=0 关闭 */
+export const eventLogOpt = (env: NodeJS.ProcessEnv = process.env): { eventLogDir?: string } =>
+  env.KITE_EVENT_LOG === "0" ? {} : { eventLogDir: join(kiteHome(env), "events") };
 export const configPath = (env: NodeJS.ProcessEnv = process.env) => env.KITE_CONFIG ?? join(homedir(), ".kite", "config.json");
 
 /** 读配置文件；不存在返回 undefined，写坏了抛出带路径的中文错误 */
@@ -241,10 +268,11 @@ export function resolveConfig(file: ConfigFile | undefined, env: NodeJS.ProcessE
   const compactModel = compactWant ? parseModelRef(compactWant, models) : undefined;
   if (compactWant && !compactModel) throw new Error(`compactModel 指向的模型 ${compactWant} 不在 providers 里`);
   const mcp = parseMcpServers(file?.mcpServers);
+  const cr = parseCommandRules(file?.commandRules);
   const model = want ?? fromFile ?? models[0]!;
   const usableDefault = usable.find((m) => m.provider === model.provider && m.model === model.model) ?? usable[0];
   return { providers, models, model, usable, ...(usableDefault ? { usableDefault } : {}), ...(compactModel ? { compactModel } : {}),
-    mcpServers: mcp.servers, mcpConfigErrors: mcp.errors };
+    mcpServers: mcp.servers, mcpConfigErrors: [...mcp.errors, ...cr.errors], commandRules: cr.rules };
 }
 
 /** 入口用：读文件 + 合并 */
@@ -293,7 +321,9 @@ export const HELP = `Kite — 你自己的 coding agent
 子命令：kite serve（只起后台服务）、kite exec "任务"（非交互，同样默认走共享服务）、
         kite providers（列出已配置的模型服务）、kite providers test [服务名]（拉模型列表测连接，不打印 key）、
         kite mcp（列出已配置的 MCP 服务及连接状态）、kite worktree new|merge|discard [名字]（git worktree 隔离）、
-        kite cache [会话id]（看缓存命中率与压缩决策记录）
+        kite cache [会话id]（看缓存命中率与压缩决策记录）、
+        kite replay <会话id> [--turn N --cwd 目录]（列出/回放会话里的某一回合，比对事件是否一致；
+        日志在 ~/.kite/events，KITE_EVENT_LOG=0 关闭记录）
 配置：~/.kite/config.json（多个模型服务、可在界面里 /model 切换；
       "compactModel": "服务/模型" 可单独指定上下文压缩用的模型，不配则同主模型；
       "mcpServers": { "名字": { "command": "npx", "args": ["-y", "某-mcp"] } } 或 { "名字": { "url": "https://…" } }

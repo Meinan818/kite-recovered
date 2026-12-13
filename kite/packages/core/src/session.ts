@@ -1,4 +1,5 @@
 /** 会话：一次对话的全部状态。内核里每个 sessionId 对应一个。 */
+import type { CommandRule } from "@kite/tools";
 import type { ChatMessage } from "@kite/providers";
 import type { AgentMode, Effort, ModelRef, PermissionMode, PlanItem, SandboxMode, SessionGoal, SessionMode, KiteEvent } from "@kite/protocol";
 import { ChangeTracker } from "./changes.ts";
@@ -75,10 +76,15 @@ export interface Session {
   lastRequestAt?: number;
   /** 本会话缓存 ledger（内存里最近 200 条；落盘版在 cacheLedgerDir，见 kernel） */
   cacheLedger: CacheLedgerEntry[];
-  /** 用户点过“总是允许”的工具名 */
+  /** 用户点过“总是允许”的工具名（写文件/MCP 等非命令工具；命令按前缀规则记，见 commandRules） */
   alwaysAllow: Set<string>;
-  /** 正在等用户回复的审批：approvalId → 哪个工具 + 回调 */
-  pending: Map<string, { tool: string; resolve: (allow: boolean) => void }>;
+  /**
+   * 命令前缀规则（@kite/tools exec-policy）：对命令点“总是允许”记的是“npm test 开头允许”这类规则，
+   * 不再按工具名放行所有命令。原地修改（子 agent 共享同一个数组）。
+   */
+  commandRules: CommandRule[];
+  /** 正在等用户回复的审批：approvalId → 哪个工具（命令类带命令原文与是否危险）+ 回调 */
+  pending: Map<string, { tool: string; command?: string; danger?: boolean; resolve: (allow: boolean) => void }>;
   /** 当前回合的中断开关；没有在跑时为 undefined */
   abort?: AbortController;
   /** 当前回合的 promise（测试里用来等它跑完） */
@@ -107,6 +113,7 @@ export function newSession(id: string, cwd: string, model: ModelRef, effort: Eff
     cacheLedger: [],
     changes: new ChangeTracker(cwd),
     alwaysAllow: new Set(),
+    commandRules: [],
     pending: new Map(),
     log: [],
     seq: 0,

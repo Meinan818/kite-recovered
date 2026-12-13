@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { Tool, ToolContext } from "../types.ts";
 import { StringDecoder } from "node:string_decoder";
-import { resolveInside, display } from "../paths.ts";
+import { resolveInside, resolveWritable, display } from "../paths.ts";
 import { isRawOutputPath } from "../output-store.ts";
 import { diffLines } from "../diff.ts";
 
@@ -148,7 +148,7 @@ export const writeFile: Tool<{ path: string; content: string }> = {
   risk: "write",
   title: (a) => `正在写入 ${a.path}`,
   async run(a, ctx) {
-    const abs = resolveInside(ctx.cwd, a.path);
+    const abs = resolveWritable(ctx, a.path);
     if (typeof a.content !== "string") throw new Error("缺少 content 参数");
     let old = "";
     let existed = true;
@@ -183,7 +183,7 @@ export const editFile: Tool<{ path: string; old_string: string; new_string: stri
   risk: "write",
   title: (a) => `正在修改 ${a.path}`,
   async run(a, ctx) {
-    const abs = resolveInside(ctx.cwd, a.path);
+    const abs = resolveWritable(ctx, a.path);
     if (!a.old_string || !a.old_string.trim()) throw new Error("old_string 不能为空或纯空白（要新建文件请用 write_file）");
     if (a.old_string === a.new_string) throw new Error("old_string 和 new_string 相同，没有改动");
     const buf = await fs.readFile(abs);
