@@ -20,7 +20,7 @@ export { UsageLedger, priceForModel, isPeak, normalizeUsage, estimateCostUsd, be
 export { pruneStaleToolResults, isContextOverflowError, PRUNED_MARK, type PruneResult } from "./prune.ts";
 export { compactPolicy, shouldCompact, estimateReclaimTokens, type CompactPolicy } from "./compact.ts";
 export {
-  AppendixDelta, adviseCompaction, tierForPressure, warmthOf, minReclaimTokens, estimateTokens,
+  AppendixDelta, adviseCompaction, tierForPressure, warmthOf, minReclaimTokens, estimateTokens, estimateTextTokens,
   sealFrozen, verifyFrozen, appendCacheLedger, readCacheLedger, formatCacheLedger,
   CACHE_PRESERVING, PROTECTION_DELAY,
   type DeltaKind, type PendingDelta, type Warmth, type AdvisorInput, type AdvisorDecision,

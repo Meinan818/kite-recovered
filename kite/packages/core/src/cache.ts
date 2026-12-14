@@ -112,6 +112,21 @@ export const minReclaimTokens = (contextWindow: number): number =>
 /** 粗估 token：中文约 1 字 1 token、英文约 4 字 1 token，取 2 字 1 token 折中。只用于回收量决策，不报账 */
 export const estimateTokens = (chars: number): number => Math.ceil(chars / 2);
 
+/**
+ * 按文本内容估 token：中日韩字符约 1 字 1 token，其余（英文/代码/符号）约 4 字符 1 token。
+ * 比一刀切“2 字 1 token”更准：纯英文不再高估一倍、纯中文不再低估。只用于决策，不报账。
+ */
+export function estimateTextTokens(text: string): number {
+  let cjk = 0;
+  let other = 0;
+  for (const ch of text) {
+    const c = ch.codePointAt(0)!;
+    if ((c >= 0x2e80 && c <= 0x9fff) || (c >= 0xac00 && c <= 0xd7af) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xff00 && c <= 0xffef) || c >= 0x20000) cjk++;
+    else other += c > 0x7f ? 1.5 : 1;
+  }
+  return Math.ceil(cjk + other / 4);
+}
+
 export interface AdvisorInput {
   /** 当前上下文占用估计（token） */
   estimatedTokens: number;
