@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Kite CLI 视觉稿</title>
+<style>
+/* ===== 设计 token：与桌面 v4 同一套 ===== */
+:root{
+  --bg:#0a0a0c; --t1:#ededf0; --t2:#a1a1aa; --t3:#5c5c66; --line:#26262c;
+  --accent:#e0825f; --crab:#d97757; --cat:#8b6cf0; --add:#7cc79a; --del:#e07a7a;
+  --mono:"JetBrains Mono","DejaVu Sans Mono","Noto Sans Mono CJK SC",monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1440px;height:900px;overflow:hidden;background:#050506;font-family:var(--mono);-webkit-font-smoothing:antialiased}
+.aura{position:absolute;border-radius:50%;filter:blur(130px);opacity:.45}
+#a1{width:700px;height:500px;left:-160px;top:-280px;background:#2a2340}
+#a2{width:600px;height:500px;right:-180px;bottom:-300px;background:#3a2219}
+
+/* 终端窗口（模拟 Windows Terminal） */
+.term{position:absolute;inset:40px 120px;border-radius:14px;background:rgba(12,12,14,.92);border:1px solid var(--line);box-shadow:0 40px 120px rgba(0,0,0,.6);overflow:hidden}
+.tbar{height:38px;display:flex;align-items:center;gap:10px;padding:0 14px;border-bottom:1px solid var(--line);font:12px var(--mono);color:var(--t3)}
+.tbar .tab{padding:5px 12px;border-radius:7px;background:rgba(255,255,255,.05);color:var(--t2)}
+.tbar .grow{flex:1}
+.body{position:absolute;top:38px;left:0;right:0;bottom:0;padding:22px 28px;font-size:14px;line-height:24px;color:var(--t2)}
+.l{white-space:pre;height:24px}
+.t1{color:var(--t1)} .t3{color:var(--t3)} .ac{color:var(--accent)} .ad{color:var(--add)} .dl{color:var(--del)}
+.b{font-weight:700}
+
+/* 开屏 */
+#banner{display:flex;align-items:center;gap:22px;height:72px}
+#pix{image-rendering:pixelated}
+.hello .name{font-size:20px;color:var(--t1);font-weight:700;letter-spacing:2px}
+
+/* 底部输入区 */
+.bottom{position:absolute;left:28px;right:28px;bottom:16px}
+#pets{display:block;image-rendering:pixelated;margin-left:18px}
+.box{border:1px solid #3a3a42;border-radius:10px;height:48px;padding:0 14px;display:flex;align-items:center;gap:10px;color:var(--t3)}
+.box .pr{color:var(--accent)}
+.box .cur{display:inline-block;width:9px;height:18px;background:var(--t1);vertical-align:-4px}
+.status{display:flex;gap:18px;margin-top:8px;padding:0 4px;font-size:12.5px;color:var(--t3)}
+.status .grow{flex:1}
+.status b{color:var(--t2);font-weight:400}
+.kbd{color:var(--t2)}
+
+/* 思考强度选择器（Tab 呼出） */
+#picker{position:absolute;left:28px;bottom:150px;width:380px;border:1px solid #3a3a42;border-radius:10px;padding:14px 18px;background:#0e0e11}
+</style>
+</head>
+<body>
+<div class="aura" id="a1"></div><div class="aura" id="a2"></div>
+<div class="term">
+  <div class="tbar"><span class="tab">kite · my-blog</span><span class="tab" style="background:none">pwsh</span><span class="grow"></span>— ▢ ✕</div>
+  <div class="body">
+    <div id="screen"></div>
+    <div id="picker"></div>
+    <div class="bottom">
+      <canvas id="pets" width="120" height="36"></canvas>
+      <div class="box"><span class="pr">›</span><span id="inp"></span></div>
+      <div class="status">
+        <span><b>DeepSeek V4 Pro</b></span><span id="lvl"></span>
+        <span class="grow"></span>
+        <span><b id="tok">—</b> tok/s</span><span>缓存 <b id="cache">0%</b></span><span>上下文 <b id="ctx">0%</b></span>
+        <span>默认权限</span><span class="t3">main</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ===== 像素素材（与桌面端同源，改形象只改这里） ===== */
+const SPRITES={
+  crab:{idle:["..XXXXXXXXX..","..XXXXXXXXX..","..XEXXXXXEX..","XXXXXXXXXXXXX","..XXXXXXXXX..","..XXXXXXXXX..","..X.X...X.X..","..X.X...X.X.."],
+        typeA:["X.XXXXXXXXX..","X.XXXXXXXXX..","XXXEXXXXXEX..","..XXXXXXXXXXX","..XXXXXXXXX..","..XXXXXXXXX..","..X.X...X.X..","..X.X...X.X.."],
+        typeB:["..XXXXXXXXX.X","..XXXXXXXXX.X","..XEXXXXXEXXX","XXXXXXXXXXX..","..XXXXXXXXX..","..XXXXXXXXX..","..X.X...X.X..","..X.X...X.X.."],
+        blink:["..XXXXXXXXX..","..XXXXXXXXX..","..XXXXXXXXX..","XXXXXXXXXXXXX","..XXXXXXXXX..","..XXXXXXXXX..","..X.X...X.X..","..X.X...X.X.."]},
+  cat:{idle:["X.......X..","XX.....XX..","XXXXXXXXX..","XXEXXXEXX..","XXXXXXXXX.X","XXXXXXXXX.X","XXXXXXXXXXX","X.X...X.X.."],
+       tailUp:["X.......X..","XX.....XX.X","XXXXXXXXX.X","XXEXXXEXX.X","XXXXXXXXXX.","XXXXXXXXX..","XXXXXXXXX..","X.X...X.X.."],
+       blink:["X.......X..","XX.....XX..","XXXXXXXXX..","XXXXXXXXX..","XXXXXXXXX.X","XXXXXXXXX.X","XXXXXXXXXXX","X.X...X.X.."]}
+};
+function drawGrid(ctx,g,ox,oy,px,map){g.forEach((r,y)=>[...r].forEach((c,x)=>{const col=map[c];if(col){ctx.fillStyle=col;ctx.fillRect(ox+x*px,oy+y*px,px,px);}}));}
+
+/* ===== 小工具 ===== */
+const $=id=>document.getElementById(id);
+const clamp=(v,a=0,b=1)=>Math.min(b,Math.max(a,v));
+const prog=(t,a,d)=>clamp((t-a)/d);
+const esc=s=>s.replace(/&/g,"&amp;").replace(/</g,"&lt;");
+const L=(h="",cls="")=>`<div class="l ${cls}">${h||" "}</div>`;
+
+// 终端里没有模糊，所以“变形”用字符解码效果：旧字先乱码，再逐字落定成新字
+const GLYPH="░▒▓█▚▞▖▗▘▝";
+function decode(text,p,seed){
+  const n=text.length, fixed=Math.floor(n*p); let o="";
+  for(let i=0;i<n;i++){
+    if(i<fixed||text[i]===" ") o+=esc(text[i]);
+    else o+=`<span class="t3">${GLYPH[(i*7+seed)%GLYPH.length]}</span>`;
+  }
+  return o;
+}
+// 盲文点阵转圈（终端里最细腻的加载动画）
+const SPIN="⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+const spin=t=>SPIN[Math.floor(t*12)%SPIN.length];
+
+/* ===== 剧本 ===== */
+const T={type:[1.2,2.6], pick:[2.9,4.6], send:4.9, acts:[5.2,6.8,7.9,8.8,9.5], answer:10.3, done:12.0, end:14.0};
+const PROMPT="登录页点了“记住我”之后会闪退，帮我修好";
+const LEVELS=["低","中","高","极高"];
+const ACTS=[
+  {live:["理解问题","定位到登录模块","怀疑空缓存被直接解析","确认修复思路"], done:'<span class="t3">✻</span> 思考了 4 秒 <span class="t3">(ctrl+o 展开)</span>'},
+  {live:["读取 login.tsx","读取 remember.ts","搜索 JSON.parse"], done:'<span class="ad">●</span> 读了 5 个文件，搜索了 2 次'},
+  {live:["打开 localhost:5173","点击“记住我”"], done:'<span class="ad">●</span> 浏览器 <span class="t1">localhost:5173</span> <span class="dl">复现闪退</span>'},
+  {live:["改写 loadRemembered()"], done:'<span class="ad">●</span> 编辑 <span class="t1">src/auth/remember.ts</span> <span class="ad">+6</span> <span class="dl">-2</span>'},
+  {live:["运行 npm test"], done:'<span class="ad">●</span> 运行 <span class="t1">npm test</span> <span class="ad">42 passed</span> <span class="t3">1.8s</span>'},
+];
+const THOUGHT=["勾选“记住我”后闪退，多半是启动时读缓存出错。","loadRemembered 直接 JSON.parse(raw)，首次登录 raw 是 null。","先判空，再加 try/catch 兜底，然后浏览器里复现验证。"];
+const DIFF=[
+  ["d","13","  return JSON.parse(raw).user"],
+  ["a","13","  if (!raw) return null"],
+  ["a","14","  try {"],
+  ["a","15","    return JSON.parse(raw).user ?? null"],
+  ["a","16","  } catch { return null }"],
+];
+const ANSWER="修好了。第一次登录时还没有缓存，代码直接解析空值就崩了；现在没缓存会安全返回空，浏览器里重新点过“记住我”，不再闪退。";
+
+/* ===== 每一帧 ===== */
+function setT(t){
+  const sent=t>=T.send, done=t>=T.done, busy=sent&&!done;
+  let h="";
+
+  // 开屏：小家伙 + 名字（发送后上滚收成一行）
+  if(!sent){
+    h+=`<div id="banner"><canvas id="pix" width="104" height="40"></canvas><div class="hello"><div class="name">KITE</div><div class="t3">my-blog · main · DeepSeek V4 Pro</div></div></div>`;
+    h+=L()+L('<span class="t3">输入 / 看命令，@ 引用文件，Tab 调思考强度</span>');
+  }else{
+    h+=L('<span class="ac b">▍</span><span class="t1 b">KITE</span>  <span class="t3">my-blog · main</span>');
+    h+=L();
+    h+=L(`<span class="ac">›</span> <span class="t1">${esc(PROMPT)}</span>`);
+    h+=L();
+    ACTS.forEach((a,i)=>{
+      const s=T.acts[i], nx=T.acts[i+1]??T.answer;
+      if(t<s) return;
+      if(t<nx){
+        const seg=(nx-s)/a.live.length, k=Math.min(a.live.length-1,Math.floor((t-s)/seg));
+        const p=prog(t-s-k*seg,0,.35);
+        // 流光：一个亮字在标题上扫过
+        let txt=decode(a.live[k],p,Math.floor(t*20));
+        if(p>=1){ const pos=Math.floor((t*14)%(a.live[k].length+6)); txt=[...a.live[k]].map((c,j)=>`<span class="${Math.abs(j-pos)<2?'t1':'t2'}">${esc(c)}</span>`).join(""); }
+        h+=L(`<span class="ac">${spin(t)}</span> ${txt}  <span class="t3">${(t-s).toFixed(1)}s</span>`);
+        if(i===0){
+          // 思考原文：缩进、暗色，最多露 2 行，像在底下流过
+          const shown=THOUGHT.filter((_,j)=>t>=s+.3+j*.45);
+          shown.slice(-2).forEach((l,j,arr)=>{ const p2=prog(t,s+.3+THOUGHT.indexOf(l)*.45,.5); h+=L(`<span class="t3">  │ ${esc(l.slice(0,Math.ceil(l.length*p2)))}</span>`,""); });
+        }
+      }else{
+        h+=L(a.done);
+        if(i===3){ // 编辑完成后展开内联 diff
+          DIFF.forEach((d,j)=>{ if(t>=nx+j*.06) h+=L(d[0]==="d"?`  <span class="t3">${d[1]}</span> <span class="dl">- ${esc(d[2])}</span>`:`  <span class="t3">${d[1]}</span> <span class="ad">+ ${esc(d[2])}</span>`); });
+        }
+      }
+    });
+    if(t>=T.answer){
+      h+=L();
+      const n=Math.floor(prog(t,T.answer,1.5)*ANSWER.length);
+      h+=L(`<span class="t1">${esc(ANSWER.slice(0,Math.min(n,46)))}</span>`);
+      if(n>46) h+=L(`<span class="t1">${esc(ANSWER.slice(46,n))}</span>${n<ANSWER.length?'<span class="t1">█</span>':""}`);
+    }
+    if(done && t>=T.done+.2){
+      h+=L();
+      h+=L(`<span class="t3">改动 1 个文件</span>  <span class="kbd">u</span><span class="t3"> 撤销  </span><span class="kbd">d</span><span class="t3"> 看 diff  </span><span class="ac">c</span><span class="t3"> 提交</span>`);
+    }
+  }
+  $("screen").innerHTML=h;
+  if(!sent){ const c=$("pix").getContext("2d"); c.clearRect(0,0,104,40); drawGrid(c,(t%3)<.12?SPRITES.crab.blink:SPRITES.crab.idle,0,8,4,{X:"#d97757",E:"#0a0a0c"}); drawGrid(c,Math.floor(t*1.5)%2?SPRITES.cat.tailUp:SPRITES.cat.idle,58,8,4,{X:"#8b6cf0",E:"#0a0a0c"}); }
+
+  // 输入框
+  let inp="";
+  if(t<T.type[0]) inp=`<span class="t3">描述你想做的事</span>`;
+  else if(t<T.send){ const n=Math.floor(prog(t,T.type[0],T.type[1]-T.type[0])*PROMPT.length); inp=`<span class="t1">${esc(PROMPT.slice(0,n))}</span>`+(Math.floor(t*2)%2?'':'<span class="cur"></span>'); }
+  else if(busy) inp=`<span class="t3">Kite 正在干活… 可随时补充 · esc 打断</span>`;
+  else inp=`<span class="t3">提出后续要求</span>`+(Math.floor(t*2)%2?'':' <span class="cur"></span>');
+  $("inp").innerHTML=inp;
+
+  // 思考强度选择器：Tab 呼出，方向键切换，能量条随档位填满
+  const pk=$("picker"), on=t>=T.pick[0]&&t<T.pick[1];
+  pk.style.display=on?"block":"none";
+  const li = t<T.pick[0]+.5?1 : t<T.pick[0]+1.0?2 : 3;
+  if(on){
+    const filled=[5,10,15,20][li], heat=li===3;
+    let bar="";
+    for(let i=0;i<20;i++){
+      const lit=i<filled, wave=lit&&((Math.floor(t*10)+i)%7===0);
+      bar+=`<span style="color:${!lit?'#2a2a30':(heat&&i>=14?'var(--accent)':(wave?'#fff':'var(--t1)'))}">${lit?'█':'░'}</span>`;
+    }
+    const opts=LEVELS.map((n,i)=>i===li?`<span style="background:${li===3?'var(--accent)':'var(--t1)'};color:#0a0a0c"> ${n} </span>`:`<span class="t3"> ${n} </span>`).join(" ");
+    const desc=["快速回答","平衡速度和深度","多想几步，更稳","全力思考，啃硬骨头"][li];
+    pk.innerHTML=`<div class="l t3">思考强度  <span class="t3">← → 切换 · enter 确认</span></div><div class="l">${bar}</div><div class="l">${opts}</div><div class="l t2">${desc}</div>`;
+  }
+  const curL = t<T.pick[0]?1:li;
+  $("lvl").innerHTML=[0,1,2,3].map(i=>`<span style="color:${i<=curL?(curL===3?'var(--accent)':'var(--t1)'):'#2e2e34'}">${"▁▃▅▇"[i]}</span>`).join("")+` <b>${LEVELS[curL]}</b>`;
+
+  // 状态栏数字
+  $("tok").textContent= busy?(86+Math.round(Math.sin(t*3)*12+(t*7)%9)).toFixed(1):(done?"109.7":"—");
+  $("cache").textContent= sent?Math.min(86,Math.round(prog(t,T.send,7)*86))+"%":"0%";
+  $("ctx").textContent= sent?Math.round(Math.min(7,prog(t,T.send,7)*7))+"%":"0%";
+
+  // 输入框上沿的小家伙
+  const pc=$("pets").getContext("2d"); pc.clearRect(0,0,120,36);
+  let cg=SPRITES.crab.idle, kg=SPRITES.cat.idle, cy=4, ky=4;
+  if(busy){ cg=Math.floor(t*8)%2?SPRITES.crab.typeA:SPRITES.crab.typeB; kg=Math.floor(t*5)%2?SPRITES.cat.tailUp:SPRITES.cat.idle;
+    pc.fillStyle="#ededf0"; for(let i=0;i<Math.floor(t*3)%4;i++) pc.fillRect(30+i*5,0,3,3); }
+  else if(done){ const j=prog(t,T.done,.9); cy=4-Math.round(Math.max(0,Math.sin(j*Math.PI*2))*4); ky=4-Math.round(Math.max(0,Math.sin(j*Math.PI*2-.6))*4); }
+  else { if((t%3.1)<.14) cg=SPRITES.crab.blink; kg=Math.floor(t*1.5)%2?SPRITES.cat.tailUp:SPRITES.cat.idle; }
+  drawGrid(pc,cg,0,cy,4,{X:"#d97757",E:"#0a0a0c"});
+  drawGrid(pc,kg,58,ky,4,{X:"#8b6cf0",E:"#0a0a0c"});
+}
+window.setT=setT; setT(0);
+</script>
+</body>
+</html>

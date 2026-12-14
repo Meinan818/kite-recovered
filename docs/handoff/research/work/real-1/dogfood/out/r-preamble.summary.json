@@ -1,0 +1,22 @@
+{
+  "name": "r-preamble",
+  "model": "nvidia/nemotron-3-ultra-550b-a55b:free",
+  "prompt": "hi",
+  "steps": [
+    "✓ 思考了 1 秒 (6ms)",
+    "✓ 查看了 .（5 项） (15ms)",
+    "✓ 思考了 1 秒 (11ms)"
+  ],
+  "notices": [],
+  "answerChars": 34,
+  "thoughtChars": 10,
+  "titles": 5,
+  "approvals": 0,
+  "turnReason": "done",
+  "turnError": "",
+  "ms": 108,
+  "firstAnswerMs": 65,
+  "usageEvents": 0,
+  "lastUsage": null,
+  "maxThoughtDeltaChars": 5
+}

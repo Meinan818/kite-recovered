@@ -1,0 +1,93 @@
+{
+ "rate": 4.0,
+ "state": "welcome",
+ "inventory": {
+  "backdrop": [
+   "div.win 1440x900",
+   "div.comp 780x99",
+   "div. 101x34"
+  ],
+  "filter": [
+   "div.aura 900x620",
+   "div.aura 760x600",
+   "div.aura 620x460",
+   "canvas.hz 1208x854",
+   "div.st-st-card 780x99"
+  ],
+  "canvases": [
+   "brand 26x12",
+   "hz 1208x854",
+   "ambient 1060x399",
+   "petstage 450x120",
+   "vial 14x79",
+   "pill 18x12",
+   "st-st-card 780x99",
+   "st-st-sky 812x131",
+   "ag-cs-snow-shed-cv 300x150"
+  ],
+  "cssAnims": [],
+  "shadows": 9,
+  "rims": 3,
+  "dom": 169
+ },
+ "variants": {
+  "baseline": {
+   "fps": 1.3,
+   "main_busy_pct": 15.2,
+   "script_pct": 11.8
+  },
+  "no-backdrop-filter": {
+   "fps": 1.5,
+   "main_busy_pct": 22.7,
+   "script_pct": 11.6
+  },
+  "no-filter": {
+   "fps": 1.3,
+   "main_busy_pct": 16.0,
+   "script_pct": 10.6
+  },
+  "no-rim-sheen": {
+   "fps": 1.7,
+   "main_busy_pct": 20.3,
+   "script_pct": 13.1
+  },
+  "no-canvas": {
+   "fps": 1.8,
+   "main_busy_pct": 15.6,
+   "script_pct": 12.3
+  },
+  "no-box-shadow": {
+   "fps": 1.6,
+   "main_busy_pct": 19.2,
+   "script_pct": 11.4
+  },
+  "no-css-animation": {
+   "fps": 1.4,
+   "main_busy_pct": 12.3,
+   "script_pct": 7.9
+  },
+  "ALL-off": {
+   "fps": 3.2,
+   "main_busy_pct": 32.9,
+   "script_pct": 23.0
+  }
+ },
+ "raf_callers_during_test": [
+  [
+   "C|",
+   47
+  ],
+  [
+   "bt|",
+   47
+  ],
+  [
+   "T|",
+   47
+  ],
+  [
+   "f|",
+   43
+  ]
+ ]
+}

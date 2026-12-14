@@ -1,0 +1,38 @@
+{
+  "name": "t4-long",
+  "model": "nvidia/nemotron-3-ultra-550b-a55b:free",
+  "prompt": "读完这个项目后，直接在回答里（不要写文件）写一份非常详尽的中文技术文档：逐个文件逐个函数解释、所有边界情况、10 条改进建议（每条带示例代码）、一份完整的测试计划表格。越详细越好，至少 6000 字。",
+  "steps": [
+    "✓ 思考了 1 秒 (1186ms)",
+    "✓ 查看了 .（5 项） (13ms)",
+    "✓ 思考了 1 秒 (765ms)",
+    "✓ 查看了 src（4 项） (7ms)",
+    "✓ 查看了 test（1 项） (6ms)",
+    "✓ 读取了 package.json（2 行） (8ms)",
+    "✓ 读取了 README.md（3 行） (4ms)",
+    "✓ 思考了 1 秒 (1149ms)",
+    "✓ 读取了 src/cart.js（18 行） (5ms)",
+    "✓ 读取了 src/catalog.js（7 行） (4ms)",
+    "✓ 读取了 src/discount.js（7 行） (3ms)",
+    "✓ 读取了 src/format.js（2 行） (6ms)",
+    "✓ 读取了 test/cart.test.js（7 行） (5ms)",
+    "✓ 思考了 2 秒 (2217ms)"
+  ],
+  "notices": [],
+  "answerChars": 37843,
+  "thoughtChars": 1058,
+  "titles": 27,
+  "approvals": 0,
+  "turnReason": "done",
+  "turnError": "",
+  "ms": 293275,
+  "firstAnswerMs": 9059,
+  "usageEvents": 4,
+  "lastUsage": {
+    "in": 7385,
+    "out": 17634,
+    "ctx": 25019,
+    "lim": 128000
+  },
+  "maxThoughtDeltaChars": 40
+}

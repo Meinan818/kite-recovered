@@ -1,0 +1,63 @@
+{
+ "toasts": [
+  [
+   "权限：请求批准"
+  ]
+ ],
+ "permission": "请求批准 ▾",
+ "think_title_changes": [
+  "测试文件里应该有用例",
+  "思考了 4 秒"
+ ],
+ "think_has_shimmer": false,
+ "think_open_shows_raw": true,
+ "permission_before_send": "请求批准 ▾",
+ "appr_cmd_title": "允许 Kite 运行这条命令？",
+ "appr_cmd": "$ node test/math.test.js",
+ "appr_opts": [
+  "允许",
+  "本会话都允许",
+  "拒绝，并告诉 Kite 换个做法"
+ ],
+ "arrow_moves_sel": "2",
+ "appr_edit_title": "允许 Kite 修改 src/math.js？",
+ "appr_edit_has_diff": false,
+ "appr_heights": [
+  192,
+  192,
+  "192px",
+  "none"
+ ],
+ "reason_input_opens": true,
+ "rows_while_working": [
+  "思考了 4 秒",
+  "已浏览 3 个文件，搜索 1 次",
+  "思考了 1 秒",
+  "运行了 node test/math.test.js",
+  "思考了 1 秒",
+  "编辑了 src/math.js",
+  "思考中"
+ ],
+ "worked": "已工作 16 秒\n›",
+ "proc_collapsed_after_done": true,
+ "no_old_chrome": {
+  "rail": 0,
+  "pbar": 0,
+  "bthumb": 0,
+  "orb": 0,
+  "kg": 0
+ },
+ "rows_after_done": [
+  "思考了 4 秒",
+  "已浏览 3 个文件，搜索 1 次",
+  "思考了 1 秒",
+  "运行了 node test/math.test.js",
+  "思考了 1 秒",
+  "编辑了 src/math.js",
+  "思考了 2 秒",
+  "运行了 2 条命令"
+ ],
+ "edit_diff_shown": true,
+ "run_output_shown": true,
+ "test_passes_after": "3/3 passed"
+}

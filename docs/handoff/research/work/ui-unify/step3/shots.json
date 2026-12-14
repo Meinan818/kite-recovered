@@ -1,0 +1,13 @@
+{
+ "A_engine_note": "智能体引擎\nOpenAI Codex（默认），或 Kite 自研内核。切换在新对话生效\n新对话生效。Codex 起不来时会自动改用 Kite 自研，并提示一句。\nCodex\nKite 自研",
+ "A_approval": "允许 Kite 运行这条命令？\n运行命令 ls -la\n$ ls -la\n1\n允许\n回车\n2\n本会话都允许\n同类操作不再询问\n3\n拒绝，并告诉 Kite 换个做法\nEsc 直接拒绝",
+ "A_body_has_answer": true,
+ "A_engine": {
+  "preferred": "codex",
+  "codex": "ready"
+ },
+ "B_toast": [
+  "Codex 引擎没能启动（KITE_CODEX_BIN 指向的文件不存在：/tmp/no-such-dir/codex），这个对话改用 Kite 自研引擎。"
+ ],
+ "B_engine_note": "智能体引擎\nOpenAI Codex（默认），或 Kite 自研内核。切换在新对话生效\n新对话生效。本机 Codex 现在起不来（KITE_CODEX_BIN 指向的文件不存在：/tmp/no-such-dir/codex），新对话会自动改用 Kite 自研。\nCodex\nKite 自研"
+}

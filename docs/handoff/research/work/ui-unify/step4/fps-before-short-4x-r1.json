@@ -1,0 +1,54 @@
+{
+ "tag": "before-short",
+ "rate": 4.0,
+ "run": "1",
+ "win_ms": 3000,
+ "idle_welcome": {
+  "fps": 60.0,
+  "p95_ms": 16.8,
+  "max_ms": 16.8,
+  "main_busy_pct": 13.9,
+  "script_pct": 5.5,
+  "layout_pct": 0.0,
+  "style_pct": 0.5
+ },
+ "thinking": {
+  "fps": 52.0,
+  "p95_ms": 33.4,
+  "max_ms": 66.7,
+  "main_busy_pct": 64.5,
+  "script_pct": 13.3,
+  "layout_pct": 5.2,
+  "style_pct": 11.1
+ },
+ "streaming_answer": {
+  "fps": 35.3,
+  "p95_ms": 83.3,
+  "max_ms": 133.3,
+  "main_busy_pct": 45.2,
+  "script_pct": 18.2,
+  "layout_pct": 2.4,
+  "style_pct": 3.6
+ },
+ "answer_len_after_stream_window": 119,
+ "scroll_overflow_px": 0,
+ "streaming_answer_late": {
+  "fps": 60.0,
+  "p95_ms": 16.7,
+  "max_ms": 16.8,
+  "main_busy_pct": 13.5,
+  "script_pct": 3.8,
+  "layout_pct": 0.0,
+  "style_pct": 0.9
+ },
+ "answer_len_after_late_window": 119,
+ "idle_after_turn": {
+  "fps": 60.0,
+  "p95_ms": 16.8,
+  "max_ms": 16.8,
+  "main_busy_pct": 11.1,
+  "script_pct": 3.5,
+  "layout_pct": 0.0,
+  "style_pct": 0.2
+ }
+}

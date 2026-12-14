@@ -1,0 +1,29 @@
+{
+ "which": "before",
+ "rate": 4.0,
+ "win_ms": 3000,
+ "idle_welcome": {
+  "fps": 60.0,
+  "p95_ms": 16.8,
+  "max_ms": 16.8,
+  "main_busy_pct": 11.3
+ },
+ "settings_open_close_every_400ms": {
+  "fps": 31.5,
+  "p95_ms": 50,
+  "max_ms": 650,
+  "main_busy_pct": 32.9
+ },
+ "settings_idle": {
+  "fps": 60.0,
+  "p95_ms": 16.7,
+  "max_ms": 16.8,
+  "main_busy_pct": 8.2
+ },
+ "idle_after": {
+  "fps": 59.3,
+  "p95_ms": 16.8,
+  "max_ms": 33.3,
+  "main_busy_pct": 12.3
+ }
+}

@@ -1,0 +1,29 @@
+# look-1 外观打磨（2026-12-14）
+- 工作区 work/wt/look-1，分支 look-1，起点 real-1 d33d35e（远端 5f23601）。
+- ① 本地 b54b92bf673cfc585fbf627b72a71f8085261c20 → 远端 look-1 d35f28bf07a39708adfb352f6b02d75c0340a6db（父 5f23601…）
+- 下次推：base=b54b92bf673cfc585fbf627b72a71f8085261c20 parent=d35f28bf07a39708adfb352f6b02d75c0340a6db
+- 截图：before/ after/ cmp/（compose.py 并排），脚本 shots.py shots2.py shots3.py light.py；build.sh 构建到 /tmp/look1-after 端口 8802；改前构建 /tmp/look1-before 端口 8801
+- ② 本地 731a09385c005c487bd4ad883fc5554239771c2f → 远端 b3eedd61a7995d3ddd57664197a03973c2ac1841
+- 下次推：base=731a09385c005c487bd4ad883fc5554239771c2f parent=b3eedd61a7995d3ddd57664197a03973c2ac1841
+- CI：ci.yml 只在 master/ci-fix/real-1 push 时跑，look-1 不触发；workflow_dispatch 返回 403（令牌无 Actions 写）。本地 npm test + typecheck 全过。
+- ③ 本地 0c9e14013a056f122903e7f6eda89a8f7ec9053d → 远端 40493aa458c6544ea247941eb14067f10ff6a878
+- ④ 本地 6d7a66a0634a5b48a0357380b1e5ca42e5a898b6 → 远端 6689a035b80ee5eacfaff003a07f455a2731adee（ci.yml 加 look-1 触发）
+- 下次推：base=6d7a66a0634a5b48a0357380b1e5ca42e5a898b6 parent=6689a035b80ee5eacfaff003a07f455a2731adee
+- ⑤ 本地 14a1e58（git log 看全 sha）→ 远端 df94a639c10877920ba5271f102dcfeba4b9bbaa（父 6689a03…）：模型浮层菜单化+图标+不越界；欢迎页最近会话/快捷键；侧栏时间↔⋯；演示会话可重命名删除+对话框键位提示；空状态 empty.tsx PIXEL_EMPTY 一行开关；换主题像素画布重画
+- 下次推：base=14a1e588fbcdfba0e78d37069344e7d664729eb5 parent=df94a639c10877920ba5271f102dcfeba4b9bbaa
+- 截图脚本新增 shots6（模型浮层/浅色）shots7（欢迎页下方）shots8（侧栏/会话菜单/对话框，加参数 light）shots9（右栏空状态，加 light）；对比 cmp/51-model-welcome 53-model-chat 50/55/56/57-welcome 63-rename 64-delete 70-empty-states
+- 改前构建：git stash → vite build 到 /tmp/look1-before（8801）→ stash pop
+- ⑤ CI：GitHub Actions run 49149308144 success（typecheck + npm test + evals mock）
+- ⑥（终端版 apps/cli）本地 1bbcbef（git log 看全 sha）→ 远端 12130a65abda7ba5ff1e17ee42b3bea2e0d76f05（父 df94a63…）：256 色最近色、整屏涂底、审批定级（danger.ts）、报错样式+状态行、/status（status.ts）、底栏去缺字、思考两行原文、欢迎页去底板、窄终端不画小家伙
+- 终端截图手段（work/look-1/cli/）：ptyshot.py（伪终端跑 --demo，pyte 模拟，PIL 渲染，块字符按像素画；参数 --c256 / --scheme=campbell|powershell|onehalfdark|onehalflight / --terminal-bg），剧本 flow*.json；gridshot.mts + gshot.sh before|after（演示走不到的状态：危险审批、报错）；ansi2png.py <dir> [scheme]；compose.py 并排。对比图 cli/cmp-*.png
+- ⑥ CI：run 49154347346 test 作业（typecheck + npm test + evals mock）success；package-windows 作业另跑
+- ⑦ 本地 81d6cc8a73bd48a8312e585a3c10ad78ecd6f644 → 远端 27eff445c531d19ba8a5e964e36e47c1d76e57a7（父 12130a6…）：等审批行标“危险”、/help 两列对齐
+- 下次推：base=81d6cc8a73bd48a8312e585a3c10ad78ecd6f644 parent=27eff445c531d19ba8a5e964e36e47c1d76e57a7
+- ⑦ CI：run 49155261915 test 作业 success（package-windows 作业汇报时仍在跑）
+- ⑧（12-15 接手 kite-look4 未提交改动）本地 0546fed2c3dcaaf6efc9bb26f926e45184072854 → 远端 0c1936636147476cc2cbbb036e7fa30d3de9c22c（父 27eff44…）：App.tsx 补 squeezeOther 导入；窄窗口两栏让位（layout.ts squeezeOther/MIN_CENTER=520）；计数橙/灰；演示两步两文件；并行页空状态；浅色浮层白底；浅色开关；主题色变量；+look.test 2 项
+- 下次推：base=0546fed2c3dcaaf6efc9bb26f926e45184072854 parent=0c1936636147476cc2cbbb036e7fa30d3de9c22c
+- 新脚本 shots12.py（窄窗口两栏：90-full / 91-reopen-left / 92-wide-both-1600，参数 w= dark）。对比 cmp/90-full-1000-light 91-reopen-left-1000-light 84-par-1000-light
+- 改前构建新法（不 stash，免得和后台测试撞）：git archive HEAD kite | tar -x -C /tmp/look1-head，软链 kite/node_modules 与 apps/desktop/node_modules，再 vite build 到 /tmp/look1-before（8801）
+- 沙箱重置后要重装：pip install playwright && python3 -m playwright install chromium && sudo -n env PATH=$PATH PYTHONPATH=<site-packages> python3 -m playwright install-deps chromium
+- ⑦ CI 49155261915 整体 completed success（含 package-windows）
+- ⑧ CI：run 49391735412 test 作业 success（typecheck + npm test + evals mock）；package-windows 汇报时仍在跑（python3 ../int-1/ci.py 改 branch=look-1 或直接查 run）

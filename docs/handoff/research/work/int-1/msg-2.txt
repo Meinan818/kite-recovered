@@ -1,0 +1,8 @@
+int-1 第 2 轮：合入 safe-1（远端 83144e3 = 本地 d283852）与 real-1（远端 bde5a5c = 本地 d4ff490，含 ddb632f 跨轮复读检测）
+
+- safe-1：危险命令任何档位强制审批（红卡）、命令前缀规则 allow/ask/deny（config.json commandRules 接通 exec/终端/serve/桌面/Codex）、工作区外写入需批准、工具失败结构化反馈+同错计次、事件日志落盘+kite replay、检查点任一回合回滚等。
+- 冲突 14 个文件，两边功能都保留。safe-1 把一批文件从 CRLF 改成 LF：按 LF 归一后三方合并，结果统一 LF。
+- agent.ts：hooks-1 并行批次 + real-1 touched 记账 + safe-1 ToolErrorLedger。串行调用直接记账；并行批次跑完后按模型发出的顺序补记账并改写反馈里的“第几次”。前缀规则 deny 在 PreToolUse 钩子之前判；钩子 updatedInput 改写参数后重算沙箱危险判定、工作区外放行路径与 deny；审批 = 沙箱强制 / 钩子 ask / 危险 / 规则 ask 取并集（钩子 allow 不免审批）。
+- real-1 复读保护放在并行批次循环之前。
+- kernel/main/serve/electron 同时带 hooks 与 commandRules/eventLog；ci.yml 触发加 safe-1。
+- 新测试：apps/cli/test/int-e2e-safe.test.ts（2 个端到端，从 kite exec 入口走）、parallel-tools.test.ts +1（并行批次失败记账顺序）。

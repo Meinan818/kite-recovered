@@ -1,0 +1,34 @@
+{
+  "name": "g5-interrupt",
+  "model": "gemini-3.5-flash",
+  "provider": "gemini",
+  "prompt": "用命令 sleep 47 等一会儿，然后告诉我 README 第一行写了什么。",
+  "steps": [
+    "✓ 思考了 1 秒 (737ms)",
+    "✗ 运行 sleep 47 · 已中断 (16515ms)",
+    "✓ 找到 1 个匹配 README* 的文件 (17ms)"
+  ],
+  "notices": [],
+  "answerChars": 0,
+  "thoughtChars": 228,
+  "titles": 4,
+  "approvals": 0,
+  "turnReason": "error",
+  "turnError": "这个模型的免费档每日次数（上限 20 次/天）已用完（服务返回 429），约 13 小时 28 分后重置，等重置、开通付费，或换一个模型/服务再试",
+  "ms": 42271,
+  "firstAnswerMs": -1,
+  "usageEvents": 2,
+  "lastUsage": {
+    "in": 4832,
+    "out": 92,
+    "ctx": 4924,
+    "lim": 1000000
+  },
+  "maxThoughtDeltaChars": 228,
+  "interruptAt": 25024,
+  "firstTurn": {
+    "reason": "interrupted",
+    "ms": 25041,
+    "interruptAt": 25024
+  }
+}

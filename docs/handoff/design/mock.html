@@ -1,0 +1,138 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:1440px;height:900px;font-family:"Segoe UI","WenQuanYi Zen Hei",sans-serif;overflow:hidden;background:var(--wall)}
+.win{position:absolute;inset:36px 48px;border-radius:16px;overflow:hidden;display:flex;flex-direction:column;background:var(--bg);border:1px solid var(--line);box-shadow:0 30px 80px rgba(0,0,0,.45);backdrop-filter:blur(30px)}
+.title{height:44px;display:flex;align-items:center;padding:0 16px;gap:10px;border-bottom:1px solid var(--line);color:var(--muted);font-size:13px}
+.title .brand{display:flex;align-items:center;gap:8px;color:var(--text);font-weight:600}
+.title .sp{flex:1}
+.title .ctl span{display:inline-block;width:36px;text-align:center;font-size:14px}
+.pill{padding:3px 10px;border-radius:99px;background:var(--chip);border:1px solid var(--line);font-size:12px;color:var(--text)}
+.main{flex:1;display:flex;min-height:0}
+.side{width:248px;border-right:1px solid var(--line);padding:14px 10px;display:flex;flex-direction:column;gap:4px;background:var(--side)}
+.new{margin:0 4px 12px;padding:9px 12px;border-radius:10px;background:var(--accentGrad);color:var(--onAccent);font-size:13px;font-weight:600;display:flex;justify-content:space-between}
+.sec{font-size:11px;color:var(--muted);padding:10px 10px 6px;letter-spacing:.06em}
+.it{padding:8px 10px;border-radius:8px;font-size:13px;color:var(--text);display:flex;align-items:center;gap:8px}
+.it .d{width:7px;height:7px;border-radius:50%;background:var(--muted)}
+.it.on{background:var(--chip);border:1px solid var(--line)}
+.it.on .d{background:var(--accent);box-shadow:0 0 8px var(--accent)}
+.it small{margin-left:auto;color:var(--muted);font-size:11px}
+.chat{flex:1;display:flex;flex-direction:column;min-width:0}
+.msgs{flex:1;padding:26px 40px;display:flex;flex-direction:column;gap:16px;overflow:hidden}
+.u{align-self:flex-end;max-width:70%;padding:11px 15px;border-radius:14px 14px 4px 14px;background:var(--userBg);color:var(--text);font-size:14px;line-height:1.55;border:1px solid var(--line)}
+.a{display:flex;gap:12px;max-width:92%}
+.av{flex:none;width:30px;height:30px}
+.a .body{font-size:14px;line-height:1.65;color:var(--text);display:flex;flex-direction:column;gap:10px}
+.plan{border:1px solid var(--line);border-radius:12px;background:var(--card);padding:12px 14px;font-size:13px}
+.plan b{display:block;margin-bottom:8px;font-size:12px;color:var(--muted);font-weight:600;letter-spacing:.04em}
+.plan div{padding:3px 0;color:var(--text)}
+.plan .ok{color:var(--muted);text-decoration:line-through}
+.plan .now{color:var(--accent)}
+.tool{border:1px solid var(--line);border-radius:10px;background:var(--card);font-family:Consolas,"WenQuanYi Zen Hei",monospace;font-size:12.5px;overflow:hidden}
+.tool .h{padding:8px 12px;display:flex;gap:8px;align-items:center;color:var(--text)}
+.tool .h .k{color:var(--accent);font-weight:700}
+.tool .h .r{margin-left:auto;color:var(--good)}
+.tool pre{padding:8px 12px;border-top:1px solid var(--line);color:var(--muted);white-space:pre}
+.think{font-size:13px;color:var(--muted);display:flex;gap:8px;align-items:center}
+.think i{width:14px;height:14px;border-radius:50%;border:2px solid var(--accent);border-right-color:transparent;display:inline-block}
+.inbox{margin:0 40px 22px;border-radius:16px;border:1px solid var(--lineStrong);background:var(--card);padding:14px 16px 10px;box-shadow:0 0 0 4px var(--glow)}
+.inbox .ph{font-size:14px;color:var(--muted);height:40px}
+.inbox .row{display:flex;gap:8px;align-items:center;font-size:12px}
+.inbox .send{margin-left:auto;width:32px;height:32px;border-radius:10px;background:var(--accentGrad);color:var(--onAccent);display:flex;align-items:center;justify-content:center;font-size:16px}
+.diff{width:430px;border-left:1px solid var(--line);display:flex;flex-direction:column;background:var(--side)}
+.tabs{display:flex;gap:6px;padding:12px 14px;border-bottom:1px solid var(--line);font-size:12.5px}
+.tabs span{padding:5px 10px;border-radius:8px;color:var(--muted)}
+.tabs span.on{background:var(--chip);color:var(--text);border:1px solid var(--line)}
+.file{padding:10px 14px;font-size:12.5px;color:var(--text);display:flex;gap:8px;border-bottom:1px solid var(--line)}
+.file .add{color:var(--good)} .file .del{color:var(--bad)}
+.code{font-family:Consolas,monospace;font-size:12px;line-height:1.75;padding:8px 0;flex:1}
+.code div{padding:0 14px;color:var(--text);white-space:pre}
+.code .p{background:var(--addBg)} .code .m{background:var(--delBg)}
+.code .n{display:inline-block;width:28px;color:var(--muted)}
+.acts{display:flex;gap:8px;padding:12px 14px;border-top:1px solid var(--line)}
+.btn{flex:1;text-align:center;padding:8px;border-radius:9px;font-size:13px;border:1px solid var(--line);color:var(--text);background:var(--chip)}
+.btn.pr{background:var(--accentGrad);color:var(--onAccent);border:none;font-weight:600}
+.tag{position:absolute;left:48px;bottom:8px;color:var(--tagc);font-size:13px;font-weight:600;letter-spacing:.05em}
+</style></head>
+<body class="t">
+<div class="win">
+ <div class="title">
+  <div class="brand"><svg width="22" height="22" viewBox="0 0 22 22" id="logo"></svg>Kite</div>
+  <span class="pill">my-blog</span><span class="pill">DeepSeek V4 Pro</span>
+  <div class="sp"></div><span>Ctrl K 命令面板</span>
+  <div class="ctl"><span>—</span><span>▢</span><span>✕</span></div>
+ </div>
+ <div class="main">
+  <div class="side">
+   <div class="new"><span>＋ 新任务</span><span style="opacity:.7">Ctrl N</span></div>
+   <div class="sec">进行中</div>
+   <div class="it on"><span class="d"></span>修复登录页闪退<small>运行中</small></div>
+   <div class="it"><span class="d"></span>给博客加暗色模式<small>待审</small></div>
+   <div class="sec">今天</div>
+   <div class="it"><span class="d"></span>重构评论组件<small>2h</small></div>
+   <div class="it"><span class="d"></span>写单元测试<small>5h</small></div>
+   <div class="sec">更早</div>
+   <div class="it"><span class="d"></span>迁移到 Vite<small>周一</small></div>
+   <div class="it"><span class="d"></span>部署脚本<small>周日</small></div>
+  </div>
+  <div class="chat">
+   <div class="msgs">
+    <div class="u">登录页点了“记住我”之后会直接闪退，帮我查一下并修好</div>
+    <div class="a"><svg class="av" viewBox="0 0 22 22" id="av"></svg>
+     <div class="body">
+      <div>找到原因了：读取本地缓存时没判断空值，用户第一次登录就会崩。我按下面的计划修：</div>
+      <div class="plan"><b>计划 · 3 / 4</b>
+       <div class="ok">✓ 定位闪退位置</div><div class="ok">✓ 补上空值判断</div><div class="ok">✓ 加一条回归测试</div><div class="now">● 跑完整测试</div></div>
+      <div class="tool"><div class="h"><span class="k">编辑</span>src/auth/remember.ts<span class="r">+6 −2</span></div></div>
+      <div class="tool"><div class="h"><span class="k">运行</span>npm test<span class="r">42 通过</span></div>
+<pre>✓ auth/remember.test.ts (4)
+✓ auth/login.test.ts (11)</pre></div>
+      <div class="think"><i></i>正在检查其他页面有没有同样的问题…</div>
+     </div></div>
+   </div>
+   <div class="inbox"><div class="ph">继续说点什么，或输入 / 调用命令…</div>
+    <div class="row"><span class="pill">＠ 文件</span><span class="pill">自动审批：编辑</span><span class="send">↑</span></div></div>
+  </div>
+  <div class="diff">
+   <div class="tabs"><span class="on">改动 2</span><span>终端</span><span>预览</span></div>
+   <div class="file"><span>src/auth/remember.ts</span><span style="margin-left:auto"><span class="add">+6</span> <span class="del">−2</span></span></div>
+   <div class="code">
+<div><span class="n">12</span>export function loadRemembered() {</div>
+<div class="m"><span class="n">13</span>-  const raw = localStorage.getItem(KEY)</div>
+<div class="m"><span class="n">14</span>-  return JSON.parse(raw).user</div>
+<div class="p"><span class="n">13</span>+  const raw = localStorage.getItem(KEY)</div>
+<div class="p"><span class="n">14</span>+  if (!raw) return null</div>
+<div class="p"><span class="n">15</span>+  try {</div>
+<div class="p"><span class="n">16</span>+    return JSON.parse(raw).user ?? null</div>
+<div class="p"><span class="n">17</span>+  } catch { return null }</div>
+<div><span class="n">18</span>}</div>
+   </div>
+   <div class="acts"><span class="btn">撤销</span><span class="btn pr">接受改动</span></div>
+  </div>
+ </div>
+</div>
+<div class="tag" id="tag"></div>
+<script>
+const T={
+glass:{name:'A · 玻璃极光（Raycast 质感）',wall:'radial-gradient(circle at 20% 20%,#3b2a7a,transparent 45%),radial-gradient(circle at 85% 80%,#0f5c73,transparent 45%),#0b0b12',
+ bg:'rgba(22,22,30,.72)',side:'rgba(255,255,255,.02)',line:'rgba(255,255,255,.08)',lineStrong:'rgba(255,255,255,.16)',chip:'rgba(255,255,255,.06)',card:'rgba(255,255,255,.04)',
+ text:'#ececf1',muted:'#8b8b99',accent:'#ff6b5e',accentGrad:'linear-gradient(135deg,#ff6b5e,#ff9f5a)',onAccent:'#1a0d0a',userBg:'rgba(255,255,255,.07)',glow:'rgba(255,107,94,.08)',
+ good:'#5ee6a0',bad:'#ff7a85',addBg:'rgba(94,230,160,.1)',delBg:'rgba(255,122,133,.1)',tagc:'#cfcfe0',c1:'#ff6b5e',c2:'#ffb08a'},
+aurora:{name:'B · 星河渐变（Gemini / 反重力 气质）',wall:'linear-gradient(160deg,#0a0f1f,#121a33)',
+ bg:'#0f1424',side:'#0c1120',line:'rgba(140,170,255,.10)',lineStrong:'rgba(140,170,255,.25)',chip:'rgba(120,150,255,.08)',card:'rgba(120,150,255,.05)',
+ text:'#e6ebff',muted:'#7d88a8',accent:'#7aa2ff',accentGrad:'linear-gradient(135deg,#4f8cff,#9b6bff 60%,#ff7ac6)',onAccent:'#fff',userBg:'rgba(120,150,255,.10)',glow:'rgba(122,162,255,.10)',
+ good:'#6ee7c8',bad:'#ff8aa0',addBg:'rgba(110,231,200,.09)',delBg:'rgba(255,138,160,.09)',tagc:'#b8c4ee',c1:'#7aa2ff',c2:'#c39bff'},
+warm:{name:'C · 暖纸质感（Claude 气质）',wall:'#e9e3d8',
+ bg:'#faf8f3',side:'#f3efe6',line:'rgba(60,40,20,.10)',lineStrong:'rgba(200,100,60,.35)',chip:'rgba(60,40,20,.05)',card:'#ffffff',
+ text:'#2b2520',muted:'#8a7f73',accent:'#d9774b',accentGrad:'linear-gradient(135deg,#d9774b,#e89a62)',onAccent:'#fff',userBg:'#efe8dc',glow:'rgba(217,119,75,.10)',
+ good:'#3f9a6b',bad:'#c8553d',addBg:'rgba(63,154,107,.10)',delBg:'rgba(200,85,61,.10)',tagc:'#6b6156',c1:'#d9774b',c2:'#f0b27a'}};
+const k=new URLSearchParams(location.search).get('t')||'glass',t=T[k];
+for(const [n,v] of Object.entries(t)) document.body.style.setProperty('--'+n,v);
+document.getElementById('tag').textContent=t.name;
+// original pixel mascot "Kite" sprite
+const px=["..XXXX..",".XXXXXX.","XX.XX.XX","XXXXXXXX","XXXXXXXX",".X.XX.X.","X..XX..X"];
+function sprite(el){let s='';px.forEach((r,y)=>[...r].forEach((c,x)=>{if(c==='X'){const col=(y<2)?t.c2:t.c1;s+=`<rect x="${3+x*2}" y="${4+y*2}" width="2" height="2" fill="${col}"/>`}}));el.innerHTML=s}
+sprite(document.getElementById('logo'));sprite(document.getElementById('av'));
+</script>
+</body></html>

@@ -1,0 +1,5 @@
+int-1 第 3 轮修 Windows CI 红（run 49392233156，kill-tree.test「run_command：超时连孙进程一起杀掉」孙进程没死）
+
+- 原因（推断，与现象吻合）：合并后 run_command 在 spawn 之后才 attachJob，进程里第一次用 Job 要加载 koffi + kernel32（Windows CI 上上百毫秒），这段时间 cmd 已经把 node 子进程起好了——子孙都不在 Job 里。超时时先 job.terminate 只杀了 cmd，子孙成了孤儿，随后的 taskkill /t 顺着父子关系也找不到它们。safe-1 自己的测试先跑了“koffi 能加载”预热过，所以没暴露；hooks-1 单独时只用 taskkill /t（树完整）也没事
+- 修：proc-isolation 加 prepareJob()，run_command / exec 会话在 spawn 之前把 Job 建好，spawn 后同一 tick attachJob(pid, pre) 只做 OpenProcess + Assign；杀的顺序不变（先结束 Job，再 taskkill /t 兜底）
+- 本地 tools 96（6 skip，Windows 专测在 CI 跑）

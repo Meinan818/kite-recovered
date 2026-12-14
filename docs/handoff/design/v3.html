@@ -1,0 +1,372 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+:root{--line:rgba(255,255,255,.07);--line2:rgba(255,255,255,.14);--chip:rgba(255,255,255,.06);--text:#eeeef4;--sub:#a9a9ba;--muted:#6c6c7e;--acc:#b9a7ff;--acc2:#7fe3f0;--pink:#ff9bd2;--good:#7ee2a8;--bad:#ff8c96}
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:1440px;height:900px;font-family:"Segoe UI","WenQuanYi Zen Hei",sans-serif;overflow:hidden;color:var(--text);background:#07070c}
+#bg{position:absolute;inset:0}
+.blob{position:absolute;border-radius:50%;filter:blur(70px);opacity:.55}
+.win{position:absolute;inset:28px 36px 36px;border-radius:18px;overflow:hidden;display:flex;flex-direction:column;background:rgba(16,16,24,.72);border:1px solid var(--line2);box-shadow:0 40px 100px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.07)}
+.title{height:44px;display:flex;align-items:center;padding:0 16px;gap:10px;border-bottom:1px solid var(--line);font-size:13px;color:var(--sub)}
+.brand{display:flex;align-items:center;gap:8px;color:var(--text);font-weight:700;letter-spacing:.02em}
+.sp{flex:1}
+.main{flex:1;display:flex;min-height:0}
+/* sidebar */
+.side{width:226px;border-right:1px solid var(--line);padding:12px 8px;display:flex;flex-direction:column;gap:3px;background:rgba(255,255,255,.015)}
+.nb{margin:0 4px 12px;padding:9px 12px;border-radius:11px;background:linear-gradient(135deg,rgba(127,227,240,.18),rgba(185,167,255,.22));border:1px solid rgba(185,167,255,.35);font-size:13px;font-weight:600;display:flex;justify-content:space-between;align-items:center}
+.nb small{color:var(--sub);font-weight:400;font-size:11px}
+.proj{font-size:12px;color:var(--sub);padding:12px 10px 6px;display:flex;gap:7px;align-items:center;font-weight:600}
+.pj{width:16px;height:16px;border-radius:5px;display:inline-block}
+.it{padding:7px 10px;border-radius:9px;font-size:13px;color:var(--sub);display:flex;align-items:center;gap:8px;position:relative}
+.it.on{background:var(--chip);color:var(--text)}
+.it small{margin-left:auto;color:var(--muted);font-size:11px}
+.ring{width:12px;height:12px;border-radius:50%;border:2px solid rgba(185,167,255,.25);border-top-color:var(--acc)}
+/* chat */
+.chat{flex:1;display:flex;flex-direction:column;min-width:0;position:relative}
+.thread{flex:1;position:relative;overflow:hidden}
+.col{position:absolute;left:0;right:0;top:20px;max-width:660px;margin:0 auto;padding:0 28px;display:flex;flex-direction:column;gap:12px}
+.welcome{position:absolute;left:0;right:0;top:200px;text-align:center}
+.welcome h1{font-size:30px;font-weight:700;background:linear-gradient(90deg,#7fe3f0,#b9a7ff,#ff9bd2);-webkit-background-clip:text;color:transparent}
+.welcome p{margin-top:10px;color:var(--sub);font-size:14px}
+.sugg{display:flex;gap:10px;justify-content:center;margin-top:22px}
+.sugg span{padding:8px 14px;border-radius:12px;background:var(--chip);border:1px solid var(--line);font-size:13px;color:var(--sub);display:flex;gap:8px;align-items:center}
+.u{align-self:flex-end;max-width:80%;padding:11px 15px;border-radius:16px 16px 5px 16px;background:linear-gradient(135deg,rgba(127,227,240,.16),rgba(185,167,255,.2));border:1px solid rgba(185,167,255,.25);font-size:14px;line-height:1.6}
+.ln{font-size:13.5px;color:var(--sub);display:flex;align-items:center;gap:10px;height:28px}
+.ico{width:24px;height:24px;border-radius:8px;display:flex;align-items:center;justify-content:center;flex:none;box-shadow:0 4px 12px rgba(0,0,0,.3)}
+.ico svg{width:14px;height:14px}
+.ln code{font-family:Consolas,monospace;font-size:12.5px;color:var(--text);background:var(--chip);padding:2px 7px;border-radius:6px}
+.g{color:var(--good)}.r{color:var(--bad)}
+.shim{background:linear-gradient(90deg,#6c6c7e 0%,#f1eeff 45%,#6c6c7e 75%);background-size:220% 100%;-webkit-background-clip:text;color:transparent}
+.prog{width:120px;height:5px;border-radius:9px;background:var(--chip);overflow:hidden}
+.prog i{display:block;height:100%;background:linear-gradient(90deg,#7ee2a8,#7fe3f0)}
+.ans{font-size:14.5px;line-height:1.8;color:var(--text);min-height:60px}
+.ans code{font-family:Consolas,monospace;font-size:13px;background:rgba(185,167,255,.14);padding:1px 6px;border-radius:5px;color:#e2dcff}
+.caret{display:inline-block;width:8px;height:16px;background:var(--acc);vertical-align:-2px;margin-left:2px;border-radius:2px}
+.chg{display:flex;align-items:center;gap:10px;border-radius:14px;padding:10px 12px;font-size:13px;background:rgba(255,255,255,.045);border:1px solid var(--line2)}
+.chg .fi{display:flex;gap:6px;align-items:center}
+.b{padding:5px 11px;border-radius:9px;background:var(--chip);color:var(--text);font-size:12px}
+.b.w{background:linear-gradient(135deg,#7fe3f0,#b9a7ff);color:#14121f;font-weight:700}
+/* composer */
+.cwrap{position:relative;margin:0 22px 6px}
+.comp{position:relative;border-radius:20px;border:1px solid var(--line2);background:rgba(28,28,40,.85);padding:13px 12px 10px 16px;box-shadow:0 10px 40px rgba(0,0,0,.4)}
+.comp .ph{font-size:14.5px;color:var(--muted);height:36px}
+.comp .typed{color:var(--text)}
+.row{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--sub)}
+.sel{padding:6px 10px;border-radius:10px;display:flex;align-items:center;gap:6px;background:var(--chip)}
+.sel .dd{color:var(--muted);font-size:10px}
+.mdot{width:14px;height:14px;border-radius:4px;background:linear-gradient(135deg,#4d6bfe,#7aa2ff)}
+.send{margin-left:auto;width:34px;height:34px;border-radius:12px;background:linear-gradient(135deg,#7fe3f0,#b9a7ff 60%,#ff9bd2);color:#14121f;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:16px}
+.stop{width:12px;height:12px;border-radius:3px;background:#14121f}
+#pets{position:absolute;left:46%;top:0;width:200px;height:60px;transform:translateY(-100%);pointer-events:none}
+.foot{display:flex;gap:16px;align-items:center;font-size:12px;color:var(--muted);padding:2px 30px 12px}
+.foot b{color:var(--sub);font-weight:600}
+.cring{width:14px;height:14px}
+/* think popover */
+.pop{position:absolute;left:150px;bottom:150px;width:400px;border-radius:20px;background:rgba(26,24,40,.94);border:1px solid rgba(185,167,255,.3);box-shadow:0 30px 70px rgba(0,0,0,.6),0 0 60px rgba(185,167,255,.12);padding:18px 20px 16px;transform-origin:20% 100%;z-index:5}
+.ptop{display:flex;justify-content:space-between;align-items:center}
+.ptop b{font-size:13px;color:var(--sub);font-weight:600}
+.big{font-size:22px;font-weight:800;height:30px;overflow:hidden;position:relative;width:120px;text-align:right}
+.big div{position:absolute;right:0;background:linear-gradient(90deg,#7fe3f0,#b9a7ff,#ff9bd2);-webkit-background-clip:text;color:transparent}
+.meter{position:relative;height:96px;margin-top:40px;display:flex;align-items:flex-end;gap:5px}
+.meter i{flex:1;border-radius:4px;background:rgba(255,255,255,.07)}
+#mpet{position:absolute;bottom:0;left:0;overflow:visible}
+.segs{display:flex;margin-top:12px;background:rgba(255,255,255,.05);border-radius:12px;padding:3px;position:relative}
+.segs span{flex:1;text-align:center;font-size:12.5px;padding:6px 0;color:var(--muted);position:relative;z-index:1}
+.segs .pill{position:absolute;top:3px;bottom:3px;border-radius:9px;background:rgba(185,167,255,.22);border:1px solid rgba(185,167,255,.4)}
+.pdesc{margin-top:12px;font-size:12.5px;color:var(--sub);height:18px}
+/* right panel */
+.right{width:470px;border-left:1px solid var(--line);display:flex;flex-direction:column;background:rgba(255,255,255,.012)}
+.tabs{display:flex;gap:4px;padding:9px 10px;border-bottom:1px solid var(--line);font-size:12.5px;align-items:center;position:relative}
+.tab{padding:6px 11px;border-radius:9px;color:var(--muted);display:flex;gap:7px;align-items:center;position:relative;z-index:1}
+.tab .ti{width:18px;height:18px;border-radius:6px;display:flex;align-items:center;justify-content:center}
+.tab .ti svg{width:11px;height:11px}
+.tpill{position:absolute;top:9px;height:30px;border-radius:9px;background:rgba(255,255,255,.08);border:1px solid var(--line2)}
+.badge{min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--acc);color:#14121f;font-size:10px;font-weight:800;display:inline-flex;align-items:center;justify-content:center}
+.panes{flex:1;position:relative;overflow:hidden}
+.pane{position:absolute;inset:0;display:flex;flex-direction:column}
+/* files */
+.fcard{margin:12px;border-radius:14px;background:rgba(255,255,255,.035);border:1px solid var(--line);padding:8px}
+.fr{display:flex;align-items:center;gap:9px;padding:7px 8px;border-radius:9px;font-size:13px;color:var(--sub)}
+.fr.on{background:rgba(185,167,255,.12);color:var(--text)}
+.ft{width:22px;height:22px;border-radius:6px;font-size:9px;font-weight:800;display:flex;align-items:center;justify-content:center;color:#111}
+.fold{width:22px;height:22px;border-radius:6px;background:linear-gradient(135deg,#ffd27a,#ffb35a)}
+.stat{margin:0 12px;display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+.stat div{border-radius:12px;background:rgba(255,255,255,.035);border:1px solid var(--line);padding:10px;font-size:11px;color:var(--muted)}
+.stat b{display:block;font-size:18px;color:var(--text);margin-top:2px}
+/* browser */
+.url{margin:12px 12px 10px;display:flex;gap:8px;align-items:center;font-size:12px;color:var(--sub)}
+.url .bar{flex:1;padding:7px 12px;border-radius:10px;background:var(--chip);font-family:Consolas,monospace;display:flex;align-items:center;gap:8px}
+.lock{width:8px;height:8px;border-radius:2px;background:var(--good)}
+.site{margin:0 12px 12px;flex:1;border-radius:14px;background:linear-gradient(160deg,#fbfaf7,#efedf7);color:#222;position:relative;overflow:hidden}
+.login{position:absolute;left:50%;top:50%;width:270px;margin:-150px 0 0 -135px;background:#fff;border-radius:16px;padding:24px;box-shadow:0 14px 40px rgba(60,40,120,.12)}
+.login h3{font-size:18px;margin-bottom:14px}
+.login .f{height:34px;border:1px solid #e3e1ea;border-radius:9px;margin-bottom:9px;padding:8px 10px;font-size:12.5px;color:#999}
+.login .ck{font-size:13px;display:flex;gap:7px;align-items:center;margin:6px 0 14px}
+.login .ck i{width:15px;height:15px;border-radius:4px;border:1.5px solid #bbb;display:inline-block}
+.login .bt{height:36px;background:#1d1b26;color:#fff;border-radius:9px;display:flex;align-items:center;justify-content:center;font-size:13px}
+.cur{position:absolute;width:22px;height:22px;z-index:3}
+.rip{position:absolute;width:40px;height:40px;margin:-20px 0 0 -20px;border-radius:50%;border:2px solid #8b7cf6}
+.toast{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);background:#2a1418;color:#ffb3bb;border:1px solid #ff8c9655;font-family:Consolas,monospace;font-size:12px;padding:8px 12px;border-radius:10px;white-space:nowrap}
+.ag{position:absolute;top:10px;right:10px;font-size:11px;background:linear-gradient(135deg,#7fe3f0,#b9a7ff);color:#14121f;font-weight:700;padding:4px 9px;border-radius:99px}
+/* diff */
+.dhead{margin:12px 12px 0;display:flex;align-items:center;gap:9px;font-size:13px;padding:10px 12px;border-radius:12px 12px 0 0;background:rgba(255,255,255,.04);border:1px solid var(--line)}
+.code{margin:0 12px;border:1px solid var(--line);border-top:none;border-radius:0 0 12px 12px;font-family:Consolas,monospace;font-size:12.3px;line-height:1.95;padding:8px 0;position:relative;overflow:hidden}
+.code div{padding:0 12px;white-space:pre;color:#d6d6e0;position:relative}
+.code .a{background:rgba(126,226,168,.10);box-shadow:inset 3px 0 0 #7ee2a8}.code .d{background:rgba(255,140,150,.10);box-shadow:inset 3px 0 0 #ff8c96}
+.code .n{display:inline-block;width:26px;color:var(--muted)}
+.k{color:#c9b5ff}.s{color:#9fe3c1}
+.tests{margin:12px;border-radius:12px;background:#0b0b11;border:1px solid var(--line);padding:10px 12px;font-family:Consolas,monospace;font-size:12px;line-height:1.8;color:var(--sub)}
+#cap{position:absolute;left:36px;bottom:8px;font-size:13px;color:#cfcfe0;font-weight:600}
+</style></head>
+<body>
+<div id="bg"><div class="blob" id="b1" style="width:600px;height:600px;background:#3b2a8a"></div><div class="blob" id="b2" style="width:560px;height:560px;background:#0c6a7a"></div><div class="blob" id="b3" style="width:420px;height:420px;background:#6a2a6a"></div></div>
+<div class="win">
+ <div class="title"><div class="brand"><svg id="logo" width="26" height="18"></svg>Kite</div><span style="color:var(--muted)">/</span><span>my-blog</span><span style="color:var(--muted)">/</span><span id="ttl">新对话</span><div class="sp"></div><span style="padding:4px 9px;border-radius:8px;background:var(--chip)">Ctrl K</span><span style="margin-left:14px">—</span><span style="margin-left:18px">▢</span><span style="margin-left:18px">✕</span></div>
+ <div class="main">
+  <div class="side">
+   <div class="nb"><span>＋ 新对话</span><small>Ctrl N</small></div>
+   <div class="proj"><span class="pj" style="background:linear-gradient(135deg,#7fe3f0,#b9a7ff)"></span>my-blog</div>
+   <div class="it on" id="cur"><span class="ring" id="sring"></span><span id="curname">新对话</span><small id="curs">现在</small></div>
+   <div class="it"><span style="width:8px;height:8px;border-radius:50%;background:var(--pink)"></span>加暗色模式<small>待审</small></div>
+   <div class="it"><span style="width:8px;height:8px;border-radius:50%;background:#3a3a4a"></span>重构评论组件<small>2h</small></div>
+   <div class="proj"><span class="pj" style="background:linear-gradient(135deg,#ffd27a,#ff9bd2)"></span>shop-api</div>
+   <div class="proj"><span class="pj" style="background:linear-gradient(135deg,#7ee2a8,#4d9bff)"></span>毕业设计</div>
+  </div>
+  <div class="chat">
+   <div class="thread">
+    <div class="welcome" id="wel"><h1>今天想一起做点什么？</h1><p>my-blog · main · DeepSeek V4 Pro</p>
+     <div class="sugg"><span>🐞 修一个 bug</span><span>✨ 加个新功能</span><span>🧪 补测试</span></div></div>
+    <div class="col" id="col">
+     <div class="u" id="um">登录页点了“记住我”之后会直接闪退，帮我查一下并修好</div>
+     <div class="ln" id="l0"><span class="ico" style="background:linear-gradient(135deg,#ff9bd2,#b9a7ff)"><svg viewBox="0 0 14 14"><path d="M7 1l1.6 3.9L12.5 6 8.6 7.6 7 12 5.4 7.6 1.5 6l3.9-1.1z" fill="#fff"/></svg></span><span id="l0t"></span></div>
+     <div class="ln" id="l1"><span class="ico" style="background:linear-gradient(135deg,#4d9bff,#7fe3f0)"><svg viewBox="0 0 14 14"><circle cx="6" cy="6" r="4" fill="none" stroke="#fff" stroke-width="2.2"/><path d="M9 9l3.5 3.5" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/></svg></span>读了 5 个文件，搜索了 2 次</div>
+     <div class="ln" id="l2"><span class="ico" style="background:linear-gradient(135deg,#7fe3f0,#4dd6c1)"><svg viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.5" fill="#fff"/><path d="M1.5 7h11M7 1.5c2 2 2 9 0 11M7 1.5c-2 2-2 9 0 11" stroke="#2bb3a3" stroke-width="1.2" fill="none"/></svg></span>打开浏览器 <code>localhost:5173</code> <span class="r" id="l2r">复现闪退</span></div>
+     <div class="ln" id="l3"><span class="ico" style="background:linear-gradient(135deg,#b9a7ff,#8b6cf0)"><svg viewBox="0 0 14 14"><path d="M2 12l1-3.5L9.5 2 12 4.5 5.5 11z" fill="#fff"/></svg></span>编辑 <code>remember.ts</code> <span class="g">+6</span> <span class="r">−2</span></div>
+     <div class="ln" id="l4"><span class="ico" style="background:linear-gradient(135deg,#7ee2a8,#3fbf7f)"><svg viewBox="0 0 14 14"><path d="M2 3l4 4-4 4" stroke="#fff" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/><rect x="7" y="10" width="5" height="2.4" rx="1" fill="#fff"/></svg></span>运行 <code>npm test</code> <span class="prog"><i id="pg"></i></span><span class="g" id="l4r"></span></div>
+     <div class="ans" id="ans"></div>
+     <div class="chg" id="chg"><span class="ft" style="background:#4d9bff;color:#fff">TS</span><span class="fi">remember.ts <span class="g">+6</span><span class="r">−2</span></span><span class="sp"></span><span class="b">撤销</span><span class="b">查看</span><span class="b w">✓ 提交</span></div>
+    </div>
+   </div>
+   <div class="cwrap"><svg id="pets"></svg>
+    <div class="pop" id="pop"><div class="ptop"><b>思考强度</b><div class="big" id="big"></div></div>
+     <div class="meter" id="meter"><svg id="mpet" width="44" height="28"></svg></div>
+     <div class="segs" id="segs"><div class="pill" id="spill"></div><span>低</span><span>中</span><span>高</span><span>极高</span></div>
+     <div class="pdesc" id="pdesc"></div></div>
+    <div class="comp" id="comp"><div class="ph" id="ph">描述你想做的事，@ 引用文件，/ 调用命令</div>
+     <div class="row"><span class="sel">＋</span><span class="sel"><span class="mdot"></span>DeepSeek V4 Pro<span class="dd">⌄</span></span><span class="sel" id="tchip"><svg id="tbars" width="18" height="14"></svg><span id="tlab">高</span></span><span class="send" id="send">↑</span></div></div>
+   </div>
+   <div class="foot"><span><b id="tps">—</b> tok/s</span><span>缓存 <b id="cache">0%</b></span><span style="display:flex;gap:6px;align-items:center"><svg class="cring" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.5" fill="none" stroke="#2a2a38" stroke-width="2.5"/><circle id="ctx" cx="7" cy="7" r="5.5" fill="none" stroke="#b9a7ff" stroke-width="2.5" stroke-dasharray="34.6" stroke-dashoffset="34.6" transform="rotate(-90 7 7)" stroke-linecap="round"/></svg><b id="ctxp">0%</b></span><span class="sp"></span><span>🛡 编辑自动 · 命令确认</span><span>⎇ main</span></div>
+  </div>
+  <div class="right">
+   <div class="tabs" id="tabs"><div class="tpill" id="tpill"></div>
+    <span class="tab" data-i="0"><span class="ti" style="background:linear-gradient(135deg,#ffd27a,#ffb35a)"><svg viewBox="0 0 12 12"><path d="M1 3h4l1 1h5v6H1z" fill="#3a2a10"/></svg></span>文件</span>
+    <span class="tab" data-i="1"><span class="ti" style="background:linear-gradient(135deg,#7fe3f0,#4dd6c1)"><svg viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.5" fill="#0d3a36"/></svg></span>浏览器</span>
+    <span class="tab" data-i="2"><span class="ti" style="background:linear-gradient(135deg,#b9a7ff,#8b6cf0)"><svg viewBox="0 0 12 12"><path d="M2 4h8M2 8h5" stroke="#1d1240" stroke-width="2" stroke-linecap="round"/></svg></span>改动 <span class="badge" id="badge">1</span></span>
+    <span class="tab" data-i="3"><span class="ti" style="background:linear-gradient(135deg,#7ee2a8,#3fbf7f)"><svg viewBox="0 0 12 12"><path d="M2 3l3 3-3 3" stroke="#0d3320" stroke-width="2" fill="none"/></svg></span>终端</span>
+   </div>
+   <div class="panes">
+    <div class="pane" id="p0">
+     <div class="stat"><div>文件<b>128</b></div><div>今日改动<b>+214</b></div><div>测试<b style="color:var(--good)">42 ✓</b></div></div>
+     <div class="fcard">
+      <div class="fr"><span class="fold"></span>src</div>
+      <div class="fr" style="padding-left:24px"><span class="fold"></span>auth</div>
+      <div class="fr on" id="frem" style="padding-left:40px"><span class="ft" style="background:#4d9bff;color:#fff">TS</span>remember.ts<span class="sp"></span><span id="fdot" style="width:7px;height:7px;border-radius:50%;background:var(--acc)"></span></div>
+      <div class="fr" style="padding-left:40px"><span class="ft" style="background:#4d9bff;color:#fff">TS</span>register.ts</div>
+      <div class="fr" style="padding-left:40px"><span class="ft" style="background:#61dafb">⚛</span>login.tsx</div>
+      <div class="fr" style="padding-left:24px"><span class="fold"></span>components</div>
+      <div class="fr"><span class="ft" style="background:#ffd27a">{ }</span>package.json</div>
+      <div class="fr"><span class="ft" style="background:#7ee2a8">MD</span>README.md</div>
+     </div></div>
+    <div class="pane" id="p1">
+     <div class="url"><span>←</span><span>↻</span><span class="bar"><span class="lock"></span>localhost:5173/login</span></div>
+     <div class="site" id="site"><span class="ag">🦀 Kite 正在操作</span>
+      <div class="login"><h3>欢迎回来 👋</h3><div class="f">you@mail.com</div><div class="f">••••••••</div><div class="ck" id="ck"><i id="cki"></i>记住我</div><div class="bt">登录</div></div>
+      <div class="rip" id="rip"></div>
+      <svg class="cur" id="cursor" viewBox="0 0 22 22"><path d="M3 2l15 8-6.5 1.6L9 18z" fill="#8b7cf6" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg>
+      <div class="toast" id="toast">✕ TypeError: Cannot read properties of null</div></div></div>
+    <div class="pane" id="p2">
+     <div class="dhead"><span class="ft" style="background:#4d9bff;color:#fff">TS</span>src/auth/remember.ts<span class="sp"></span><span class="g">+6</span><span class="r">−2</span></div>
+     <div class="code" id="code">
+<div><span class="n">10</span><span class="k">const</span> KEY = <span class="s">'remember'</span></div>
+<div><span class="n">11</span></div>
+<div><span class="n">12</span><span class="k">export function</span> loadRemembered() {</div>
+<div class="d" id="d1"><span class="n">13</span>  <span class="k">const</span> raw = localStorage.getItem(KEY)</div>
+<div class="d" id="d2"><span class="n">14</span>  <span class="k">return</span> JSON.parse(raw).user</div>
+<div class="a" id="a1"><span class="n">13</span>  <span class="k">const</span> raw = localStorage.getItem(KEY)</div>
+<div class="a" id="a2"><span class="n">14</span>  <span class="k">if</span> (!raw) <span class="k">return</span> null</div>
+<div class="a" id="a3"><span class="n">15</span>  <span class="k">try</span> {</div>
+<div class="a" id="a4"><span class="n">16</span>    <span class="k">return</span> JSON.parse(raw).user ?? null</div>
+<div class="a" id="a5"><span class="n">17</span>  } <span class="k">catch</span> { <span class="k">return</span> null }</div>
+<div><span class="n">18</span>}</div>
+     </div>
+     <div class="tests" id="tests"></div></div>
+   </div>
+  </div>
+ </div>
+</div>
+<div id="cap"></div>
+<script>
+const $=id=>document.getElementById(id);
+const cl=(x,a=0,b=1)=>Math.min(b,Math.max(a,x));
+const P=(t,a,b)=>cl((t-a)/(b-a));
+const eo=t=>1-Math.pow(1-t,3), eio=t=>t<.5?4*t*t*t:1-Math.pow(-2*t+2,3)/2;
+const back=t=>{const c=2.2;return 1+(c+1)*Math.pow(t-1,3)+c*Math.pow(t-1,2)};
+const spring=t=>t>=1?1:1-Math.exp(-6*t)*Math.cos(12*t);
+/* ---------- pixel pets (from user's reference) ---------- */
+const CRAB={c:'#d97757',d:'#2a1410'}, CAT={c:'#8b6cf0',d:'#1d1240'};
+function crab(f){ // f:{arm:-1..1 up offset L/R, leg:0/1, blink, sq}
+ const R=[];const put=(x,y,c)=>R.push([x,y,c]);
+ for(let y=0;y<5;y++)for(let x=2;x<10;x++)put(x,y,'c');
+ if(!f.blink){put(4,1,'d');put(7,1,'d')}else{put(4,1,'c');}
+ const la=2-(f.al||0), ra=2-(f.ar||0);
+ put(0,la,'c');put(1,la,'c');put(10,ra,'c');put(11,ra,'c');
+ const L=f.leg?[[2,4],[5,7]]:[[3,5],[6,8]];
+ [2,4,7,9].forEach((x,i)=>{const dx=(f.leg&&i%2)?0:0;put(x,5,'c');put(x,6,'c')});
+ if(f.leg){R.splice(R.length-8,8);[3,5,6,8].forEach(x=>{put(x,5,'c');put(x,6,'c')})}
+ return R;}
+function cat(f){
+ const R=[];const put=(x,y,c)=>R.push([x,y,c]);
+ put(0,0,'c');put(7,0,'c');put(0,1,'c');put(1,1,'c');put(6,1,'c');put(7,1,'c');
+ for(let y=2;y<6;y++)for(let x=0;x<8;x++)put(x,y,'c');
+ if(!f.blink){put(2,3,'d');put(5,3,'d')}
+ // tail
+ if(f.tail){put(8,4,'c');put(9,4,'c');put(9,3,'c');put(9,2,'c')}else{put(8,4,'c');put(9,4,'c');put(10,4,'c');put(10,3,'c')}
+ [1,3,4,6].forEach(x=>put(x,6,'c'));
+ return R;}
+function draw(R,pal,px,ox,oy,flip=false,w=12){return R.map(([x,y,c])=>{const xx=flip?(w-1-x):x;return `<rect x="${ox+xx*px}" y="${oy+y*px}" width="${px}" height="${px}" fill="${pal[c]}"/>`}).join('')}
+function heart(ox,oy,px,col){const h=[".X.X.","XXXXX","XXXXX",".XXX.","..X.."];let s='';h.forEach((r,y)=>[...r].forEach((c,x)=>{if(c==='X')s+=`<rect x="${ox+x*px}" y="${oy+y*px}" width="${px}" height="${px}" fill="${col}"/>`}));return s}
+/* ---------- timeline ---------- */
+const TXT='登录页点了“记住我”之后会直接闪退，帮我查一下并修好';
+const ANS='修好了 🎉 问题出在 <code>loadRemembered()</code>：第一次登录时还没有缓存，代码直接解析空值就崩了。现在没缓存会安全返回空，我也在浏览器里重新点了“记住我”，不再闪退。';
+const ANSplain=ANS.replace(/<[^>]+>/g,'');
+const LV=['低','中','高','极高'],DS=['秒回，适合小改动','又快又稳','想得更周全，大多数任务','火力全开，啃硬骨头'];
+function busyAt(t){return t>4.3&&t<10.4}
+window.setT=function(t){
+ // background blobs drift
+ $('b1').style.transform=`translate(${-80+Math.sin(t*.5)*60}px,${-120+Math.cos(t*.4)*40}px)`;
+ $('b2').style.transform=`translate(${980+Math.cos(t*.45)*70}px,${420+Math.sin(t*.5)*50}px)`;
+ $('b3').style.transform=`translate(${560+Math.sin(t*.35)*90}px,${-200+Math.cos(t*.3)*40}px)`;
+ const busy=busyAt(t);
+ /* ---- think popover 1.3-3.4 ---- */
+ const po=t<1.3?0:t<1.75?back(P(t,1.3,1.75)):t<3.2?1:1-eo(P(t,3.2,3.45));
+ $('pop').style.opacity=cl(po*1.3);$('pop').style.transform=`translateY(${(1-po)*14}px) scale(${.9+.1*po})`;$('pop').style.display=po<=0.001?'none':'block';
+ // level 2 -> 3 at 2.0-2.5
+ const lv=t<2.0?2:2+eio(P(t,2.0,2.5));
+ const li=Math.round(lv);
+ $('tchip').style.background=po>0.05?'rgba(185,167,255,.2)':'';
+ $('tlab').textContent=LV[li];
+ $('tbars').innerHTML=[0,1,2,3].map(i=>`<rect x="${i*4.5}" y="${12-(3+i*3)}" width="3" height="${3+i*3}" rx="1" fill="${i<=li?['#7fe3f0','#9fc8ff','#b9a7ff','#ff9bd2'][i]:'#3a3a4c'}"/>`).join('');
+ // big label flip
+ const fl=P(t,2.15,2.45);
+ $('big').innerHTML=`<div style="top:${-30*eo(fl)}px;opacity:${1-fl}">${LV[2]}</div><div style="top:${30-30*eo(fl)}px;opacity:${fl}">${LV[3]}</div>`;
+ // meter: 16 bars
+ const N=16, lit=(lv+1)*4; let mh='';
+ const cols=['#7fe3f0','#9fc8ff','#b9a7ff','#ff9bd2'];
+ for(let i=0;i<N;i++){const h=14+i*4.2+(i<lit?Math.sin(t*9-i*.6)*3*(lv/3):0);const on=i<lit;const g=i/(N-1);
+  const c=on?`linear-gradient(180deg,${cols[Math.min(3,Math.floor(g*4))]},${cols[Math.max(0,Math.floor(g*4)-1)]})`:'rgba(255,255,255,.07)';
+  mh+=`<i style="height:${h}px;background:${c};${on?`box-shadow:0 0 ${8+lv*4}px ${cols[Math.min(3,Math.floor(g*4))]}66`:''}"></i>`}
+ const meter=$('meter');meter.querySelectorAll('i').forEach(e=>e.remove());meter.insertAdjacentHTML('afterbegin',mh);
+ // pet on meter: cat sits on last lit bar, hops when changing
+ const bw=(360-5*15)/16+5; const lastX=(lit-1)*bw + 9 - 22; const lastH=14+(lit-1)*4.2;
+ const hop=t>2.0&&t<2.5?Math.sin(P(t,2.0,2.5)*Math.PI)*26:0;
+ $('mpet').style.left=lastX+'px';$('mpet').style.bottom=(lastH+hop-2)+'px';
+ $('mpet').innerHTML=draw(cat({tail:Math.floor(t*4)%2,blink:(t%2.2)<.12}),CAT,4,0,0,false,11);
+ $('spill').style.left=`calc(${lv*25}% + 3px)`;$('spill').style.width=`calc(25% - 6px)`;
+ [...$('segs').querySelectorAll('span')].forEach((s,i)=>s.style.color=i===li?'#fff':'');
+ $('pdesc').textContent=DS[li];
+ /* ---- composer typing 3.5-4.2 ---- */
+ const ty=P(t,3.5,4.15);const n=Math.floor(ty*TXT.length);
+ if(t<3.5) $('ph').innerHTML='描述你想做的事，@ 引用文件，/ 调用命令';
+ else if(t<4.3) $('ph').innerHTML=`<span class="typed">${TXT.slice(0,n)}</span><span class="caret" style="height:15px;width:2px"></span>`;
+ else $('ph').innerHTML=busy?'<span class="shim" style="background-position:'+(100-(t*60)%220)+'% 0">Kite 正在干活… 可以随时补充要求</span>':'提出后续要求…';
+ const sp=t>4.15&&t<4.4?1-.15*Math.sin(P(t,4.15,4.4)*Math.PI):1;
+ $('send').style.transform=`scale(${sp})`;
+ $('send').innerHTML=busy?'<span class="stop"></span>':'↑';
+ $('comp').style.borderColor=busy?`rgba(185,167,255,${.35+.2*Math.sin(t*4)})`:'';
+ $('comp').style.boxShadow=busy?`0 10px 40px rgba(0,0,0,.4),0 0 ${24+10*Math.sin(t*4)}px rgba(185,167,255,.18)`:'';
+ /* ---- welcome out, thread in ---- */
+ const wo=P(t,4.2,4.6);$('wel').style.opacity=1-wo;$('wel').style.transform=`translateY(${-30*eo(wo)}px) scale(${1-.04*wo})`;
+ $('ttl').textContent=t<4.3?'新对话':'修复登录页闪退';$('curname').textContent=t<4.3?'新对话':'修复登录页闪退';
+ $('sring').style.transform=`rotate(${t*400}deg)`;$('sring').style.opacity=busy?1:0;
+ $('curs').textContent=busy?'运行中':'现在';
+ const appear=(id,at,dy=14)=>{const p=eo(P(t,at,at+.35));$(id).style.opacity=p;$(id).style.transform=`translateY(${(1-p)*dy}px)`;};
+ // user message flies from composer
+ { const p=P(t,4.25,4.75);const e=back(p);$('um').style.opacity=p>0?1:0;$('um').style.transform=`translateY(${(1-e)*420}px) scale(${.85+.15*e})`;}
+ // think line
+ appear('l0',4.75);
+ const th=t<6.0?`<span class="shim" style="background-position:${100-(t*70)%220}% 0">思考中 ${Math.max(1,Math.floor((t-4.75)*3))} 秒…</span>`:'思考了 4 秒 <span style="color:var(--muted)">›</span>';
+ $('l0t').innerHTML=th;
+ appear('l1',5.6);appear('l2',6.3);appear('l3',7.6);appear('l4',8.2);
+ $('l2r').style.opacity=P(t,7.0,7.3);
+ $('pg').style.width=(eio(P(t,8.3,9.2))*100)+'%';$('l4r').textContent=t>9.2?'42 项通过':'';
+ [...document.querySelectorAll('.ico')].forEach((e,i)=>{const at=[4.75,5.6,6.3,7.6,8.2][i];const p=P(t,at,at+.45);e.style.transform=`scale(${p<=0?0:spring(p*1.6)}) rotate(${(1-cl(p*1.5))*-30}deg)`});
+ // answer stream 9.3-10.4
+ const ap=P(t,9.3,10.4);
+ if(ap<=0)$('ans').innerHTML='';
+ else{ // reveal by plain char count while keeping html
+  const k=Math.floor(ap*ANSplain.length);let out='',c=0,i=0;while(i<ANS.length&&c<k){if(ANS[i]==='<'){const j=ANS.indexOf('>',i);out+=ANS.slice(i,j+1);i=j+1}else{out+=ANS[i];i++;c++}}
+  if(out.split('<code>').length>out.split('</code>').length)out+='</code>';
+  $('ans').innerHTML=out+(ap<1||Math.floor(t*3)%2?'<span class="caret"></span>':'');}
+ appear('chg',10.45,18);
+ const cs=P(t,10.45,10.8);$('chg').style.boxShadow=cs>0&&cs<1?`0 0 0 ${3*(1-cs)}px rgba(185,167,255,.4)`:'';
+ // scroll thread up as it grows
+ const sc=eio(P(t,8.6,10.6))*90;$('col').style.top=(20-sc)+'px';
+ /* ---- footer stats ---- */
+ $('tps').textContent=busy?(98+Math.round(Math.sin(t*7)*12+Math.sin(t*3.1)*6)).toFixed(0):(t>10.4?'109.7':'—');
+ $('cache').textContent=t<4.3?'0%':Math.min(86,Math.round((t-4.3)*16))+'%';
+ const cp=t<4.3?0:Math.min(.07,(t-4.3)*.012);$('ctx').setAttribute('stroke-dashoffset',34.6*(1-cp*6));$('ctxp').textContent=Math.round(cp*100)+'%';
+ /* ---- right panel: tab switching ---- */
+ const tabT=[[0,0],[6.3,1],[7.6,2]];let tab=0,tp=1,prev=0;for(const [at,i] of tabT){if(t>=at){prev=tab;tab=i;tp=P(t,at,at+.35)}}
+ const tabs=[...document.querySelectorAll('.tab')];
+ const r0=tabs[prev].offsetLeft,w0=tabs[prev].offsetWidth,r1=tabs[tab].offsetLeft,w1=tabs[tab].offsetWidth;const e=back(tp);
+ $('tpill').style.left=(r0+(r1-r0)*e)+'px';$('tpill').style.width=(w0+(w1-w0)*eo(tp))+'px';
+ tabs.forEach((x,i)=>x.style.color=i===tab?'var(--text)':'');
+ for(let i=0;i<3;i++){const p=$('p'+i);let o=0,dx=0;if(i===tab){o=eo(tp);dx=(1-eo(tp))*40}else if(i===prev&&tp<1){o=1-tp;dx=-tp*40}p.style.opacity=o;p.style.transform=`translateX(${dx}px)`}
+ $('badge').style.transform=`scale(${t<7.6?0:spring(P(t,7.6,8.2)*1.6)})`;
+ $('fdot').style.opacity=t>7.6?1:0;
+ // browser: cursor path
+ const c0=[380,360],c1=[150,262],c2=[150,262];
+ const mp=eio(P(t,6.5,6.95));let cx=c0[0]+(c1[0]-c0[0])*mp,cy=c0[1]+(c1[1]-c0[1])*mp;
+ $('cursor').style.left=cx+'px';$('cursor').style.top=cy+'px';
+ const click=P(t,6.95,7.35);$('cursor').style.transform=`scale(${t>6.95&&t<7.1?.8:1})`;
+ $('rip').style.left=(cx+3)+'px';$('rip').style.top=(cy+3)+'px';$('rip').style.opacity=click>0&&click<1?1-click:0;$('rip').style.transform=`scale(${.3+click*1.4})`;
+ $('cki').style.background=t>7.0?'#8b7cf6':'';$('cki').style.borderColor=t>7.0?'#8b7cf6':'';
+ const to=P(t,7.05,7.3);$('toast').style.opacity=to;$('toast').style.transform=`translateX(-50%) translateY(${(1-back(to))*20}px)`;
+ $('site').style.transform=t>7.05&&t<7.35?`translateX(${Math.sin(t*90)*3}px)`:'';
+ // diff lines animate
+ ['d1','d2'].forEach((id,i)=>{const p=P(t,7.8+i*.08,8.1+i*.08);$(id).style.opacity=1-.45*p});
+ ['a1','a2','a3','a4','a5'].forEach((id,i)=>{const p=eo(P(t,7.9+i*.1,8.25+i*.1));$(id).style.opacity=p;$(id).style.transform=`translateX(${(1-p)*-24}px)`});
+ const tl=['$ npm test','<span class="g">✓</span> auth/remember.test.ts <span style="color:var(--muted)">(4)</span>','<span class="g">✓</span> auth/login.test.ts <span style="color:var(--muted)">(11)</span>','<span class="g">✓</span> 其余 27 项','<b class="g">42 passed</b> · 1.8s'];
+ $('tests').innerHTML=tl.slice(0,Math.floor(P(t,8.3,9.3)*tl.length+(t>8.3?1:0))).join('<br>');
+ $('tests').style.opacity=t>8.3?1:0;
+ /* ---- pets on composer ---- */
+ let crabX, crabY=0, crabF={blink:(t%2.7)<.13}, catF={blink:((t+1.1)%3.1)<.13,tail:Math.floor(t*2)%2}, catY=0, extra='';
+ // walk in 0-1.1 from left
+ const wk=eo(P(t,0,1.1)); crabX=-260+(260)*wk; if(t<1.1){crabF.leg=Math.floor(t*10)%2;crabY=-Math.abs(Math.sin(t*20))*3}
+ if(t>=1.1&&t<1.4){crabY=-Math.sin(P(t,1.1,1.4)*Math.PI)*8}
+ if(!busy&&t>1.4&&t<4.3){crabY=Math.sin(t*3)>0.85?-2:0;crabF.al=Math.sin(t*2)>.9?1:0}
+ if(busy){ // typing
+  const k=Math.floor(t*12)%2;crabF.al=k?1:0;crabF.ar=k?0:1;crabY=-(Math.floor(t*12)%2)*2;
+  catF.tail=Math.floor(t*8)%2;catY=-(Math.floor(t*6)%2)*2;
+  // "..." bubble
+  const d=Math.floor(t*4)%4;let bub=`<rect x="10" y="0" width="34" height="16" rx="3" fill="#2a2840" stroke="#b9a7ff" stroke-width="1"/>`;
+  for(let i=0;i<3;i++)bub+=`<rect x="${16+i*8}" y="${6-(i===d?2:0)}" width="4" height="4" fill="${i<d||i===d?'#e8e4ff':'#5a5670'}"/>`;
+  extra+=bub;
+  // thinking sparkle above cat when thinking
+  if(t<6.0)extra+=`<rect x="${118+Math.sin(t*6)*3}" y="${4}" width="3" height="3" fill="#ff9bd2"/><rect x="${128}" y="${8+Math.sin(t*5)*2}" width="2" height="2" fill="#7fe3f0"/>`;
+ }
+ // celebrate 10.4-11.4
+ if(t>10.4&&t<11.5){const p=P(t,10.4,11.0);const j=Math.sin(Math.min(1,p)*Math.PI);crabY=-j*14;catY=-Math.sin(cl(P(t,10.55,11.15))*Math.PI)*14;crabF.al=1;crabF.ar=1;
+  const hp=P(t,10.5,11.5);extra+=`<g opacity="${1-hp}">${heart(70,18-hp*18,3,'#ff9bd2')}</g>`;}
+ // cat peeks in at 0.6-1.2
+ const cp2=eo(P(t,.6,1.2));catY+= (1-cp2)*30;
+ const crabS=draw(crab(crabF),CRAB,4,60+crabX,32+crabY);
+ const catS=`<g opacity="${cp2}">${draw(cat(catF),CAT,4,118,32+catY,false,11)}</g>`;
+ $('pets').innerHTML=extra+crabS+catS;
+ $('pets').setAttribute('viewBox','0 0 200 60');
+ // logo
+ $('logo').innerHTML=draw(crab({blink:(t%2.7)<.13}),CRAB,1.5,0,2)+draw(cat({tail:1}),CAT,1.5,19,2,false,11);
+ $('cap').textContent='';
+};
+setT(0);
+</script></body></html>

@@ -1,0 +1,41 @@
+{
+ "which": "after",
+ "rate": 4.0,
+ "win_ms": 3000,
+ "idle_welcome": {
+  "fps": 60,
+  "p95_ms": 16.7,
+  "max_ms": 16.8,
+  "main_busy_pct": 10.1
+ },
+ "settings_open_close_every_400ms": {
+  "fps": 50.1,
+  "p95_ms": 33.4,
+  "max_ms": 99.9,
+  "main_busy_pct": 66.1
+ },
+ "settings_idle": {
+  "fps": 59.7,
+  "p95_ms": 16.8,
+  "max_ms": 33.3,
+  "main_busy_pct": 15.4
+ },
+ "section_switch_every_300ms": {
+  "fps": 55.0,
+  "p95_ms": 16.8,
+  "max_ms": 100.1,
+  "main_busy_pct": 44.5
+ },
+ "search_typing_every_300ms": {
+  "fps": 58.7,
+  "p95_ms": 16.7,
+  "max_ms": 33.3,
+  "main_busy_pct": 33.0
+ },
+ "idle_after": {
+  "fps": 60.0,
+  "p95_ms": 16.7,
+  "max_ms": 16.8,
+  "main_busy_pct": 12.1
+ }
+}

@@ -1,0 +1,164 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+:root{--line:rgba(255,255,255,.07);--line2:rgba(255,255,255,.13);--chip:rgba(255,255,255,.055);--text:#ececf1;--sub:#a4a4b3;--muted:#6f6f7d;--acc:#b9a7ff;--acc2:#7fe3f0;--good:#7ee2a8;--bad:#ff8c96}
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:1440px;height:900px;font-family:"Segoe UI","WenQuanYi Zen Hei",sans-serif;overflow:hidden;color:var(--text);
+background:radial-gradient(circle at 15% 15%,#2d2560 0,transparent 42%),radial-gradient(circle at 90% 85%,#0e4a5a 0,transparent 45%),radial-gradient(circle at 60% 10%,#1b2b55 0,transparent 35%),#09090f}
+.win{position:absolute;inset:32px 40px 40px;border-radius:16px;overflow:hidden;display:flex;flex-direction:column;background:rgba(18,18,26,.74);border:1px solid var(--line2);box-shadow:0 40px 100px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.06)}
+.title{height:42px;display:flex;align-items:center;padding:0 14px;gap:10px;border-bottom:1px solid var(--line);font-size:13px;color:var(--sub)}
+.brand{display:flex;align-items:center;gap:8px;color:var(--text);font-weight:600}
+.sp{flex:1}
+.ctl span{display:inline-block;width:34px;text-align:center}
+.main{flex:1;display:flex;min-height:0}
+/* sidebar */
+.side{width:232px;border-right:1px solid var(--line);padding:12px 8px;display:flex;flex-direction:column;gap:2px;background:rgba(255,255,255,.015)}
+.nb{margin:0 4px 10px;padding:8px 11px;border-radius:9px;background:var(--chip);border:1px solid var(--line2);font-size:13px;display:flex;justify-content:space-between}
+.nb span:last-child{color:var(--muted);font-size:12px}
+.proj{font-size:12px;color:var(--sub);padding:12px 10px 5px;display:flex;gap:6px;align-items:center}
+.it{padding:7px 10px;border-radius:8px;font-size:13px;color:var(--sub);display:flex;align-items:center;gap:8px}
+.it.on{background:var(--chip);color:var(--text)}
+.it small{margin-left:auto;color:var(--muted);font-size:11px}
+.spin{width:10px;height:10px;border-radius:50%;border:1.6px solid var(--acc);border-right-color:transparent}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--acc2)}
+/* chat */
+.chat{flex:1;display:flex;flex-direction:column;min-width:0}
+.thread{flex:1;padding:22px 0 0;overflow:hidden}
+.col{max-width:640px;margin:0 auto;padding:0 30px;display:flex;flex-direction:column;gap:14px}
+.u{align-self:flex-end;max-width:78%;padding:10px 14px;border-radius:14px;background:rgba(255,255,255,.075);font-size:14px;line-height:1.6}
+.meta{font-size:13px;color:var(--muted);display:flex;align-items:center;gap:6px}
+.meta b{font-weight:400;color:var(--sub)}
+.act{display:flex;flex-direction:column;gap:7px;padding-left:2px}
+.ln{font-size:13px;color:var(--sub);display:flex;align-items:center;gap:8px}
+.ln .ic{width:16px;color:var(--muted);text-align:center;font-size:12px}
+.ln code{font-family:Consolas,monospace;font-size:12.5px;color:var(--text);background:var(--chip);padding:1px 6px;border-radius:5px}
+.ln .g{color:var(--good)} .ln .r{color:var(--bad)}
+.p{font-size:14.5px;line-height:1.75;color:var(--text)}
+.p code{font-family:Consolas,monospace;font-size:13px;background:var(--chip);padding:1px 6px;border-radius:5px;color:#d9d2ff}
+.chg{display:flex;align-items:center;gap:10px;border:1px solid var(--line);border-radius:10px;padding:9px 12px;font-size:13px;color:var(--sub)}
+.chg .sp{flex:1}
+.chg .b{padding:4px 10px;border-radius:7px;background:var(--chip);color:var(--text);font-size:12px}
+.chg .b.w{background:#f2f2f7;color:#111}
+.live{font-size:13px;background:linear-gradient(90deg,#6f6f7d 0%,#e8e4ff 45%,#6f6f7d 70%);-webkit-background-clip:text;color:transparent}
+/* composer */
+.comp{margin:10px 22px 18px;border-radius:18px;border:1px solid var(--line2);background:rgba(255,255,255,.04);padding:12px 12px 9px 16px;box-shadow:0 10px 40px rgba(0,0,0,.35)}
+.comp .ph{font-size:14px;color:var(--muted);height:38px}
+.row{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--sub)}
+.sel{padding:5px 9px;border-radius:8px;display:flex;align-items:center;gap:5px}
+.sel:hover,.sel.h{background:var(--chip)}
+.sel .c{color:var(--muted);font-size:10px}
+.ib{width:30px;height:30px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:var(--sub)}
+.send{width:32px;height:32px;border-radius:50%;background:#f2f2f7;color:#111;display:flex;align-items:center;justify-content:center;font-weight:700}
+.under{margin:-10px 22px 14px;display:flex;gap:14px;font-size:12px;color:var(--muted);padding:0 6px}
+/* model menu */
+.menu{position:absolute;width:270px;border-radius:12px;background:rgba(30,30,42,.96);border:1px solid var(--line2);box-shadow:0 20px 50px rgba(0,0,0,.5);padding:6px;font-size:13px}
+.menu .h{font-size:11px;color:var(--muted);padding:8px 10px 4px}
+.menu .o{padding:7px 10px;border-radius:7px;display:flex;justify-content:space-between;color:var(--sub)}
+.menu .o.on{background:var(--chip);color:var(--text)}
+.menu .o small{color:var(--muted)}
+/* right panel */
+.right{width:470px;border-left:1px solid var(--line);display:flex;flex-direction:column;background:rgba(255,255,255,.012)}
+.tabs{display:flex;gap:2px;padding:8px 10px;border-bottom:1px solid var(--line);font-size:12.5px;align-items:center}
+.tabs span{padding:5px 10px;border-radius:7px;color:var(--muted);display:flex;gap:6px;align-items:center}
+.tabs span.on{background:var(--chip);color:var(--text)}
+.tabs .sp{flex:1}
+.pane{flex:1;display:none;flex-direction:column;min-height:0}
+.show{display:flex}
+/* browser */
+.url{margin:10px 12px;display:flex;gap:8px;align-items:center;font-size:12px;color:var(--sub)}
+.url .bar{flex:1;padding:6px 10px;border-radius:8px;background:var(--chip);font-family:Consolas,monospace}
+.site{margin:0 12px 12px;flex:1;border-radius:10px;background:#f6f5f2;color:#222;display:flex;align-items:center;justify-content:center;position:relative;overflow:hidden}
+.login{width:280px;background:#fff;border-radius:14px;padding:26px;box-shadow:0 10px 30px rgba(0,0,0,.08)}
+.login h3{font-size:19px;margin-bottom:16px}
+.login .f{height:36px;border:1px solid #ddd;border-radius:8px;margin-bottom:10px;padding:8px 10px;font-size:13px;color:#999}
+.login .ck{font-size:13px;display:flex;gap:6px;align-items:center;margin:4px 0 14px;outline:2px solid #8b7cf6;outline-offset:4px;border-radius:4px;width:max-content}
+.login .bt{height:36px;background:#222;color:#fff;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:13px}
+.cursor{position:absolute;left:150px;top:395px;font-size:20px}
+.agentTag{position:absolute;top:10px;right:10px;font-size:11px;background:#8b7cf6;color:#fff;padding:3px 8px;border-radius:99px}
+/* files */
+.ftree{display:flex;flex:1;min-height:0}
+.tree{width:150px;font-size:12px;border-right:1px solid var(--line);padding:10px 6px;font-size:12.5px;color:var(--sub)}
+.tree div{padding:4px 8px;border-radius:6px;white-space:nowrap}
+.tree .on{background:var(--chip);color:var(--text)}
+.tree .m{color:#e8c77a}
+.code{flex:1;font-family:Consolas,monospace;font-size:12px;line-height:1.8;padding:10px 0}
+.code div{padding:0 12px;white-space:pre;color:#d6d6e0}
+.code .a{background:rgba(126,226,168,.09)} .code .d{background:rgba(255,140,150,.09)}
+.code .n{display:inline-block;width:26px;color:var(--muted)}
+.k{color:#c4a7ff}.s{color:#9fe3c1}
+.tag{position:absolute;left:40px;bottom:12px;color:#c8c8d8;font-size:13px;font-weight:600}
+</style></head>
+<body>
+<div class="win">
+ <div class="title"><div class="brand"><svg width="20" height="20" viewBox="0 0 22 22" class="mascot"></svg>Kite</div><span style="color:var(--muted)">/</span><span>my-blog</span><span style="color:var(--muted)">/</span><span>修复登录页闪退</span><div class="sp"></div><span>Ctrl K</span><div class="ctl"><span>—</span><span>▢</span><span>✕</span></div></div>
+ <div class="main">
+  <div class="side">
+   <div class="nb"><span>＋ 新对话</span><span>Ctrl N</span></div>
+   <div class="proj">▾ my-blog</div>
+   <div class="it on"><span class="spin"></span>修复登录页闪退<small>现在</small></div>
+   <div class="it"><span class="dot"></span>加暗色模式<small>待审</small></div>
+   <div class="it" style="padding-left:24px">重构评论组件<small>2h</small></div>
+   <div class="proj">▸ shop-api</div>
+   <div class="proj">▸ 毕业设计</div>
+   <div class="sp"></div>
+   <div class="it">⚙ 设置</div>
+  </div>
+  <div class="chat">
+   <div class="thread"><div class="col">
+    <div class="u">登录页点了“记住我”之后会直接闪退，帮我查一下并修好</div>
+    <div class="meta">✦ <b>思考了 6 秒</b> ›</div>
+    <div class="act">
+     <div class="ln"><span class="ic">◎</span>浏览了 5 个文件，搜索了 2 次 ›</div>
+     <div class="ln"><span class="ic">◐</span>在浏览器打开 <code>localhost:5173/login</code>，复现了闪退</div>
+     <div class="ln"><span class="ic">✎</span>编辑 <code>remember.ts</code> <span class="g">+6</span> <span class="r">−2</span></div>
+     <div class="ln"><span class="ic">›_</span>运行 <code>npm test</code> · <span class="g">42 项通过</span></div>
+    </div>
+    <div class="p">修好了。问题出在 <code>loadRemembered()</code>：第一次登录时本地还没有缓存，代码直接去解析空值就崩了。现在没缓存时会安全地返回空，我也在浏览器里重新点了一遍“记住我”，不再闪退。</div>
+    <div class="chg"><span>1 个文件已更改</span><span class="g" style="color:var(--good)">+6</span><span style="color:var(--bad)">−2</span><span class="sp"></span><span class="b">撤销</span><span class="b">查看</span><span class="b w">提交</span></div>
+    <div class="u">顺便看看注册页有没有一样的问题</div>
+    <div class="live">正在检查 src/auth/register.ts …</div>
+   </div></div>
+   <div class="comp"><div class="ph">提出后续要求…</div>
+    <div class="row"><span class="ib">＋</span><span class="sel h" id="msel">DeepSeek V4 Pro <span class="c">⌄</span></span><span class="sel">思考 · 高 <span class="c">⌄</span></span><span class="sp" style="flex:1"></span><span class="ib">🎙</span><span class="send">↑</span></div></div>
+   <div class="under"><span>💻 本地</span><span>🛡 编辑自动批准 · 命令需确认</span><span style="margin-left:auto">⎇ main</span></div>
+  </div>
+  <div class="right">
+   <div class="tabs"><span data-t="diff">改动 <small style="color:var(--muted)">1</small></span><span data-t="files">文件</span><span data-t="web">浏览器</span><span data-t="term">终端</span><span class="sp"></span><span>⤢</span></div>
+   <div class="pane" id="web">
+    <div class="url"><span>←</span><span>↻</span><span class="bar">localhost:5173/login</span></div>
+    <div class="site"><span class="agentTag">Kite 正在操作</span>
+     <div class="login"><h3>登录 my-blog</h3><div class="f">邮箱</div><div class="f">密码</div><div class="ck">☑ 记住我</div><div class="bt">登录</div></div>
+     <div class="cursor">➤</div></div>
+   </div>
+   <div class="pane" id="files"><div class="ftree">
+    <div class="tree"><div>▾ src</div><div style="padding-left:16px">▾ auth</div><div class="on m" style="padding-left:28px">remember.ts ●</div><div style="padding-left:28px">register.ts</div><div style="padding-left:28px">login.tsx</div><div style="padding-left:16px">▸ components</div><div style="padding-left:16px">▸ pages</div><div>package.json</div></div>
+    <div class="code">
+<div><span class="n">10</span><span class="k">const</span> KEY = <span class="s">'remember'</span></div>
+<div><span class="n">11</span></div>
+<div><span class="n">12</span><span class="k">export function</span> loadRemembered() {</div>
+<div class="d"><span class="n">13</span>  <span class="k">return</span> JSON.parse(raw).user</div>
+<div class="a"><span class="n">13</span>  <span class="k">const</span> raw = localStorage.getItem(KEY)</div>
+<div class="a"><span class="n">14</span>  <span class="k">if</span> (!raw) <span class="k">return</span> null</div>
+<div class="a"><span class="n">15</span>  <span class="k">try</span> { <span class="k">return</span> JSON.parse(raw).user ?? null }</div>
+<div class="a"><span class="n">16</span>  <span class="k">catch</span> { <span class="k">return</span> null }</div>
+<div><span class="n">17</span>}</div>
+    </div></div></div>
+  </div>
+ </div>
+</div>
+<div class="menu" id="menu" style="display:none;left:344px;bottom:128px">
+ <div class="h">DeepSeek</div><div class="o on">DeepSeek V4 Pro <small>✓</small></div><div class="o">DeepSeek Flash <small>快</small></div>
+ <div class="h">OpenCode Go</div><div class="o">Kimi K2 <small></small></div><div class="o">GLM <small></small></div>
+ <div class="h">中转站 · 我的</div><div class="o">Claude Sonnet <small>中转</small></div><div class="o">GPT <small>中转</small></div>
+ <div class="o" style="color:var(--muted)">＋ 添加模型服务…</div></div>
+<div class="tag" id="tag"></div>
+<script>
+const q=new URLSearchParams(location.search),tab=q.get('tab')||'web';
+document.getElementById(tab).classList.add('show');
+document.querySelector(`[data-t="${tab}"]`).classList.add('on');
+if(q.get('menu')) document.getElementById('menu').style.display='block';
+document.getElementById('tag').textContent=q.get('label')||'';
+const px=["..XXXX..",".XXXXXX.","XX.XX.XX","XXXXXXXX","XXXXXXXX",".X.XX.X.","X..XX..X"];
+document.querySelectorAll('.mascot').forEach(el=>{let s='';px.forEach((r,y)=>[...r].forEach((c,x)=>{if(c==='X')s+=`<rect x="${3+x*2}" y="${4+y*2}" width="2" height="2" fill="${y<3?'#7fe3f0':'#b9a7ff'}"/>`}));el.innerHTML=s});
+</script>
+</body></html>

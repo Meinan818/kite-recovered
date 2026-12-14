@@ -1,0 +1,49 @@
+{
+ "which": "before",
+ "rate": 1.0,
+ "win_ms": 3000,
+ "idle_welcome": {
+  "fps": 2.1,
+  "p95_ms": 516.6,
+  "max_ms": 516.6,
+  "main_busy_pct": 5.4,
+  "script_pct": 3.3
+ },
+ "thinking": {
+  "fps": 1.6,
+  "p95_ms": 700,
+  "max_ms": 700,
+  "main_busy_pct": 5.3,
+  "script_pct": 3.7
+ },
+ "streaming_answer": {
+  "fps": 1.6,
+  "p95_ms": 683.4,
+  "max_ms": 683.4,
+  "main_busy_pct": 5.2,
+  "script_pct": 3.4
+ },
+ "idle_after_turn": {
+  "fps": 1.6,
+  "p95_ms": 616.6,
+  "max_ms": 616.6,
+  "main_busy_pct": 3.1,
+  "script_pct": 2.5
+ },
+ "inventory": {
+  "backdrop_filter_elems": 3,
+  "filter_elems": 5,
+  "canvases": [
+   " 26x12",
+   "hz 1208x854",
+   "ambient 1060x399",
+   "petstage 450x120",
+   " 14x79",
+   " 18x12",
+   " 780x99",
+   " 812x131",
+   "ag-cs-snow-shed-cv 812x112"
+  ],
+  "dom": 221
+ }
+}

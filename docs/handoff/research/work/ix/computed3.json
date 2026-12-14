@@ -1,0 +1,66 @@
+{
+ "toast": {
+  ".toast": {
+   "font": "12.5px/normal",
+   "weight": "400",
+   "color": "rgb(238, 238, 241)",
+   "bg": "rgb(28, 28, 31)",
+   "radius": "11px",
+   "pad": "8px 14px 8px 11px",
+   "h": 35,
+   "w": 429,
+   "gap": "8px",
+   "transition": "all",
+   "anim": "none 0s",
+   "border": "1px solid rgb(38, 38, 42)",
+   "shadow": "rgba(0, 0, 0, 0.35) 0px 8px 24px 0px"
+  }
+ },
+ "accessmenu": {
+  ".accessmenu": {
+   "font": "12px/normal",
+   "weight": "400",
+   "color": "rgb(143, 143, 154)",
+   "bg": "rgb(28, 28, 31)",
+   "radius": "10px",
+   "pad": "4px",
+   "h": 222,
+   "w": 340,
+   "gap": "normal",
+   "transition": "all",
+   "anim": "none 0s",
+   "border": "1px solid rgb(38, 38, 42)",
+   "shadow": "rgba(0, 0, 0, 0.35) 0px 8px 24px 0px"
+  },
+  ".accessmenu button": {
+   "font": "13px/normal",
+   "weight": "400",
+   "color": "rgb(238, 238, 241)",
+   "bg": "rgba(0, 0, 0, 0)",
+   "radius": "7px",
+   "pad": "7px 10px",
+   "h": 49,
+   "w": 330,
+   "gap": "normal",
+   "transition": "all",
+   "anim": "none 0s",
+   "border": "0px none rgb(238, 238, 241)",
+   "shadow": "none"
+  },
+  ".accessmenu button small": {
+   "font": "11.5px/normal",
+   "weight": "400",
+   "color": "rgb(143, 143, 154)",
+   "bg": "rgba(0, 0, 0, 0)",
+   "radius": "0px",
+   "pad": "0px",
+   "h": 16,
+   "w": 310,
+   "gap": "normal",
+   "transition": "all",
+   "anim": "none 0s",
+   "border": "0px none rgb(143, 143, 154)",
+   "shadow": "none"
+  }
+ }
+}

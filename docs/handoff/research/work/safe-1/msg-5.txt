@@ -1,0 +1,6 @@
+safe-1：修 Windows CI 上 Codex 受限令牌沙箱拒绝执行——发给 codex 的工作目录展开成真实长路径；KITE_OS_SANDBOX_WRITABLE 按平台分隔符切
+
+- CI run 49153809227 暴露：codex 0.177.3 unelevated 沙箱在 workspace-write 下报 "cannot enforce split writable root sets directly; refusing to run unsandboxed"（codex-rs/sandboxing/src/windows.rs：按配置算的可写根与按 canonicalize 算的可写根逐一比对）。CI 的 %TEMP% 是 8.3 短名 C:\Users\RUNNER~1\…，两边一短一长对不上。用户名超过 8 个字符的真机、从短名路径打开的工作区都会中招
+- server：codexCwd() 用 realpathSync.native 把 thread/start / thread/resume 的 cwd 展开成长路径（不存在就原样）；+1 测试
+- 测试：codex-host e2e / sandbox 测试的临时目录也用长路径；sandbox 测试在 Windows 上额外用短名路径跑一次只记录结果（佐证原因，不判对错）
+- tools：KITE_OS_SANDBOX_WRITABLE 按 path.delimiter 切（Windows 上 C:\ 被冒号切断，CI 红的第三条）

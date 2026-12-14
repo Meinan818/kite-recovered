@@ -1,0 +1,581 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Kite v4 · 像素 × 玻璃</title>
+<style>
+/* ========== 设计 token：全部颜色/尺寸集中在这里 ========== */
+:root{
+  --bg:#08080a;
+  --glass:rgba(20,20,24,.62);
+  --glass-2:rgba(255,255,255,.035);
+  --line:rgba(255,255,255,.07);
+  --line-2:rgba(255,255,255,.12);
+  --t1:#ededf0;          /* 主文字 */
+  --t2:#a1a1aa;          /* 次文字 */
+  --t3:#62626b;          /* 弱文字 */
+  --accent:#e0825f;      /* 唯一点缀色：螃蟹橙 */
+  --crab:#d97757;
+  --cat:#8b6cf0;
+  --add:#7cc79a; --del:#e07a7a;
+  --r:14px;
+  --sans:"Inter","Noto Sans CJK SC","PingFang SC",system-ui,sans-serif;
+  --mono:"JetBrains Mono","DejaVu Sans Mono",monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1440px;height:900px;overflow:hidden;background:var(--bg);font-family:var(--sans);color:var(--t1);-webkit-font-smoothing:antialiased}
+
+/* 背景：极淡的光晕，给玻璃一点东西可透 */
+.aura{position:absolute;border-radius:50%;filter:blur(120px);opacity:.5}
+#a1{width:700px;height:500px;left:-120px;top:-260px;background:#2a2340}
+#a2{width:600px;height:520px;right:-160px;bottom:-280px;background:#3a2219}
+#a3{width:500px;height:400px;left:520px;top:620px;background:#14232a;opacity:.35}
+
+.win{position:absolute;inset:28px 36px;border-radius:18px;background:var(--glass);border:1px solid var(--line);
+  backdrop-filter:blur(40px) saturate(140%);box-shadow:0 40px 120px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.05);
+  display:grid;grid-template-columns:232px 1fr 452px;grid-template-rows:44px 1fr;overflow:hidden}
+
+/* 标题栏 */
+.title{grid-column:1/-1;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid var(--line);font-size:13px;color:var(--t2)}
+.title .brand{display:flex;align-items:center;gap:8px;color:var(--t1);font-weight:600;letter-spacing:.2px}
+.title .sep{color:var(--t3)}
+.title .grow{flex:1}
+.kbd{font:11px var(--mono);color:var(--t3);border:1px solid var(--line);border-radius:6px;padding:2px 6px}
+.wc{width:10px;height:10px;border-radius:50%;background:rgba(255,255,255,.1);margin-left:8px}
+
+/* 左栏 */
+.side{border-right:1px solid var(--line);padding:14px 10px;display:flex;flex-direction:column;gap:2px;font-size:13px}
+.newbtn{display:flex;align-items:center;gap:8px;height:34px;padding:0 10px;border-radius:10px;background:var(--glass-2);border:1px solid var(--line);color:var(--t1);margin-bottom:14px}
+.newbtn .kbd{margin-left:auto}
+.grp{font-size:11px;color:var(--t3);padding:10px 10px 6px;letter-spacing:.5px}
+.item{display:flex;align-items:center;gap:9px;height:32px;padding:0 10px;border-radius:8px;color:var(--t2);position:relative}
+.item.on{background:rgba(255,255,255,.05);color:var(--t1)}
+.item .meta{margin-left:auto;font-size:11px;color:var(--t3)}
+.dot{width:6px;height:6px;flex:none;background:var(--t3)}
+.dot.live{background:var(--accent)}
+
+/* 中间对话 */
+.chat{position:relative;overflow:hidden}
+.col{position:absolute;left:50%;width:640px;margin-left:-320px}
+.welcome{top:200px;text-align:center}
+.welcome h1{font-size:30px;font-weight:500;letter-spacing:.5px}
+.welcome p{margin-top:10px;color:var(--t3);font-size:13px}
+.chips{display:flex;gap:8px;justify-content:center;margin-top:24px}
+.chip{font-size:12.5px;color:var(--t2);padding:7px 13px;border-radius:999px;border:1px solid var(--line);background:var(--glass-2)}
+
+.thread{top:24px}
+.umsg{margin-left:auto;width:max-content;max-width:520px;padding:10px 14px;border-radius:14px 14px 4px 14px;background:rgba(255,255,255,.06);border:1px solid var(--line);font-size:14px;line-height:1.6}
+.acts{margin-top:22px;display:flex;flex-direction:column;gap:13px}
+.act{display:flex;align-items:center;gap:12px;font-size:13.5px;color:var(--t2);height:22px}
+.act .ic{width:22px;display:flex;justify-content:center}
+.act code{font:12px var(--mono);color:var(--t2);background:rgba(255,255,255,.045);border-radius:5px;padding:2px 6px}
+.act .n{font:12px var(--mono)}
+.add{color:var(--add)} .del{color:var(--del)}
+.atx{display:inline-block;will-change:transform,filter}
+.act .tm{margin-left:auto;font:11px var(--mono);color:var(--t3)}
+.thought{position:relative;overflow:hidden;margin:-4px 0 0 34px;font-size:12.5px;line-height:20px;color:var(--t3);
+  -webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 30%,#000 75%,transparent 100%)}
+.thought #thin{padding-top:2px}
+.shim{background:linear-gradient(90deg,var(--t3) 0%,var(--t1) 50%,var(--t3) 100%);background-size:200% 100%;-webkit-background-clip:text;color:transparent}
+.answer{margin-top:20px;font-size:14.5px;line-height:1.85;color:var(--t1)}
+.answer code{font:12.5px var(--mono);background:rgba(255,255,255,.06);border-radius:5px;padding:1px 6px}
+.caret{display:inline-block;width:7px;height:15px;background:var(--t1);vertical-align:-2px;margin-left:2px}
+.cbar{margin-top:18px;display:flex;align-items:center;gap:10px;height:44px;padding:0 8px 0 14px;border-radius:12px;border:1px solid var(--line);background:var(--glass-2);font-size:13px}
+.cbar .b{margin-left:6px;padding:5px 12px;border-radius:8px;color:var(--t2);font-size:12.5px}
+.cbar .b.pri{background:var(--t1);color:#111;font-weight:500}
+
+/* 输入区 */
+.dock{position:absolute;left:50%;width:640px;margin-left:-320px;bottom:16px}
+#pets{position:absolute;left:0;top:-42px;width:640px;height:44px;image-rendering:pixelated}
+.comp{position:relative;border-radius:18px;border:1px solid var(--line-2);background:rgba(14,14,17,.8);padding:14px 14px 10px;box-shadow:0 10px 40px rgba(0,0,0,.4)}
+.ph{font-size:14px;color:var(--t3);height:40px}
+.row{display:flex;align-items:center;gap:6px}
+.pill{display:flex;align-items:center;gap:7px;height:30px;padding:0 11px;border-radius:9px;font-size:12.5px;color:var(--t2);border:1px solid transparent}
+.pill.bd{border-color:var(--line)}
+.pill.hot{background:rgba(255,255,255,.06);color:var(--t1)}
+.send{margin-left:auto;width:32px;height:32px;border-radius:10px;background:var(--t1);display:flex;align-items:center;justify-content:center}
+.foot{display:flex;align-items:center;gap:14px;margin-top:10px;padding:0 6px;font:11.5px var(--mono);color:var(--t3)}
+.foot b{color:var(--t2);font-weight:500}
+.foot .grow{flex:1}
+
+/* 思考强度浮层 */
+.pop{position:absolute;left:50%;margin-left:-320px;bottom:150px;width:400px;padding:18px 18px 16px;border-radius:16px;background:rgba(22,22,27,.9);border:1px solid var(--line-2);backdrop-filter:blur(30px);box-shadow:0 30px 80px rgba(0,0,0,.55);transform-origin:20% 100%}
+.pop .hd{display:flex;align-items:baseline;justify-content:space-between;font-size:12px;color:var(--t3)}
+.pop .lv{font-size:22px;color:var(--t1);font-weight:500;letter-spacing:1px}
+#meter{display:block;margin-top:14px;image-rendering:pixelated}
+.segs{position:relative;display:grid;grid-template-columns:repeat(4,1fr);margin-top:12px;font-size:12px;color:var(--t3);text-align:center;height:28px;align-items:center;border-radius:8px;background:rgba(255,255,255,.03)}
+.segs .pill2{position:absolute;top:2px;bottom:2px;width:calc(25% - 4px);border-radius:6px;background:rgba(255,255,255,.08);border:1px solid var(--line)}
+.segs span{position:relative}
+.pop .ds{margin-top:12px;font-size:12px;color:var(--t2)}
+
+/* 右栏 */
+.panel{border-left:1px solid var(--line);display:flex;flex-direction:column;overflow:hidden}
+.tabs{position:relative;display:flex;gap:2px;padding:10px 12px;border-bottom:1px solid var(--line)}
+.tab{position:relative;z-index:1;display:flex;align-items:center;gap:7px;height:30px;padding:0 12px;font-size:12.5px;color:var(--t3)}
+.tab.on{color:var(--t1)}
+#tpill{position:absolute;top:10px;height:30px;border-radius:8px;background:rgba(255,255,255,.07);border:1px solid var(--line)}
+.views{position:relative;flex:1}
+.view{position:absolute;inset:0;padding:14px}
+.tree{font-size:13px;color:var(--t2)}
+.tr{display:flex;align-items:center;gap:9px;height:30px;padding:0 8px;border-radius:7px}
+.tr.on{background:rgba(255,255,255,.05);color:var(--t1)}
+.tr .m{margin-left:auto;font:11px var(--mono);color:var(--accent)}
+.url{display:flex;align-items:center;gap:8px;height:32px;padding:0 12px;border-radius:9px;background:rgba(255,255,255,.04);font:12px var(--mono);color:var(--t2)}
+.page{position:relative;margin-top:12px;height:620px;border-radius:12px;background:#111114;border:1px solid var(--line);overflow:hidden}
+.login{position:absolute;left:70px;right:70px;top:170px;padding:24px;border-radius:12px;background:#18181c;border:1px solid var(--line)}
+.login h3{font-size:17px;font-weight:500}
+.inp{margin-top:12px;height:34px;border-radius:7px;border:1px solid var(--line-2);padding:0 10px;font-size:12px;color:var(--t3);display:flex;align-items:center}
+.ck{margin-top:14px;display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--t2)}
+.btn{margin-top:14px;height:36px;border-radius:8px;background:var(--t1);color:#111;font-size:13px;display:flex;align-items:center;justify-content:center}
+.toast{position:absolute;left:24px;right:24px;bottom:22px;padding:10px 12px;border-radius:9px;border:1px solid rgba(224,122,122,.3);background:rgba(224,122,122,.08);font:11.5px var(--mono);color:#e7a0a0}
+.agentTag{position:absolute;right:12px;top:12px;font-size:11px;color:var(--t2);display:flex;gap:6px;align-items:center;padding:4px 8px;border-radius:6px;background:rgba(255,255,255,.05)}
+#cursor{position:absolute;image-rendering:pixelated}
+.dhead{display:flex;align-items:center;gap:8px;height:38px;padding:0 12px;font:12px var(--mono);color:var(--t2);border:1px solid var(--line);border-radius:10px 10px 0 0;background:rgba(255,255,255,.03)}
+.dhead .s{margin-left:auto}
+.code{border:1px solid var(--line);border-top:0;border-radius:0 0 10px 10px;font:12px/24px var(--mono);overflow:hidden}
+.ln{display:flex;white-space:pre;color:var(--t2)}
+.ln i{font-style:normal;width:40px;text-align:right;padding-right:12px;color:var(--t3)}
+.ln.d{background:rgba(224,122,122,.07);color:#c98d8d}
+.ln.a{background:rgba(124,199,154,.07);color:#a9d9bb}
+.term{font:12px/22px var(--mono);color:var(--t2);padding:4px 4px}
+.term .ok{color:var(--add)}
+</style>
+</head>
+<body>
+<div class="aura" id="a1"></div><div class="aura" id="a2"></div><div class="aura" id="a3"></div>
+
+<div class="win">
+  <header class="title">
+    <span class="brand"><canvas id="logo" width="26" height="16"></canvas>Kite</span>
+    <span class="sep">/</span><span>my-blog</span><span class="sep">/</span><span id="crumb">新对话</span>
+    <span class="grow"></span><span class="kbd">Ctrl K</span><span class="wc"></span><span class="wc"></span><span class="wc"></span>
+  </header>
+
+  <aside class="side">
+    <div class="newbtn"><span data-ic="plus"></span>新对话<span class="kbd">Ctrl N</span></div>
+    <div class="grp">MY-BLOG</div>
+    <div class="item on"><span class="dot" id="sdot"></span><span id="sname">新对话</span><span class="meta" id="smeta">现在</span></div>
+    <div class="item"><span class="dot"></span>加暗色模式<span class="meta">待审</span></div>
+    <div class="item"><span class="dot"></span>重构评论组件<span class="meta">2h</span></div>
+    <div class="grp">其他项目</div>
+    <div class="item"><span data-ic="folder"></span>shop-api</div>
+    <div class="item"><span data-ic="folder"></span>毕业设计</div>
+  </aside>
+
+  <main class="chat">
+    <div class="col welcome" id="welcome">
+      <h1>今天做点什么？</h1>
+      <p>my-blog · main · DeepSeek V4 Pro</p>
+      <div class="chips"><span class="chip">修一个 bug</span><span class="chip">加个新功能</span><span class="chip">补测试</span></div>
+    </div>
+
+    <div class="col thread" id="thread">
+      <div class="umsg" id="umsg">登录页点了“记住我”之后会直接闪退，帮我查一下并修好</div>
+      <div class="acts" id="acts"></div>
+      <div class="answer" id="answer"></div>
+      <div class="cbar" id="cbar"><span data-ic="file"></span><span style="font-family:var(--mono);font-size:12.5px">remember.ts</span><span class="add">+6</span><span class="del">−2</span><span style="flex:1"></span><span class="b">撤销</span><span class="b">查看</span><span class="b pri">提交</span></div>
+    </div>
+
+    <div class="pop" id="pop">
+      <div class="hd"><span>思考强度</span><span class="lv" id="lv">中</span></div>
+      <canvas id="meter" width="364" height="92"></canvas>
+      <div class="segs"><div class="pill2" id="spill"></div><span>低</span><span>中</span><span>高</span><span>极高</span></div>
+      <div class="ds" id="ds">平衡速度和深度</div>
+    </div>
+
+    <div class="dock">
+      <canvas id="pets" width="640" height="44"></canvas>
+      <div class="comp">
+        <div class="ph" id="ph">描述你想做的事，@ 引用文件，/ 调用命令</div>
+        <div class="row">
+          <span class="pill bd"><span data-ic="plus"></span></span>
+          <span class="pill bd"><span data-ic="model"></span>DeepSeek V4 Pro<span data-ic="down"></span></span>
+          <span class="pill bd" id="tpillbtn"><canvas id="mini" width="18" height="12"></canvas><span id="tlabel">中</span></span>
+          <span class="send" id="send"></span>
+        </div>
+      </div>
+      <div class="foot">
+        <span><b id="tok">—</b> tok/s</span><span>缓存 <b id="cache">0%</b></span>
+        <span style="display:flex;align-items:center;gap:6px"><canvas id="ring" width="12" height="12"></canvas><b id="ctx">0%</b></span>
+        <span class="grow"></span><span data-ic="lock"></span><span>默认权限</span><span>main</span>
+      </div>
+    </div>
+  </main>
+
+  <section class="panel">
+    <div class="tabs" id="tabs">
+      <div id="tpill"></div>
+      <div class="tab"><span data-ic="folder"></span>文件</div>
+      <div class="tab"><span data-ic="globe"></span>浏览器</div>
+      <div class="tab"><span data-ic="diff"></span>改动</div>
+      <div class="tab"><span data-ic="term"></span>终端</div>
+    </div>
+    <div class="views">
+      <div class="view" id="v0">
+        <div class="tree">
+          <div class="tr"><span data-ic="folder"></span>src</div>
+          <div class="tr" style="padding-left:28px"><span data-ic="folder"></span>auth</div>
+          <div class="tr on" style="padding-left:48px"><span data-ic="file"></span>remember.ts<span class="m" id="mflag"></span></div>
+          <div class="tr" style="padding-left:48px"><span data-ic="file"></span>register.ts</div>
+          <div class="tr" style="padding-left:48px"><span data-ic="file"></span>login.tsx</div>
+          <div class="tr" style="padding-left:28px"><span data-ic="folder"></span>components</div>
+          <div class="tr"><span data-ic="file"></span>package.json</div>
+          <div class="tr"><span data-ic="file"></span>README.md</div>
+        </div>
+      </div>
+      <div class="view" id="v1">
+        <div class="url"><span data-ic="globe"></span>localhost:5173/login</div>
+        <div class="page">
+          <div class="agentTag" id="atag"><canvas id="crabmini" width="13" height="8" style="width:13px;height:8px;image-rendering:pixelated"></canvas>Kite 正在操作</div>
+          <div class="login">
+            <h3>欢迎回来</h3>
+            <div class="inp">you@mail.com</div><div class="inp">••••••••</div>
+            <div class="ck"><span id="cbox" style="width:13px;height:13px;border-radius:3px;border:1px solid var(--line-2)"></span>记住我</div>
+            <div class="btn">登录</div>
+          </div>
+          <canvas id="cursor" width="9" height="12" style="width:18px;height:24px"></canvas>
+          <div class="toast" id="toast">TypeError: Cannot read properties of null (reading 'user')</div>
+        </div>
+      </div>
+      <div class="view" id="v2">
+        <div class="dhead"><span data-ic="file"></span>src/auth/remember.ts<span class="s"><span class="add">+6</span> <span class="del">−2</span></span></div>
+        <div class="code" id="code"></div>
+      </div>
+      <div class="view" id="v3">
+        <div class="term" id="term"></div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+/* ==========================================================
+   1. 像素素材：吉祥物 & 图标都用字符网格定义，改形象只改这里
+   X=主体色  E=眼睛  .=透明
+   ========================================================== */
+const SPRITES = {
+  crab: {
+    idle:[
+      "..XXXXXXXXX..",
+      "..XXXXXXXXX..",
+      "..XEXXXXXEX..",
+      "XXXXXXXXXXXXX",
+      "..XXXXXXXXX..",
+      "..XXXXXXXXX..",
+      "..X.X...X.X..",
+      "..X.X...X.X..",
+    ],
+    // 敲键盘：两只钳子一上一下交替
+    typeA:[
+      "X.XXXXXXXXX..",
+      "X.XXXXXXXXX..",
+      "XXXEXXXXXEX..",
+      "..XXXXXXXXXXX",
+      "..XXXXXXXXX..",
+      "..XXXXXXXXX..",
+      "..X.X...X.X..",
+      "..X.X...X.X..",
+    ],
+    typeB:[
+      "..XXXXXXXXX.X",
+      "..XXXXXXXXX.X",
+      "..XEXXXXXEXXX",
+      "XXXXXXXXXXX..",
+      "..XXXXXXXXX..",
+      "..XXXXXXXXX..",
+      "..X.X...X.X..",
+      "..X.X...X.X..",
+    ],
+    blink:[
+      "..XXXXXXXXX..",
+      "..XXXXXXXXX..",
+      "..XXXXXXXXX..",
+      "XXXXXXXXXXXXX",
+      "..XXXXXXXXX..",
+      "..XXXXXXXXX..",
+      "..X.X...X.X..",
+      "..X.X...X.X..",
+    ],
+  },
+  cat: {
+    idle:[
+      "X.......X..",
+      "XX.....XX..",
+      "XXXXXXXXX..",
+      "XXEXXXEXX..",
+      "XXXXXXXXX.X",
+      "XXXXXXXXX.X",
+      "XXXXXXXXXXX",
+      "X.X...X.X..",
+    ],
+    tailUp:[
+      "X.......X..",
+      "XX.....XX.X",
+      "XXXXXXXXX.X",
+      "XXEXXXEXX.X",
+      "XXXXXXXXXX.",
+      "XXXXXXXXX..",
+      "XXXXXXXXX..",
+      "X.X...X.X..",
+    ],
+    blink:[
+      "X.......X..",
+      "XX.....XX..",
+      "XXXXXXXXX..",
+      "XXXXXXXXX..",
+      "XXXXXXXXX.X",
+      "XXXXXXXXX.X",
+      "XXXXXXXXXXX",
+      "X.X...X.X..",
+    ],
+  },
+};
+
+// 图标：Phosphor Icons（Fill），成熟的专业图标库，全部单色灰，风格统一
+const ICONS = {"search": "<path d=\"M168,112a56,56,0,1,1-56-56A56,56,0,0,1,168,112Zm61.66,117.66a8,8,0,0,1-11.32,0l-50.06-50.07a88,88,0,1,1,11.32-11.31l50.06,50.06A8,8,0,0,1,229.66,229.66ZM112,184a72,72,0,1,0-72-72A72.08,72.08,0,0,0,112,184Z\"/>", "globe": "<path d=\"M128,24h0A104,104,0,1,0,232,128,104.12,104.12,0,0,0,128,24Zm78.36,64H170.71a135.28,135.28,0,0,0-22.3-45.6A88.29,88.29,0,0,1,206.37,88ZM216,128a87.61,87.61,0,0,1-3.33,24H174.16a157.44,157.44,0,0,0,0-48h38.51A87.61,87.61,0,0,1,216,128ZM128,43a115.27,115.27,0,0,1,26,45H102A115.11,115.11,0,0,1,128,43ZM102,168H154a115.11,115.11,0,0,1-26,45A115.27,115.27,0,0,1,102,168Zm-3.9-16a140.84,140.84,0,0,1,0-48h59.88a140.84,140.84,0,0,1,0,48Zm50.35,61.6a135.28,135.28,0,0,0,22.3-45.6h35.66A88.29,88.29,0,0,1,148.41,213.6Z\"/>", "edit": "<path d=\"M227.31,73.37,182.63,28.68a16,16,0,0,0-22.63,0L36.69,152A15.86,15.86,0,0,0,32,163.31V208a16,16,0,0,0,16,16H92.69A15.86,15.86,0,0,0,104,219.31L227.31,96a16,16,0,0,0,0-22.63ZM192,108.68,147.31,64l24-24L216,84.68Z\"/>", "term": "<path d=\"M216,40H40A16,16,0,0,0,24,56V200a16,16,0,0,0,16,16H216a16,16,0,0,0,16-16V56A16,16,0,0,0,216,40Zm-91,94.25-40,32a8,8,0,1,1-10-12.5L107.19,128,75,102.25a8,8,0,1,1,10-12.5l40,32a8,8,0,0,1,0,12.5ZM176,168H136a8,8,0,0,1,0-16h40a8,8,0,0,1,0,16Z\"/>", "file": "<path d=\"M213.66,82.34l-56-56A8,8,0,0,0,152,24H56A16,16,0,0,0,40,40V216a16,16,0,0,0,16,16H200a16,16,0,0,0,16-16V88A8,8,0,0,0,213.66,82.34ZM152,88V44l44,44Z\"/>", "folder": "<path d=\"M232,88V200.89A15.13,15.13,0,0,1,216.89,216H40a16,16,0,0,1-16-16V64A16,16,0,0,1,40,48H93.33a16.12,16.12,0,0,1,9.6,3.2L130.67,72H216A16,16,0,0,1,232,88Z\"/>", "diff": "<path d=\"M118.18,213.08c-.11.14-.24.27-.36.4l-.16.18-.17.15a4.83,4.83,0,0,1-.42.37,3.92,3.92,0,0,1-.32.25l-.3.22-.38.23a2.91,2.91,0,0,1-.3.17l-.37.19-.34.15-.36.13a2.84,2.84,0,0,1-.38.13l-.36.1c-.14,0-.26.07-.4.09l-.42.07-.35.05a7,7,0,0,1-.79,0H64a8,8,0,0,1,0-16H92.69L55,162.34a23.85,23.85,0,0,1-7-17V95a32,32,0,1,1,16,0v50.38A8,8,0,0,0,66.34,151L104,188.69V160a8,8,0,0,1,16,0v48a7,7,0,0,1,0,.8c0,.11,0,.21,0,.32s0,.3-.07.46a2.83,2.83,0,0,1-.09.37c0,.13-.06.26-.1.39s-.08.23-.12.35l-.14.39-.15.31c-.06.13-.12.27-.19.4s-.11.18-.16.28l-.24.39-.21.28ZM208,161V110.63a23.85,23.85,0,0,0-7-17L163.31,56H192a8,8,0,0,0,0-16H143.82l-.6,0c-.14,0-.28,0-.41.06l-.37,0-.43.11-.33.08-.4.14-.34.13-.35.16-.36.18a3.14,3.14,0,0,0-.31.18c-.12.07-.25.14-.36.22a3.55,3.55,0,0,0-.31.23,3.81,3.81,0,0,0-.32.24c-.15.12-.28.24-.42.37l-.17.15-.16.18c-.12.13-.25.26-.36.4l-.26.35-.21.28-.24.39c-.05.1-.11.19-.16.28s-.13.27-.19.4l-.15.31-.14.39c0,.12-.09.23-.12.35s-.07.26-.1.39a2.83,2.83,0,0,0-.09.37c0,.16,0,.31-.07.46s0,.21-.05.32a7,7,0,0,0,0,.8V96a8,8,0,0,0,16,0V67.31L189.66,105a8,8,0,0,1,2.34,5.66V161a32,32,0,1,0,16,0Z\"/>", "plus": "<path d=\"M208,32H48A16,16,0,0,0,32,48V208a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V48A16,16,0,0,0,208,32ZM184,136H136v48a8,8,0,0,1-16,0V136H72a8,8,0,0,1,0-16h48V72a8,8,0,0,1,16,0v48h48a8,8,0,0,1,0,16Z\"/>", "model": "<path d=\"M223.68,66.15,135.68,18a15.88,15.88,0,0,0-15.36,0l-88,48.17a16,16,0,0,0-8.32,14v95.64a16,16,0,0,0,8.32,14l88,48.17a15.88,15.88,0,0,0,15.36,0l88-48.17a16,16,0,0,0,8.32-14V80.18A16,16,0,0,0,223.68,66.15ZM128,120,47.65,76,128,32l80.35,44Zm8,99.64V133.83l80-43.78v85.76Z\"/>", "down": "<path d=\"M213.66,101.66l-80,80a8,8,0,0,1-11.32,0l-80-80A8,8,0,0,1,48,88H208a8,8,0,0,1,5.66,13.66Z\"/>", "lock": "<path d=\"M208,80H176V56a48,48,0,0,0-96,0V80H48A16,16,0,0,0,32,96V208a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V96A16,16,0,0,0,208,80ZM96,56a32,32,0,0,1,64,0V80H96Z\"/>", "arrow": "<path d=\"M207.39,115.06A8,8,0,0,1,200,120H136v96a8,8,0,0,1-16,0V120H56a8,8,0,0,1-5.66-13.66l72-72a8,8,0,0,1,11.32,0l72,72A8,8,0,0,1,207.39,115.06Z\"/>", "stop": "<path d=\"M216,56V200a16,16,0,0,1-16,16H56a16,16,0,0,1-16-16V56A16,16,0,0,1,56,40H200A16,16,0,0,1,216,56Z\"/>", "spark": "<path d=\"M208,144a15.78,15.78,0,0,1-10.42,14.94L146,178l-19,51.62a15.92,15.92,0,0,1-29.88,0L78,178l-51.62-19a15.92,15.92,0,0,1,0-29.88L78,110l19-51.62a15.92,15.92,0,0,1,29.88,0L146,110l51.62,19A15.78,15.78,0,0,1,208,144ZM152,48h16V64a8,8,0,0,0,16,0V48h16a8,8,0,0,0,0-16H184V16a8,8,0,0,0-16,0V32H152a8,8,0,0,0,0,16Zm88,32h-8V72a8,8,0,0,0-16,0v8h-8a8,8,0,0,0,0,16h8v8a8,8,0,0,0,16,0V96h8a8,8,0,0,0,0-16Z\"/>"};
+const CURSOR=["X........","XX.......","XWX......","XWWX.....","XWWWX....","XWWWWX...","XWWWWWX..","XWWWWWWX.","XWWWXXXXX","XWXWX....","XX.XWX...","....XX..."];
+
+function iconSVG(name,color="currentColor",size=15,style=""){
+  return `<svg width="${size}" height="${size}" viewBox="0 0 256 256" fill="${color}" style="flex:none;display:block;${style}">${ICONS[name]}</svg>`;
+}
+function drawGrid(ctx,grid,ox,oy,px,map){
+  grid.forEach((row,y)=>[...row].forEach((c,x)=>{ const col=map[c]; if(col){ctx.fillStyle=col;ctx.fillRect(ox+x*px,oy+y*px,px,px);} }));
+}
+document.querySelectorAll("[data-ic]").forEach(el=>el.outerHTML=iconSVG(el.dataset.ic,"#6e6e77",14));
+
+/* ==========================================================
+   2. 小工具
+   ========================================================== */
+const $=id=>document.getElementById(id);
+const clamp=(v,a=0,b=1)=>Math.min(b,Math.max(a,v));
+const prog=(t,a,d)=>clamp((t-a)/d);
+const eo=x=>1-Math.pow(1-x,3);                         // ease-out
+const back=x=>{const c=1.6;return 1+(c+1)*Math.pow(x-1,3)+c*Math.pow(x-1,2);} // 轻回弹
+const lerp=(a,b,x)=>a+(b-a)*x;
+
+/* ==========================================================
+   3. 时间线：每个时刻界面长什么样，全由 t（秒）算出来
+   ========================================================== */
+const T={ popIn:.4, lvl:[.9,1.5,2.1], popOut:2.9, send:3.2, acts:[3.9,4.5,5.2,6.6,7.5], answer:8.4, done:10.6, end:12.5 };
+const LEVELS=[["低","快速回答，少想一点"],["中","平衡速度和深度"],["高","多想几步，更稳"],["极高","全力思考，啃硬骨头"]];
+// 每一步：live = 进行中时会不断变化的标题；html = 完成后收成的一行
+const ACTS=[
+  {ic:"spark", live:["理解问题","定位到登录模块","怀疑是空缓存被直接解析","确认修复思路"], html:'思考了 4 秒 <span style="color:var(--t3)">›</span>'},
+  {ic:"search",live:["读取 <code>login.tsx</code>","读取 <code>remember.ts</code>","搜索 <code>JSON.parse</code>","读取 <code>storage.ts</code>"], html:"读了 5 个文件，搜索了 2 次"},
+  {ic:"globe", live:["打开 <code>localhost:5173</code>","点击“记住我”","捕获到报错"], html:"打开浏览器 <code>localhost:5173</code>，复现了闪退"},
+  {ic:"edit",  live:["改写 <code>loadRemembered()</code>"], html:'编辑 <code>remember.ts</code> <span class="n add">+6</span> <span class="n del">−2</span>'},
+  {ic:"term",  live:["运行测试 <code>npm test</code>"], html:'运行 <code>npm test</code> <span class="n" style="color:var(--t3)">42 项通过</span>'},
+];
+// 思考过程原文：进行中时在标题下方淡淡地流过，结束后收起
+const THOUGHT=["用户说勾选“记住我”后闪退，大概率是启动时读取缓存出错。","先看登录页怎么调用 loadRemembered……","它直接 JSON.parse(raw)，第一次登录 raw 是 null，这里会抛错。","应该先判空，再加 try/catch 兜底，然后用浏览器复现验证。"];
+const ANSWER='修好了。问题在 <code>loadRemembered()</code>：第一次登录时还没有缓存，代码直接解析空值就崩了。现在没缓存会安全返回空，我也在浏览器里重新点了“记住我”，不再闪退。';
+const DIFF=[["","10","const KEY = 'remember'"],["","11",""],["","12","export function loadRemembered() {"],["d","13","  const raw = localStorage.getItem(KEY)"],["d","14","  return JSON.parse(raw).user"],["a","13","  const raw = localStorage.getItem(KEY)"],["a","14","  if (!raw) return null"],["a","15","  try {"],["a","16","    return JSON.parse(raw).user ?? null"],["a","17","  } catch { return null }"],["","18","}"]];
+const TERM=['<span style="color:var(--t3)">$</span> npm test','<span class="ok">✓</span> auth/remember.test.ts <span style="color:var(--t3)">(4)</span>','<span class="ok">✓</span> auth/login.test.ts <span style="color:var(--t3)">(11)</span>','<span class="ok">✓</span> 其余 27 项','','<span class="ok">42 passed</span> <span style="color:var(--t3)">· 1.8s</span>'];
+
+// 预建 DOM
+$("acts").innerHTML=ACTS.map((a,i)=>`<div class="act" id="act${i}"><span class="ic" id="aic${i}"></span><span class="atx" id="atx${i}">${a.html}</span><span class="tm" id="atm${i}"></span></div>`+(i===0?'<div class="thought" id="thought"><div id="thin"></div></div>':"")).join("");
+$("code").innerHTML=DIFF.map((l,i)=>`<div class="ln ${l[0]}" id="dl${i}"><i>${l[1]}</i>${l[2]||" "}</div>`).join("");
+$("term").innerHTML=TERM.map((l,i)=>`<div id="tl${i}">${l||"&nbsp;"}</div>`).join("");
+// 记住我勾选框 / 光标
+const curCtx=$("cursor").getContext("2d"); drawGrid(curCtx,CURSOR,0,0,1,{X:"#0b0b0d",W:"#ededf0"});
+const cm=$("crabmini").getContext("2d"); drawGrid(cm,SPRITES.crab.idle,0,0,1,{X:"#d97757",E:"#2a1a14"});
+const lg=$("logo").getContext("2d"); lg.imageSmoothingEnabled=false; drawGrid(lg,SPRITES.crab.idle,0,4,1,{X:"#d97757",E:"#1a1a1d"}); drawGrid(lg,SPRITES.cat.idle,14,4,1,{X:"#8b6cf0",E:"#1a1a1d"});
+
+/* 当前思考档位（0-3，可为小数用于过渡） */
+function levelAt(t){
+  let l=1; T.lvl.forEach((s,i)=>{ l=lerp(l, i===0?0:(i===1?2:3), 0); });
+  if(t<T.lvl[0]) return 1;
+  if(t<T.lvl[1]) return lerp(1,0,eo(prog(t,T.lvl[0],.25)));
+  if(t<T.lvl[2]) return lerp(0,2,eo(prog(t,T.lvl[1],.3)));
+  return lerp(2,3,eo(prog(t,T.lvl[2],.3)));
+}
+
+/* --- 思考强度像素能量条 --- */
+function drawMeter(t,lv){
+  const c=$("meter"), x=c.getContext("2d"); x.clearRect(0,0,c.width,c.height);
+  const cols=16, bw=18, gap=4, px=4;            // 每根柱由 4px 像素块组成
+  const lit=Math.round(lerp(3,16,lv/3));
+  for(let i=0;i<cols;i++){
+    const h=Math.round((3+i*0.9))*px;          // 阶梯
+    const on=i<lit;
+    const wave=on? Math.round(Math.sin(t*6-i*.55)*1.2+1.2)*px*(lv/3) : 0;
+    const H=h+wave, X=i*(bw+gap), Y=c.height-H;
+    for(let yy=0;yy<H;yy+=px){
+      {const xx=0;
+        let col;
+        if(!on) col="rgba(255,255,255,.06)";
+        else{
+          const top=(H-(yy))/H;
+          const hot= lv>2.5 && i>=lit-4;           // 最高档：最右四根变橙
+          col= hot? (yy<px*2?"#f2a07f":"#e0825f") : (yy<px?"#ffffff":"rgba(237,237,240,"+(0.55+0.45*(1-top))+")");
+        }
+        x.fillStyle=col; x.fillRect(X,Y+yy,bw,px-1);
+      }
+    }
+  }
+  // 小猫站在最后一根亮柱上
+  const li=lit-1, h=Math.round((3+li*0.9))*px;
+  const hop=Math.abs(Math.sin(t*5))*6*(lv>2.5?1:.4);
+  const cx=li*(bw+gap)+bw/2-11, cy=c.height-h-8*2-2-hop;
+  // 画布高度有限，小猫只画在条以上的区域
+  drawGrid(x,(Math.floor(t*4)%2)?SPRITES.cat.tailUp:SPRITES.cat.idle,Math.round(cx),Math.round(Math.max(0,cy)),2,{X:"#8b6cf0",E:"#141418"});
+}
+
+/* --- 输入框上沿的两个小家伙 --- */
+function drawPets(t,state){
+  const c=$("pets"), x=c.getContext("2d"); x.clearRect(0,0,c.width,c.height);
+  const px=4, base=c.height-8*px;
+  const crab=SPRITES.crab, cat=SPRITES.cat;
+  let cg=crab.idle, kg=cat.idle, cy=0, ky=0;
+  if(state==="busy"){
+    cg = Math.floor(t*8)%2? crab.typeA : crab.typeB;
+    kg = Math.floor(t*5)%2? cat.tailUp : cat.idle;
+    // 头顶冒“…”像素气泡
+    const n=Math.floor(t*3)%4; x.fillStyle="rgba(255,255,255,.75)";
+    for(let i=0;i<n;i++) x.fillRect(292+i*6,4,3,3);
+  }else if(state==="done"){
+    const j=prog(t,T.done,.9); const h=Math.sin(Math.min(1,j)*Math.PI*2);
+    cy=-Math.max(0,h)*10; ky=-Math.max(0,Math.sin(Math.min(1,j)*Math.PI*2-0.6))*10;
+    // 小爱心
+    if(j>0 && j<1){ const HEART=[".X.X.","XXXXX","XXXXX",".XXX.","..X.."]; drawGrid(x,HEART,304,Math.round(2-j*4),2,{X:"rgba(224,130,95,"+(1-j)+")"}); }
+  }else{
+    if((t%3.1)<.14) cg=crab.blink;
+    if(((t+1.3)%2.7)<.14) kg=cat.blink;
+    kg = Math.floor(t*1.5)%2? cat.tailUp : kg;
+  }
+  drawGrid(x,cg,262,Math.round(base+cy),px,{X:"#d97757",E:"#1a1a1d"});
+  drawGrid(x,kg,326,Math.round(base+ky),px,{X:"#8b6cf0",E:"#1a1a1d"});
+}
+
+/* --- 上下文占用环 --- */
+function drawRing(p){
+  const x=$("ring").getContext("2d"); x.clearRect(0,0,12,12);
+  x.lineWidth=2; x.strokeStyle="rgba(255,255,255,.12)"; x.beginPath(); x.arc(6,6,4.5,0,7); x.stroke();
+  x.strokeStyle="#a1a1aa"; x.beginPath(); x.arc(6,6,4.5,-Math.PI/2,-Math.PI/2+Math.PI*2*p); x.stroke();
+}
+function drawMini(lv){
+  const x=$("mini").getContext("2d"); x.clearRect(0,0,18,12);
+  for(let i=0;i<4;i++){ const h=3+i*3; x.fillStyle= i<=Math.round(lv) ? (lv>2.5?"#e0825f":"#ededf0") : "rgba(255,255,255,.15)"; x.fillRect(i*4+1,12-h,3,h); }
+}
+
+/* 右侧标签：每个时刻该在哪个标签 */
+function tabAt(t){ if(t<5.3) return 0; if(t<6.8) return 1; if(t<7.6) return 2; if(t<T.done) return 3; return 2; }
+let tabX=null;
+function layoutTabs(){ return [...document.querySelectorAll(".tab")].map(e=>({x:e.offsetLeft,w:e.offsetWidth})); }
+
+/* ==========================================================
+   4. 每一帧
+   ========================================================== */
+function setT(t){
+  const sent=t>=T.send, done=t>=T.done;
+  const busy=sent && !done;
+
+  // 欢迎页 → 对话
+  const wOut=prog(t,T.send,.35);
+  $("welcome").style.opacity=1-wOut; $("welcome").style.transform=`translateY(${-20*eo(wOut)}px)`;
+  const uIn=prog(t,T.send+.05,.45);
+  $("umsg").style.opacity=uIn; $("umsg").style.transform=`translateY(${(1-eo(uIn))*380}px) scale(${lerp(.92,1,eo(uIn))})`;
+  $("thread").style.visibility=sent?"visible":"hidden";
+
+  // 活动行
+  ACTS.forEach((a,i)=>{
+    const s=T.acts[i], nx=T.acts[i+1]??T.answer, p=prog(t,s,.35);
+    const row=$("act"+i); row.style.opacity=eo(p); row.style.transform=`translateY(${(1-eo(p))*8}px)`;
+    const running=t>=s && t<nx, el=$("atx"+i);
+    if(running){
+      // 标题在几句之间“变形”切换：旧的向上虚化离开，新的从下方清晰浮现
+      const seg=(nx-s)/a.live.length, k=Math.min(a.live.length-1,Math.floor((t-s)/seg)), lt=t-s-k*seg;
+      const inP=eo(prog(lt,0,.28)), outP= k<a.live.length-1 ? prog(lt,seg-.18,.18) : 0;
+      el.innerHTML=`<span class="shim" style="background-position:${200-((t*130)%200)}% 0">${a.live[k]}</span>`;
+      el.style.transform=`translateY(${(1-inP)*9-outP*9}px)`; el.style.filter=`blur(${(1-inP)*5+outP*5}px)`; el.style.opacity=Math.min(inP,1-outP);
+      $("atm"+i).textContent=(t-s).toFixed(1)+"s";
+    }else{
+      el.innerHTML= t>=nx? a.html : ""; el.style.transform="none"; el.style.filter="none"; el.style.opacity=1;
+      // 完成瞬间：一行轻微亮一下
+      const flash=prog(t,nx,.5); el.style.color= t>=nx&&flash<1 ? `rgba(237,237,240,${1-flash*.4})` : "";
+      $("atm"+i).textContent="";
+    }
+    // 图标：进行中呼吸 + 思考时火花缓慢旋转
+    const br= running? .55+.45*Math.sin(t*7) : 1;
+    $("aic"+i).innerHTML= iconSVG(a.ic, running?"#ededf0":"#6e6e77", 15, `opacity:${br};transform:rotate(${running&&i===0?t*90:0}deg)`);
+  });
+  // 思考流：展开 → 文字一句句淡入并向上滚 → 收起
+  const s0=T.acts[0], e0=T.acts[1], th=$("thought");
+  const open=eo(prog(t,s0+.1,.35)), close=eo(prog(t,e0-.05,.4));
+  th.style.height= (t<s0?0: 64*open*(1-close))+"px"; th.style.opacity=open*(1-close);
+  const shown=THOUGHT.map((l,i)=>{ const st=s0+.25+i*.42; const p=prog(t,st,.6); return p<=0?"":`<div style="opacity:${eo(p)}">${l.slice(0,Math.ceil(l.length*Math.min(1,p*1.6)))}</div>`; }).join("");
+  $("thin").innerHTML=shown; const lines=THOUGHT.filter((_,i)=>t>=s0+.25+i*.42).length;
+  $("thin").style.transform=`translateY(${-Math.max(0,lines-3)*20 + 0}px)`;
+
+  // 答案流式输出（按可见字符数截断，跳过标签）
+  const ap=prog(t,T.answer,2.0);
+  $("answer").innerHTML= ap>0 ? sliceHTML(ANSWER,Math.floor(ap*plainLen(ANSWER))) + (ap<1||!done&&t%1<.5?'<span class="caret"></span>':"") : "";
+  const cb=prog(t,T.done+.1,.4); $("cbar").style.opacity=cb; $("cbar").style.transform=`translateY(${(1-back(cb))*10}px)`;
+
+  // 思考强度浮层
+  const pin=prog(t,T.popIn,.35), pout=prog(t,T.popOut,.25);
+  const ps=pin*(1-pout);
+  $("pop").style.opacity=ps; $("pop").style.transform=`translateY(${(1-back(pin))*16+pout*8}px) scale(${lerp(.94,1,back(pin))-pout*.03})`;
+  $("pop").style.display=ps>0.001?"block":"none";
+  const lv=levelAt(t), li=Math.round(lv);
+  $("lv").textContent=LEVELS[li][0]; $("ds").textContent=LEVELS[li][1];
+  $("lv").style.color= li===3?"var(--accent)":"var(--t1)";
+  $("spill").style.left=`calc(${lv*25}% + 2px)`;
+  [...document.querySelectorAll(".segs span")].forEach((s,i)=>s.style.color=i===li?"var(--t1)":"var(--t3)");
+  if(ps>0) drawMeter(t,lv);
+  $("tlabel").textContent=LEVELS[li][0]; drawMini(lv);
+  $("tpillbtn").classList.toggle("hot",ps>.01);
+
+  // 输入框
+  $("ph").textContent= busy? "Kite 正在干活… 可以随时补充要求" : (done?"提出后续要求…":"描述你想做的事，@ 引用文件，/ 调用命令");
+  $("send").innerHTML= iconSVG(busy?"stop":"arrow","#111",16);
+  drawPets(t, busy?"busy":(done?"done":"idle"));
+
+  // 侧栏 & 面包屑
+  $("crumb").textContent=$("sname").textContent= sent?"修复登录页闪退":"新对话";
+  $("smeta").textContent= busy?"运行中":"现在";
+  $("sdot").className="dot"+(busy?" live":"");
+  $("sdot").style.opacity= busy? (Math.sin(t*6)*.35+.65) : 1;
+
+  // 底栏数字
+  $("tok").textContent= busy? (88+Math.round(Math.sin(t*3)*14+ (t*7)%9)).toFixed(1) : (done?"109.7":"—");
+  $("cache").textContent= sent? Math.min(86,Math.round(prog(t,T.send,7)*86))+"%" : "0%";
+  const ctx= sent? Math.min(7,prog(t,T.send,7)*7):0; $("ctx").textContent=Math.round(ctx)+"%"; drawRing(ctx/100*6);
+
+  // 右侧标签滑动胶囊
+  const tabs=layoutTabs(), ti=tabAt(t);
+  const prev=tabAt(t-.3), k=eo(prog(t,[5.3,6.8,7.6,T.done].find(s=>t>=s&&t<s+.3)??-9,.3));
+  const from=tabs[prev], to=tabs[ti];
+  const X=from===to?to.x:lerp(from.x,to.x,k), W=from===to?to.w:lerp(from.w,to.w,k);
+  $("tpill").style.left=X+12-12+"px"; $("tpill").style.width=W+"px"; $("tpill").style.left=(X)+"px";
+  document.querySelectorAll(".tab").forEach((e,i)=>e.classList.toggle("on",i===ti));
+  for(let i=0;i<4;i++){ const v=$("v"+i); v.style.opacity= i===ti?1:0; v.style.transform= i===ti?"none":"translateY(6px)"; }
+
+  // 文件视图：改动标记
+  $("mflag").textContent= t>=T.acts[3]+.4?"M":"";
+  // 浏览器视图：像素光标去点“记住我”，然后报错弹出
+  const bt=t-5.3, cur=$("cursor");
+  const p1=eo(prog(bt,0,.7));
+  cur.style.left=lerp(300,82,p1)+"px"; cur.style.top=lerp(480,318,p1)+"px";
+  $("cbox").style.background= bt>.8?"var(--t1)":"transparent";
+  const tp=prog(bt,1.0,.3); $("toast").style.opacity=tp; $("toast").style.transform=`translateY(${(1-back(tp))*12}px)`;
+  $("atag").style.opacity=.6+.4*Math.sin(t*5);
+  // 改动视图：逐行滑入
+  DIFF.forEach((l,i)=>{ const p=prog(t,6.8+i*.05,.25); const r=$("dl"+i); r.style.opacity=l[0]?p:1; r.style.transform=l[0]?`translateX(${(1-eo(p))*14}px)`:"none"; });
+  // 终端
+  TERM.forEach((l,i)=>{ $("tl"+i).style.opacity= t>=7.7+i*.22?1:0; });
+}
+
+/* 三个像素点轮流亮的加载器 */
+function spinner(t){
+  const k=Math.floor(t*6)%3; let r="";
+  for(let i=0;i<3;i++) r+=`<rect x="${i*3}" y="3" width="2" height="2" fill="${i===k?'#ededf0':'#4a4a52'}"/>`;
+  return `<svg width="16" height="14" viewBox="0 0 8 7" shape-rendering="crispEdges">${r}</svg>`;
+}
+function plainLen(h){ return h.replace(/<[^>]+>/g,"").length; }
+function sliceHTML(h,n){ let out="",c=0,i=0; while(i<h.length&&c<n){ if(h[i]==="<"){const j=h.indexOf(">",i);out+=h.slice(i,j+1);i=j+1;} else {out+=h[i++];c++;} } return out.replace(/<code>([^<]*)$/,"<code>$1</code>"); }
+
+window.setT=setT; setT(0);
+</script>
+</body>
+</html>

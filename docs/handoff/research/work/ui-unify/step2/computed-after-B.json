@@ -1,0 +1,88 @@
+{
+ "petmenu": {
+  ".kmenu.petmenu": {
+   "font": "16px/normal",
+   "color": "rgb(238, 238, 241)",
+   "bg": "rgb(28, 28, 31)",
+   "radius": "12px",
+   "h": 207,
+   "w": 200,
+   "x": 606,
+   "y": 436
+  },
+  ".kmenu.petmenu .km-item": {
+   "font": "13.5px/20px",
+   "color": "rgb(238, 238, 241)",
+   "bg": "rgb(35, 35, 39)",
+   "radius": "8px",
+   "h": 30,
+   "w": 190,
+   "x": 611,
+   "y": 469
+  },
+  ".kmenu.petmenu .km-title": {
+   "font": "11.5px/normal",
+   "color": "rgb(143, 143, 154)",
+   "bg": "rgba(0, 0, 0, 0)",
+   "radius": "0px",
+   "h": 26,
+   "w": 190,
+   "x": 611,
+   "y": 441
+  }
+ },
+ "approval": {
+  ".appr.docked": {
+   "font": "16px/normal",
+   "color": "rgb(238, 238, 241)",
+   "bg": "rgb(20, 20, 22)",
+   "radius": "16px",
+   "h": 205,
+   "w": 780,
+   "x": 446,
+   "y": 543
+  },
+  ".comp": {
+   "font": "16px/normal",
+   "color": "rgb(238, 238, 241)",
+   "bg": "rgb(20, 20, 22)",
+   "radius": "16px",
+   "h": 101,
+   "w": 780,
+   "x": 446,
+   "y": 756
+  },
+  "textarea": {
+   "font": "14.5px/22.475px",
+   "color": "rgb(238, 238, 241)",
+   "bg": "rgba(0, 0, 0, 0)",
+   "radius": "0px",
+   "h": 42,
+   "w": 732,
+   "x": 479,
+   "y": 772
+  },
+  ".petstage": {
+   "font": "16px/normal",
+   "color": "rgb(238, 238, 241)",
+   "bg": "rgba(0, 0, 0, 0)",
+   "radius": "0px",
+   "h": 240,
+   "w": 900,
+   "x": 386,
+   "y": 309
+  }
+ },
+ "approval_input_value": "顺便把 README 也更新一下",
+ "access_vs_card": {
+  "menuBottom": 535,
+  "cardTop": 543,
+  "overlap": false
+ },
+ "card_still_there_after_menu_esc": true,
+ "approved_by_1": {
+  "before": "允许 Kite 运行这条命令？",
+  "after": "允许 Kite 修改 src/math.js？",
+  "ok": true
+ }
+}

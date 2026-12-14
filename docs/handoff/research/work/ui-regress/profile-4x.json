@@ -1,0 +1,300 @@
+{
+ "idle_welcome": {
+  "total_ms": 4302.5,
+  "top": [
+   {
+    "fn": "(idle)",
+    "url": "",
+    "pos": "-1:-1",
+    "self_ms": 3325.5,
+    "pct": 77.3,
+    "snip": ""
+   },
+   {
+    "fn": "(program)",
+    "url": "",
+    "pos": "-1:-1",
+    "self_ms": 422.1,
+    "pct": 9.8,
+    "snip": ""
+   },
+   {
+    "fn": "n5",
+    "url": "index-eIhxPrmK.js",
+    "pos": "39:26363",
+    "self_ms": 243.7,
+    "pct": 5.7,
+    "snip": "(r,s,i,l,c,h){const d=1+.08*Math.sin(s*1.1),p=Number($e.cool);r.save(),r.translate(i,l),r.scale(2.1,.78);const"
+   },
+   {
+    "fn": "fillRect",
+    "url": "",
+    "pos": "-1:-1",
+    "self_ms": 35.7,
+    "pct": 0.8,
+    "snip": ""
+   },
+   {
+    "fn": "draw",
+    "url": "index-eIhxPrmK.js",
+    "pos": "101:2165",
+    "self_ms": 16.8,
+    "pct": 0.4,
+    "snip": "x=>n5(x,ct,yi/2,To+6,Zc,de?1:0)}),Dn<1&&f.jsxs(\"div\",{className:\"welcome\",style:{top:To-154,opacity:1-Dn,trans"
+   },
+   {
+    "fn": "(anon)",
+    "url": "index-eIhxPrmK.js",
+    "pos": "48:875",
+    "self_ms": 15.2,
+    "pct": 0.4,
+    "snip": "()=>{const X=s.current?Array.from(s.current.querySelectorAll(\".tab\")):[],g=[];for(const M of X)g[Number(M.data"
+   },
+   {
+    "fn": "step",
+    "url": "index-eIhxPrmK.js",
+    "pos": "8:88379",
+    "self_ms": 14.4,
+    "pct": 0.3,
+    "snip": "(s=mc){const i=this.L;this.idleT=this.agent===\"idle\"&&!this.drag?this.idleT+s:0;const l=this.activePets(),c=[."
+   },
+   {
+    "fn": "c",
+    "url": "index-eIhxPrmK.js",
+    "pos": "8:92626",
+    "self_ms": 13.9,
+    "pct": 0.3,
+    "snip": "(g,M,j,A=1,N=1)=>{s.fillStyle=j,s.fillRect(Math.round(g),Math.round(M),A,N)},h=(g,M,j,A,N=wr)=>{M=Math.round(M"
+   },
+   {
+    "fn": "Sv",
+    "url": "index-eIhxPrmK.js",
+    "pos": "8:100830",
+    "self_ms": 11.4,
+    "pct": 0.3,
+    "snip": "(r,s,i,l,c,h,d){if(s.show<.5)return;const p=s.kind===\"mini\"?av[s.persona??\"nerd\"]:T2[s.kind],{rows:m,eyes:y,ta"
+   },
+   {
+    "fn": "Jt",
+    "url": "index-eIhxPrmK.js",
+    "pos": "94:2932",
+    "self_ms": 9.7,
+    "pct": 0.2,
+    "snip": "P=>{const w=M.current;if(!w)return;const C=w.parentElement?.querySelector(\".comp\");if(!C)return;const V=Math.r"
+   },
+   {
+    "fn": "$g",
+    "url": "index-eIhxPrmK.js",
+    "pos": "8:7996",
+    "self_ms": 9.4,
+    "pct": 0.2,
+    "snip": "(t,e,n,a){switch(e){case\"div\":case\"span\":case\"svg\":case\"path\":case\"a\":case\"g\":case\"p\":case\"li\":break;case\"inpu"
+   },
+   {
+    "fn": "(garbage collector)",
+    "url": "",
+    "pos": "-1:-1",
+    "self_ms": 8.7,
+    "pct": 0.2,
+    "snip": ""
+   },
+   {
+    "fn": "fill",
+    "url": "",
+    "pos": "-1:-1",
+    "self_ms": 7.7,
+    "pct": 0.2,
+    "snip": ""
+   },
+   {
+    "fn": "pl",
+    "url": "index-eIhxPrmK.js",
+    "pos": "7:10720",
+    "self_ms": 7.5,
+    "pct": 0.2,
+    "snip": "(t,e,n){if(e!=null&&typeof e!=\"object\")throw Error(l(62));if(t=t.style,n!=null){for(var a in n)!n.hasOwnProper"
+   },
+   {
+    "fn": "pv",
+    "url": "index-eIhxPrmK.js",
+    "pos": "8:92604",
+    "self_ms": 7.1,
+    "pct": 0.2,
+    "snip": "(r,s,i){const l=r.L,c=(g,M,j,A=1,N=1)=>{s.fillStyle=j,s.fillRect(Math.round(g),Math.round(M),A,N)},h=(g,M,j,A,"
+   },
+   {
+    "fn": "(anon)",
+    "url": "index-eIhxPrmK.js",
+    "pos": "8:63339",
+    "self_ms": 6.8,
+    "pct": 0.2,
+    "snip": "s=>s.kind!==\"mini\"||s.idx<this.set.minis)}towerSize(){let s=0;for(const i of this.activePets())if(!i.ride){let"
+   },
+   {
+    "fn": "mn",
+    "url": "index-eIhxPrmK.js",
+    "pos": "7:110043",
+    "self_ms": 6.5,
+    "pct": 0.2,
+    "snip": "(t,e,n){var a=e.deletions;if(a!==null)for(var o=0;o<a.length;o++){var u=a[o],v=t,S=e,_=S;t:for(;_!==null;){swi"
+   },
+   {
+    "fn": "qt",
+    "url": "index-eIhxPrmK.js",
+    "pos": "7:43904",
+    "self_ms": 6.4,
+    "pct": 0.1,
+    "snip": "(D,z,q,I){if(typeof q==\"object\"&&q!==null&&q.type===Ot&&q.key===null&&q.props.ref===void 0&&(q=q.props.childre"
+   }
+  ]
+ },
+ "thinking": {
+  "total_ms": 4309.5,
+  "top": [
+   {
+    "fn": "(idle)",
+    "url": "",
+    "pos": "-1:-1",
+    "self_ms": 3188.4,
+    "pct": 74.0,
+    "snip": ""
+   },
+   {
+    "fn": "(program)",
+    "url": "",
+    "pos": "-1:-1",
+    "self_ms": 574.4,
+    "pct": 13.3,
+    "snip": ""
+   },
+   {
+    "fn": "draw",
+    "url": "index-eIhxPrmK.js",
+    "pos": "101:2165",
+    "self_ms": 167.5,
+    "pct": 3.9,
+    "snip": "x=>n5(x,ct,yi/2,To+6,Zc,de?1:0)}),Dn<1&&f.jsxs(\"div\",{className:\"welcome\",style:{top:To-154,opacity:1-Dn,trans"
+   },
+   {
+    "fn": "n5",
+    "url": "index-eIhxPrmK.js",
+    "pos": "39:26363",
+    "self_ms": 104.9,
+    "pct": 2.4,
+    "snip": "(r,s,i,l,c,h){const d=1+.08*Math.sin(s*1.1),p=Number($e.cool);r.save(),r.translate(i,l),r.scale(2.1,.78);const"
+   },
+   {
+    "fn": "fillRect",
+    "url": "",
+    "pos": "-1:-1",
+    "self_ms": 58.7,
+    "pct": 1.4,
+    "snip": ""
+   },
+   {
+    "fn": "(anon)",
+    "url": "index-eIhxPrmK.js",
+    "pos": "48:875",
+    "self_ms": 51.8,
+    "pct": 1.2,
+    "snip": "()=>{const X=s.current?Array.from(s.current.querySelectorAll(\".tab\")):[],g=[];for(const M of X)g[Number(M.data"
+   },
+   {
+    "fn": "d2",
+    "url": "index-eIhxPrmK.js",
+    "pos": "93:53238",
+    "self_ms": 12.3,
+    "pct": 0.3,
+    "snip": "(r,s,i,l,c,h,d,p,m){const y=170*i.scale*(.25+.75*l);if(y<=1)return;const b=Math.max(1,i.radius),X=Math.max(y,b"
+   },
+   {
+    "fn": "(garbage collector)",
+    "url": "",
+    "pos": "-1:-1",
+    "self_ms": 10.4,
+    "pct": 0.2,
+    "snip": ""
+   },
+   {
+    "fn": "wf",
+    "url": "index-eIhxPrmK.js",
+    "pos": "7:49706",
+    "self_ms": 6.6,
+    "pct": 0.2,
+    "snip": "(t,e,n,a,o,u){return na=u,Bt=e,e.memoizedState=null,e.updateQueue=null,e.lanes=0,nt.H=t===null||t.memoizedStat"
+   },
+   {
+    "fn": "at",
+    "url": "index-eIhxPrmK.js",
+    "pos": "39:5519",
+    "self_ms": 6.2,
+    "pct": 0.1,
+    "snip": "(s,i,l){return Uv(s,this.base,this.steps,i,l)}}const Bv={search:[\"M168,112a56,56,0,1,1-56-56A56,56,0,0,1,168,1"
+   },
+   {
+    "fn": "drawImage",
+    "url": "",
+    "pos": "-1:-1",
+    "self_ms": 6.1,
+    "pct": 0.1,
+    "snip": ""
+   },
+   {
+    "fn": "Rt",
+    "url": "index-eIhxPrmK.js",
+    "pos": "39:4846",
+    "self_ms": 5.7,
+    "pct": 0.1,
+    "snip": "()=>C2??performance.now()/1e3,z2=r=>{C2=r},ls=(r,s=0,i=1)=>Math.min(i,Math.max(s,r)),Yt=(r,s,i)=>ls((r-s)/i),f"
+   },
+   {
+    "fn": "_draw",
+    "url": "index-eIhxPrmK.js",
+    "pos": "93:37248",
+    "self_ms": 5.6,
+    "pct": 0.1,
+    "snip": "(){const s=this.geom;if(!s||!this.ctx)return;const i=this.ctx,l=this.pal,c=this.kind.name,h=this.h.length;if(i"
+   },
+   {
+    "fn": "Io",
+    "url": "index-eIhxPrmK.js",
+    "pos": "7:96030",
+    "self_ms": 4.5,
+    "pct": 0.1,
+    "snip": "(t,e){try{var n=e.updateQueue,a=n!==null?n.lastEffect:null;if(a!==null){var o=a.next;n=o;do{if((n.tag&t)===t){"
+   },
+   {
+    "fn": "Vb",
+    "url": "index-eIhxPrmK.js",
+    "pos": "95:8607",
+    "self_ms": 4.5,
+    "pct": 0.1,
+    "snip": "(){const[r,s]=Z.useReducer(Ev,Sc),[,i]=Z.useReducer(x=>x+1,0),[l,c]=Z.useState(\"\"),[h,d]=Z.useState(!1),[p,m]="
+   },
+   {
+    "fn": "clearRect",
+    "url": "",
+    "pos": "-1:-1",
+    "self_ms": 4.3,
+    "pct": 0.1,
+    "snip": ""
+   },
+   {
+    "fn": "pv",
+    "url": "index-eIhxPrmK.js",
+    "pos": "8:92604",
+    "self_ms": 3.6,
+    "pct": 0.1,
+    "snip": "(r,s,i){const l=r.L,c=(g,M,j,A=1,N=1)=>{s.fillStyle=j,s.fillRect(Math.round(g),Math.round(M),A,N)},h=(g,M,j,A,"
+   },
+   {
+    "fn": "Ud",
+    "url": "index-eIhxPrmK.js",
+    "pos": "93:51202",
+    "self_ms": 3.5,
+    "pct": 0.1,
+    "snip": "(r,s,i,l,c,h,d,p,m){if(m<=0||h<2.5)return;const y=jc(s),b=Math.max(3,Math.round(h/4.5)),X=h/b;let g=i,M=l,j=c;"
+   }
+  ]
+ }
+}

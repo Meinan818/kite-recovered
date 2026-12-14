@@ -1,0 +1,39 @@
+{
+  "name": "t5-cancel",
+  "model": "nvidia/nemotron-3-ultra-550b-a55b:free",
+  "prompt": "把 src 下每个文件都加上详细的 JSDoc 注释，然后再写一份 2000 字的总结给我。",
+  "steps": [
+    "✓ 思考了 1 秒 (850ms)",
+    "✓ 查看了 src（4 项） (13ms)",
+    "✓ 思考了 2 秒 (2199ms)",
+    "✓ 读取了 src/cart.js（18 行） (6ms)",
+    "✓ 读取了 src/catalog.js（7 行） (4ms)",
+    "✓ 读取了 src/discount.js（7 行） (6ms)",
+    "✓ 读取了 src/format.js（2 行） (5ms)",
+    "✓ 思考了 1 秒 (633ms)",
+    "✓ 思考了 3 秒 (2976ms)"
+  ],
+  "notices": [],
+  "answerChars": 88,
+  "thoughtChars": 906,
+  "titles": 17,
+  "approvals": 0,
+  "turnReason": "done",
+  "turnError": "",
+  "ms": 13286,
+  "firstAnswerMs": 6609,
+  "usageEvents": 3,
+  "lastUsage": {
+    "in": 6864,
+    "out": 158,
+    "ctx": 7022,
+    "lim": 128000
+  },
+  "maxThoughtDeltaChars": 41,
+  "interruptAt": 8007,
+  "firstTurn": {
+    "reason": "interrupted",
+    "ms": 8017,
+    "interruptAt": 8007
+  }
+}

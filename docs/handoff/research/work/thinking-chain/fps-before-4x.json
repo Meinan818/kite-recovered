@@ -1,0 +1,45 @@
+{
+ "which": "before",
+ "rate": 4.0,
+ "win_ms": 3000,
+ "idle_welcome": {
+  "fps": 60.0,
+  "p95_ms": 16.8,
+  "max_ms": 16.8,
+  "main_busy_pct": 7.8,
+  "script_pct": 2.9
+ },
+ "thinking": {
+  "fps": 56.0,
+  "p95_ms": 33.3,
+  "max_ms": 66.7,
+  "main_busy_pct": 55.5,
+  "script_pct": 10.7
+ },
+ "streaming_answer": {
+  "fps": 37.1,
+  "p95_ms": 83.3,
+  "max_ms": 116.7,
+  "main_busy_pct": 49.0,
+  "script_pct": 19.2
+ },
+ "idle_after_turn": {
+  "fps": 50.4,
+  "p95_ms": 49.9,
+  "max_ms": 66.8,
+  "main_busy_pct": 24.0,
+  "script_pct": 10.4
+ },
+ "inventory": {
+  "backdrop_filter_elems": 0,
+  "filter_elems": 0,
+  "canvases": [
+   " 26x12",
+   "ambient 1060x401",
+   "petstage 450x120",
+   " 14x81",
+   " 18x12"
+  ],
+  "dom": 210
+ }
+}

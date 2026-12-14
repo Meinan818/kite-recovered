@@ -1,0 +1,6 @@
+start=7.07
+settings_closed=25.20
+card_ready=25.21
+probe_done=25.65
+end=51.83
+pet_hit=[506, 538]
