@@ -130,6 +130,8 @@ export const THINK_TITLE_MAX = 16;
 export function thinkTitle(s: Step): string {
   const t = [...s.titles].reverse().find((x) => x.text && x.text !== "正在思考")?.text;
   if (!t) return "思考中";
+  // 复述用户问题的句子（“用户问……/用户想要……/The user asks…”）不是“在干什么”，换成固定的短标题
+  if (/^\s*(用户(问|想|要|希望|需要|让|请求|的问题)|the user\b|user (asks|wants|is asking))/i.test(t)) return "理解需求";
   let x = t.trim().replace(/^(好的|嗯|那么|所以|首先|然后|接下来|现在|我(需要|应该|先|要|得|来)|让我(先)?)[，,：:\s]*/, "");
   const cut = x.search(/[，,；;。.!?！？：:]/);
   if (cut >= 4) x = x.slice(0, cut);

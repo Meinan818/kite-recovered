@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { groupProcess, rowLabel, fmtDuration, stepTarget, exploreCounts } from "../src/process.ts";
+import { groupProcess, rowLabel, fmtDuration, stepTarget, exploreCounts, thinkTitle } from "../src/process.ts";
 import type { Step } from "../src/store.ts";
 
 const st = (id: string, kind: Step["kind"], title: string, extra: Partial<Step> = {}): Step => ({
@@ -38,4 +38,10 @@ test("时长格式", () => {
   assert.equal(fmtDuration(72), "1 分 12 秒");
   assert.equal(fmtDuration(120), "2 分");
   assert.equal(fmtDuration(3720), "1 小时 2 分");
+});
+
+test("思考标题：复述用户问题的句子换成“理解需求”，其余照旧", () => {
+  assert.equal(thinkTitle(st("t", "think", "用户问我怎么修这个登录报错")), "理解需求");
+  assert.equal(thinkTitle(st("t", "think", "The user asks how to fix login")), "理解需求");
+  assert.equal(thinkTitle(st("t", "think", "我需要先读配置文件，再看日志")), "先读配置文件");
 });
