@@ -900,7 +900,7 @@ code,
 .shellblock .sb-out { margin: 4px 0 0; white-space: pre-wrap; word-break: break-all; font: inherit; }
 .shellblock .sb-none { margin-top: 4px; color: var(--t4); }
 .shellblock .sb-ft { padding: 4px 10px; text-align: right; font-size: 11px; box-shadow: inset 0 1px var(--line); }
-.shellblock .sb-ft.ok { color: #9fd3b2; }
+.shellblock .sb-ft.ok { color: var(--add); }
 .shellblock .sb-ft.err { color: var(--del); }
 .runerr {
   margin-top: 6px;
@@ -4006,7 +4006,7 @@ button.item.on:hover { background: var(--s2); color: var(--t1); }
 .msvc-row input:focus { border-color: var(--accent); }
 .msvc-row button { height: 34px; padding: 0 16px; border-radius: 8px; background: var(--accent); color: var(--ink, #111); font-size: 13px; font-weight: 600; }
 .msvc-row button:disabled { opacity: 0.5; }
-.msvc-err { color: #e88; margin: 8px 0 0; }
+.msvc-err { color: var(--del); margin: 8px 0 0; }
 .msvc-ok { color: var(--add, #7c7); margin: 8px 0 0; }
 .msvc .link { color: var(--t2); font-size: 13px; padding: 4px 0; text-decoration: underline; text-underline-offset: 3px; }
 .msvc .link:hover { color: var(--t1); }
@@ -4075,8 +4075,8 @@ button.item.on:hover { background: var(--s2); color: var(--t1); }
 /* 计时每 100ms 改一次字：定宽 + contain，改字只在这个小盒子里排版重绘，不牵动整行 / 整个对话 */
 .proc-row .ptime { flex: none; display: inline-block; width: 52px; height: 18px; line-height: 18px; text-align: right; contain: strict; font: 12px/18px var(--mono); color: var(--t3); font-variant-numeric: tabular-nums; }
 .proc-row .nn { font: 12px var(--mono); white-space: nowrap; }
-.proc-row .nn .add { color: var(--add); }
-.proc-row .nn .del { color: var(--del); }
+.proc-row .nn .add { color: var(--accent); }
+.proc-row .nn .del { color: var(--t3); }
 .proc-row .d { font-size: 12px; color: var(--t3); white-space: nowrap; }
 /* 失败：橙色小字（不用红，红只留给 diff 的删除行） */
 .proc-row .bad { font-size: 12px; color: var(--accent); white-space: nowrap; }
@@ -4152,8 +4152,8 @@ button.item.on:hover { background: var(--s2); color: var(--t1); }
 
 .pdiff .pd-hd { display: flex; gap: 8px; align-items: center; padding: 7px 12px; color: var(--t2); background: var(--s2); }
 .pdiff .pd-hd .fn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pdiff .pd-hd .add { color: var(--add); }
-.pdiff .pd-hd .del { color: var(--del); }
+.pdiff .pd-hd .add { color: var(--accent); }
+.pdiff .pd-hd .del { color: var(--t3); }
 .pdiff .pd-body { max-height: 280px; overflow: auto; padding: 4px 0; }
 .pdiff .pl { display: flex; white-space: pre; color: var(--t2); }
 .pdiff .pl .no { width: 38px; flex: none; text-align: right; padding-right: 8px; color: var(--t4); user-select: none; }
@@ -4197,8 +4197,8 @@ button.item.on:hover { background: var(--s2); color: var(--t1); }
 .worked > svg { color: var(--t3); }
 .worked i { font-style: normal; color: var(--t4); }
 .worked .nn { font: 12px var(--mono); margin-left: 2px; }
-.worked .nn .add { color: var(--add); }
-.worked .nn .del { color: var(--del); }
+.worked .nn .add { color: var(--accent); }
+.worked .nn .del { color: var(--t3); }
 .worked .chev { font-style: normal; display: inline-flex; align-items: center; color: var(--t4); transition: transform 0.2s var(--ease-out); }
 .worked.open .chev { transform: rotate(90deg); }
 .worked:hover { background: var(--s2); color: var(--t1); }
@@ -4410,7 +4410,7 @@ button.item.on:hover { background: var(--s2); color: var(--t1); }
 .side .item .meta { font: 12px var(--mono); color: var(--t4); white-space: nowrap; }
 .side .item.on .meta { color: var(--t3); }
 .side .item .sub { grid-column: auto; font: 12px var(--mono); }
-.side .item .sub .add { color: var(--add); } .side .item .sub .del { color: var(--del); }
+.side .item .sub .add { color: var(--accent); } .side .item .sub .del { color: var(--t3); }
 .side .dot { justify-self: center; width: 6px; height: 6px; border-radius: 50%; background: var(--t4); box-shadow: none; }
 .side .dot.live { background: var(--accent); box-shadow: none; }
 .side .dot.ask { background: var(--accent); }
@@ -4974,8 +4974,8 @@ html.kite-electron .kset-nav .kset-back { -webkit-app-region: no-drag; }
 .phfile em { font-size: 12px; color: var(--t4); }
 .phfile .phcnt { font: 12px var(--mono); font-variant-numeric: tabular-nums; }
 .phfile .phcnt b { font-weight: 400; }
-.phfile .phcnt .add { color: var(--add); }
-.phfile .phcnt .del { color: var(--del); }
+.phfile .phcnt .add { color: var(--accent); }
+.phfile .phcnt .del { color: var(--t3); }
 /* 侧栏底部“设置”：和“新对话”同一套（13.5、悬停才露快捷键） */
 .sfoot { font-size: 13.5px; }
 .sfoot .kbd { margin-left: auto; font: 12px var(--mono); color: var(--t4); background: none; box-shadow: none; padding: 0; opacity: 0; transition: opacity 0.2s var(--ease-out); }
@@ -5042,3 +5042,18 @@ html.kite-electron .kset-nav .kset-back { -webkit-app-region: no-drag; }
 .empty.pix b { font-size: 13.5px; line-height: 20px; color: var(--t1); }
 .empty.pix > span:not(.eic) { font-size: 12.5px; line-height: 19px; color: var(--t3); max-width: 340px; }
 .kr-empty.pix .kempty-art { margin-bottom: 8px; }
+
+/* look-1 ④ 浅色下开关“关”的状态：原来是浅灰轨道 + 深灰圆钮，乍看像开着；改成白钮 + 细描边，开 = 黑轨白钮，一眼分得清 */
+:root.light .ktog:not(.on) { background: var(--s3); }
+:root.light .ktog:not(.on) i { background: #fff; box-shadow: 0 0 0 1px rgba(var(--fg), 0.22); }
+:root.light .ktog:hover:not(.on):not(:disabled) i { background: #fff; box-shadow: 0 0 0 1px rgba(var(--fg), 0.5); }
+:root.light .setup .tog:not(.on) i, :root.light .pset .tog:not(.on) i { background: #fff; box-shadow: 0 0 0 1px rgba(var(--fg), 0.22); }
+/* 并行页“新建 worktree”按钮里换成 Phosphor 加号后，图标和字要对齐 */
+.phome .petpill { display: inline-flex; align-items: center; gap: 6px; }
+/* 浅色下浮层（命令面板/菜单/弹窗/提示条）原来用第 3 层 #ececef，和变暗的背景几乎一个灰，浮不起来；浅色里浮层改纯白实底 + 描边 + 原阴影 */
+:root.light .pop, :root.light .menu, :root.light .mpop, :root.light .pal, :root.light .pset, :root.light .accessmenu, :root.light .sessmenu, :root.light .dlg, :root.light .toast, :root.light #keys, :root.light .back-bottom, :root.light .agentTag, :root.light #wtag {
+  background: var(--s1) !important;
+  border-color: var(--line-3);
+}
+:root.light .kmenu, :root.light .ktoast { background: var(--s1); border-color: var(--line-3); }
+:root.light .kmenu .km-item.hl { background: var(--s2); }

@@ -14,7 +14,7 @@ import { flushSync } from "react-dom";
 import type { CheckpointInfo, Command, Effort, KiteEvent } from "@kite/protocol";
 import { EFFORT_ORDER } from "@kite/assets";
 import { reduce, initial, usageLine, type State } from "./store.ts";
-import { DEFAULT_LAYOUT, LIMITS, clamp as clampW, parse, type Layout } from "./layout.ts";
+import { DEFAULT_LAYOUT, LIMITS, clamp as clampW, parse, squeezeOther, type Layout } from "./layout.ts";
 import { connect } from "./client.ts";
 import { demoScript, DEMO_PROMPT, DEMO_WORKSPACE, MODELS, modelName, type ModelInfo, type Timed, type DemoRun } from "./demo.ts";
 import { now, setVirtual } from "./clock.ts";
@@ -866,6 +866,9 @@ export function App() {
     if (!u.layout.leftOpen && !u.layout.rightOpen) u.walk = [at + 0.8, at + 2.6]; // 地方变宽，螃蟹出去溜达一圈
     if (side === "right") { u.rCloseAt = open ? undefined : at; if (!open) { clearTimeout(u.rCloseT); u.rCloseT = window.setTimeout(() => force(), R_OUT_MS + 20); } }
     save(); force();
+    // 窄窗口里两栏同时开会把对话区挤到三百来像素（输入框发送键被挤出去、改动卡标题竖排），打开一侧时让另一侧让位
+    const other = open ? squeezeOther(u.layout, side, innerWidth - WIN_INSET.side * 2) : null;
+    if (other) toggleSide(other, false);
   };
   const openSide = (side: Side) => { if (!(side === "left" ? u.layout.leftOpen : u.layout.rightOpen)) toggleSide(side, false); };
   const startDrag = (side: Side) => (ev: React.PointerEvent) => {
@@ -1208,7 +1211,7 @@ export function App() {
   // 命令面板的条目
   const palItems: PalItem[] = [
     { id: "c-new", group: "命令", title: "新对话", icon: "plus", kbd: ["Ctrl", "N"], run: () => newChat() },
-    { id: "c-fork", group: "命令", title: "分叉当前会话", sub: "原会话保留，文件不回滚", icon: "clock", run: () => forkSession(sid.current) },
+    { id: "c-fork", group: "命令", title: "分叉当前会话", sub: "原会话保留，文件不回滚", icon: "branch", run: () => forkSession(sid.current) },
     { id: "c-project", group: "命令", title: "切换项目", sub: project, icon: "folder", run: () => void pickProject() },
     { id: "c-left", group: "命令", title: "切换左栏", icon: "sideL", kbd: ["Ctrl", "B"], run: () => toggleSide("left", true) },
     { id: "c-right", group: "命令", title: "切换右栏", icon: "sideR", kbd: ["Ctrl", "J"], run: () => toggleSide("right", true) },

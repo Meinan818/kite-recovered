@@ -9,3 +9,10 @@ export function toggle(l: Layout, side: "left" | "right"): Layout { return side 
 export function parse(raw: string | null): Layout {
   try { const o = JSON.parse(raw ?? "") as Partial<Layout>; return { left: clamp(Number(o.left ?? DEFAULT_LAYOUT.left), LIMITS.left), right: clamp(Number(o.right ?? DEFAULT_LAYOUT.right), LIMITS.right), leftOpen: o.leftOpen !== false, rightOpen: o.rightOpen === true }; } catch { return DEFAULT_LAYOUT; }
 }
+/** 对话区最窄可读宽度：再窄输入框按钮、思考链小结、改动卡标题都会被挤坏 */
+export const MIN_CENTER = 520;
+/** 刚打开 opened 这一侧后，若两栏都开着、对话区窄于 MIN_CENTER，返回要顺手收起的另一侧（像 VS Code 窄窗口里开面板会让出侧栏） */
+export function squeezeOther(l: Layout, opened: "left" | "right", winW: number, minCenter = MIN_CENTER): "left" | "right" | null {
+  if (!l.leftOpen || !l.rightOpen) return null;
+  return winW - l.left - l.right < minCenter ? (opened === "left" ? "right" : "left") : null;
+}

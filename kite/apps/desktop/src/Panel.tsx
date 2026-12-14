@@ -199,12 +199,12 @@ function WorktreeView({ cwd, demo }: Pick<PanelProps, "cwd" | "demo">) {
     } catch (e) { setMsg({ text: `失败：${e instanceof Error ? e.message : e}`, err: true }); }
     finally { setBusy(false); }
   };
-  if (demo) return <div className="phome"><div className="mute">演示模式不操作真实 worktree。</div></div>;
+  if (demo) return <Empty icon="branch" title="演示模式不建 worktree" sub="连上内核后，在这里开并行任务：每个任务一个独立工作区，主工作区不会被改" />;
   return (
     <div className="phome">
       <div className="phsearch"><Icon name="branch" size={15} /><input value={name} onChange={(e) => setName(e.target.value)} placeholder="新并行任务名字（例如 fix-login）" spellCheck={false} /></div>
       <div style={{ display: "flex", gap: 8 }}>
-        <button className="fx petpill on" disabled={busy || !name.trim()} onClick={() => void call("/api/worktree/new", { name: name.trim() }).then(() => setName(""))}>＋ 新建 worktree</button>
+        <button className="fx petpill on" disabled={busy || !name.trim()} onClick={() => void call("/api/worktree/new", { name: name.trim() }).then(() => setName(""))}><Icon name="plus" size={12} color="currentColor" />新建 worktree</button>
         <button className="fx petpill" onClick={() => void load()} disabled={busy}>刷新</button>
       </div>
       {msg && <div className="mute" style={{ fontSize: 12, color: msg.err ? THEME.del : THEME.t2 }}>{msg.text}</div>}
