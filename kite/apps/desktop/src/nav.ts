@@ -82,3 +82,36 @@ export function parseLastModel(raw: string | null): ModelRef | undefined {
 export function sessionCreateCommand(q: URLSearchParams, model: ModelRef, engine?: EngineId): CreateCommand {
   return { type: "session.create", cwd: q.get("cwd") ?? ".", model, effort: "high", ...(engine ? { engine } : {}) };
 }
+
+/**
+ * 网页版“选择项目文件夹”的路径面包屑：主目录下面的显示成 ~ / a / b，其余从根开始（Windows 盘符 C: 算一段）。
+ * 每段带它对应的完整路径（点了就跳过去）；分隔符用内核报的（Windows 是 \）。
+ */
+export function pathCrumbs(p: string, sep: string, home?: string): { label: string; path: string }[] {
+  const s = sep === "\\" ? "\\" : "/";
+  const norm = (x: string) => x.replace(/[\\/]+$/, "") || x;
+  const full = norm(p), h = home ? norm(home) : undefined;
+  const same = (a: string, b: string) => (s === "\\" ? a.toLowerCase() === b.toLowerCase() : a === b);
+  const out: { label: string; path: string }[] = [];
+  let rest: string, acc: string;
+  if (h && (same(full, h) || same(full.slice(0, h.length + 1), h + s))) {
+    out.push({ label: "~", path: h }); acc = h; rest = full.slice(h.length + 1);
+  } else if (s === "\\" && /^[A-Za-z]:/.test(full)) {
+    acc = full.slice(0, 2) + "\\"; out.push({ label: full.slice(0, 2), path: acc }); rest = full.slice(3);
+  } else {
+    acc = "/"; out.push({ label: "/", path: "/" }); rest = full.replace(/^\/+/, "");
+  }
+  for (const part of rest.split(/[\\/]+/).filter(Boolean)) {
+    acc = acc.endsWith(s) ? acc + part : acc + s + part;
+    out.push({ label: part, path: acc });
+  }
+  return out;
+}
+
+/** 粘贴的路径：去引号和首尾空白、去结尾分隔符（根目录保留）；空串返回 undefined */
+export function cleanPastedPath(raw: string): string | undefined {
+  let t = raw.trim().replace(/^["']|["']$/g, "").trim();
+  if (!t) return undefined;
+  if (!/^([A-Za-z]:[\\/]?|[\\/])$/.test(t)) t = t.replace(/[\\/]+$/, "");
+  return t;
+}

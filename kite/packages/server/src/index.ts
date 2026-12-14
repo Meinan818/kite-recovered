@@ -34,8 +34,11 @@ export interface ServerOptions {
   /**
    * 设置页“模型服务”：POST /api/config/apikey { provider?, key } 存 key 并热更新模型清单。
    * 不给就 404（桌面版走 Electron IPC + safeStorage，不开这个口）。
+   * 可返回 { note }：一句话说明 key 实际存在哪（原样带回给界面）。
    */
-  saveApiKey?: (provider: string, key: string) => Promise<void> | void;
+  saveApiKey?: (provider: string, key: string) => Promise<void | { note?: string }> | void | { note?: string };
+  /** 设置页存 key 那行下面的说明（key 会存在哪），GET /api/models 的 keyStorage 字段；不给界面用自己的默认说法 */
+  keyStorage?: string | (() => string | undefined);
   /**
    * 设置页“默认模型”：POST /api/config/default { provider, model } 写进配置文件（config.json 的 default），
    * 之后 GET /api/models 的 default 就是它。不给就 404（桌面版走 Electron IPC 改同一份配置）。
@@ -258,7 +261,8 @@ export function createServer(opts: ServerOptions): http.Server {
       if (req.method === "GET" && url.pathname === "/api/models") {
         const models = typeof opts.models === "function" ? opts.models() : opts.models ?? [];
         const def = typeof opts.defaultModel === "function" ? opts.defaultModel() : opts.defaultModel;
-        return json(200, { models, ...(def ? { default: def } : {}), canSaveKey: !!opts.saveApiKey, canSetDefault: !!opts.setDefaultModel });
+        const keyStorage = opts.saveApiKey ? (typeof opts.keyStorage === "function" ? opts.keyStorage() : opts.keyStorage) : undefined;
+        return json(200, { models, ...(def ? { default: def } : {}), canSaveKey: !!opts.saveApiKey, canSetDefault: !!opts.setDefaultModel, ...(keyStorage ? { keyStorage } : {}) });
       }
       if (req.method === "POST" && url.pathname === "/api/config/default") {
         if (!opts.setDefaultModel) return json(404, { error: "not found" });
@@ -298,11 +302,12 @@ export function createServer(opts: ServerOptions): http.Server {
         const body = JSON.parse(await readBody(req) || "{}") as { provider?: unknown; key?: unknown };
         const provider = typeof body.provider === "string" && body.provider ? body.provider : "deepseek";
         if (typeof body.key !== "string" || !body.key.trim()) return json(400, { error: "API key 不能为空" });
-        try { await opts.saveApiKey(provider, body.key); }
+        let note: string | undefined;
+        try { const r = await opts.saveApiKey(provider, body.key); note = r && typeof r.note === "string" ? r.note : undefined; }
         catch (e) { return json(400, { error: e instanceof Error ? e.message : String(e) }); }
         const models = typeof opts.models === "function" ? opts.models() : opts.models ?? [];
         const def = typeof opts.defaultModel === "function" ? opts.defaultModel() : opts.defaultModel;
-        return json(200, { ok: true, models, ...(def ? { default: def } : {}) });
+        return json(200, { ok: true, models, ...(def ? { default: def } : {}), ...(note ? { note } : {}) });
       }
       if (req.method === "GET" && url.pathname === "/api/sessions") {
         // 只读摘要（<id>.meta.json），不把每个会话的完整历史读进来：会话多、历史长时侧栏也秒开
@@ -444,7 +449,12 @@ export function createServer(opts: ServerOptions): http.Server {
       if (req.method === "GET" && url.pathname === "/api/dir") {
         const p = path.resolve(url.searchParams.get("path") ?? process.cwd());
         if (!dirAllowed(kernel, p)) return json(403, { error: "目录不在允许范围内" });
-        return json(200, { path: p, entries: listDir(p) });
+        // 网页版“选择项目文件夹”：dirs=1 只要子目录；带上一级（在允许范围内才给）和主目录，界面往上翻、回主目录用
+        let entries: { name: string; dir: boolean }[];
+        try { entries = listDir(p); } catch (e) { return json(404, { error: `打不开这个目录：${e instanceof Error ? e.message : e}` }); }
+        if (url.searchParams.get("dirs") === "1") entries = entries.filter((x) => x.dir);
+        const up = path.dirname(p);
+        return json(200, { path: p, entries, sep: path.sep, home: os.homedir(), ...(up !== p && dirAllowed(kernel, up) ? { parent: up } : {}) });
       }
       if (req.method === "GET" && url.pathname === "/api/events") {
         const sessionId = url.searchParams.get("sessionId");

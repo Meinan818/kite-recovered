@@ -37,6 +37,8 @@ export interface SettingsProps {
   models: { provider: string; model: string; name: string }[];
   defaultModel: ModelRef | undefined;
   base: string; token?: string | undefined; canSaveKey: boolean; onKeySaved: () => void;
+  /** 网页版：内核报的 key 存法说明（GET /api/models 的 keyStorage） */
+  keyStorage?: string | undefined;
   /** 默认模型写到哪（settingsModel.ts defaultModelTarget）；选了新的交给 App 去写配置 */
   defaultTarget?: DefaultModelTarget;
   onDefaultModel?: (m: ModelRef) => void;
@@ -235,7 +237,7 @@ function control(id: string, p: SettingsProps): { ctl?: ReactNode; below?: React
       };
     }
     case "apiKey":
-      return { below: <QuickKey base={p.base} token={p.token} canSaveKey={p.canSaveKey} empty={!p.models.length} onSaved={p.onKeySaved} /> };
+      return { below: <QuickKey base={p.base} token={p.token} canSaveKey={p.canSaveKey} keyStorage={p.keyStorage} empty={!p.models.length} onSaved={p.onKeySaved} /> };
     case "providers":
       return desktop()
         ? { below: <ProviderManager onDone={p.onClose} /> }

@@ -211,3 +211,8 @@ export function approvalKeyOwner(k: { key: string; ctrlKey?: boolean; metaKey?: 
 export function approvalDock(card: number, cardH: number, gap = 8): { cardY: number; lift: number } {
   return { cardY: (1 - card) * 8, lift: (cardH + gap) * Math.max(0, Math.min(1, card)) };
 }
+
+/** 网页版存 key 的说明：内核报了就照登；老内核没报（它会写进 config.json）就如实说 */
+export function quickKeyNote(fromKernel: string | undefined): string {
+  return fromKernel?.trim() || "保存到这台电脑上的 Kite 配置里（仅当前用户可读）。";
+}

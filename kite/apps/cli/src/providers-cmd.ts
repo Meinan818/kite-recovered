@@ -3,7 +3,7 @@
  * key 从现有 config/env 读，只进请求头，输出里永远不打印 key。
  */
 import { listModels } from "@kite/providers";
-import { configPath, listConfiguredProviders, loadConfigFile, type ConfiguredProvider } from "./config.ts";
+import { configPath, listConfiguredProviders, loadConfigFile, withStoredKeys, type ConfiguredProvider } from "./config.ts";
 
 export const PROVIDERS_HELP = `用法：kite providers            列出已配置的模型服务（不打印 key）
       kite providers test       逐个拉模型列表测连接（报模型数和耗时）
@@ -46,7 +46,8 @@ export async function runProvidersCmd(argv: string[], deps: ProvidersCmdDeps = {
 
   let providers: ConfiguredProvider[];
   try {
-    providers = listConfiguredProviders(loadConfigFile(deps.configFile ?? configPath(env)), env);
+    const file = loadConfigFile(deps.configFile ?? configPath(env));
+    providers = listConfiguredProviders(file, withStoredKeys(file, env));
   } catch (e) {
     err("配置有问题：" + (e instanceof Error ? e.message : e));
     return 1;

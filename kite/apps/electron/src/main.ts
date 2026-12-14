@@ -16,6 +16,7 @@ import { loadSecretsIntoEnv, saveApiKey, removeApiKey, setupStatus, updateProvid
   type Cipher, type SaveKeyInput, type UpdateProviderInput } from "./settings.ts";
 import { createProvider, listModels, ModelListError, runSelfCheck } from "@kite/providers";
 import { discoverSkillsSafe } from "@kite/cli/src/mcp.ts";
+import { loadKeysIntoEnv, removeKey as removeStoredKey } from "@kite/cli/src/keystore.ts";
 import { loadWindowState, saveWindowState, fitToDisplays, MIN_SIZE, type WindowState } from "./window-state.ts";
 import { APP_ORIGIN, APP_SCHEME, IPC, MIME, folderFromArgv, pickMaterial, proxyHeaders, proxyTarget, rendererUrl, staticFile, type WindowAction } from "./shell.ts";
 import { shimCss } from "./shim.ts";
@@ -126,6 +127,9 @@ async function boot(): Promise<void> {
   if (process.platform !== "darwin") Menu.setApplicationMenu(null);
   takeFolderArg(process.argv);
   const r = await loadSecretsIntoEnv({ home: HOME, env: secretEnv, cipher });
+  // 网页版 / kite serve 存的 key 在 keystore.json（DPAPI 等）：safeStorage 那份没有的再从这里补（已有的不覆盖）
+  try { const k = loadKeysIntoEnv({ home: HOME, env: secretEnv }); if (k.loaded.length) log("从 keystore 读到 key：", k.loaded.join(", ")); }
+  catch { /* 读不了不挡启动 */ }
   if (r.failed.length) log("这些服务的 key 解不开（换了电脑或 Windows 账户？），需要重新填写：", r.failed.join(", "));
   registerProtocol();
   lockDownSession();
@@ -353,6 +357,7 @@ function registerIpc(): void {
     if (!trusted(e)) throw new Error("forbidden");
     try {
       const removed = removeProvider({ configFile: CONFIG, home: HOME, env: secretEnv }, provider);
+      try { removeStoredKey({ home: HOME }, removed.provider); } catch { /* 网页版那份删不掉不挡 */ }
       const r = await reloadAfterConfigChange(true);
       log(`已删除服务 ${removed.provider}${r.reloaded ? "，内核已重启" : "（未重载）"}`);
       return { ok: true, ...removed, reloaded: r.reloaded,
@@ -369,7 +374,10 @@ function registerIpc(): void {
   });
   ipcMain.handle(IPC.removeApiKey, (e, provider: string) => {
     if (!trusted(e)) throw new Error("forbidden");
-    return removeApiKey({ home: HOME, env: secretEnv }, String(provider));
+    const a = removeApiKey({ home: HOME, env: secretEnv }, String(provider));
+    let b = false; // 网页版 / kite serve 存的那份也删，免得下次启动又被读回来
+    try { b = removeStoredKey({ home: HOME }, String(provider)); } catch { /* 删不掉不挡 */ }
+    return a || b;
   });
   ipcMain.handle(IPC.skills, async (e, cwd?: unknown) => {
     if (!trusted(e)) throw new Error("forbidden");

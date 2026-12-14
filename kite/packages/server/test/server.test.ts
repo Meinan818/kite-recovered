@@ -113,6 +113,26 @@ test("整改1：/api/dir 不能枚举任意目录", async () => {
   srv.closeAllConnections(); srv.close();
 });
 
+test("网页版选项目文件夹：/api/dir?dirs=1 只给子目录，带上一级（在范围内才给）和主目录；打不开的目录 404", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { srv, base } = await boot();
+  const root = fs.mkdtempSync(path.join(os.homedir(), ".kite-pick-"));
+  try {
+    fs.mkdirSync(path.join(root, "proj-a")); fs.writeFileSync(path.join(root, "readme.txt"), "x");
+    const j = await (await fetch(base + "/api/dir?dirs=1&path=" + encodeURIComponent(root))).json() as { path: string; entries: { name: string; dir: boolean }[]; parent?: string; home: string; sep: string };
+    assert.deepEqual(j.entries, [{ name: "proj-a", dir: true }], "文件不列");
+    assert.equal(j.parent, path.dirname(root), "主目录下面的目录能往上翻");
+    assert.equal(j.home, os.homedir());
+    assert.equal(j.sep, path.sep);
+    const etc = await fetch(base + "/api/dir?dirs=1&path=" + encodeURIComponent("/etc"));
+    assert.equal(etc.status, 403, "dirs=1 也不放宽范围");
+    const gone = await fetch(base + "/api/dir?dirs=1&path=" + encodeURIComponent(path.join(root, "nope")));
+    assert.equal(gone.status, 404);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); srv.closeAllConnections(); srv.close(); }
+});
+
 /* ---- 紧急真机 bug：打开已存盘旧会话（恢复+历史回放）、不存在 id 报错、项目 cwd 传递 ---- */
 
 async function bootWithStore() {
@@ -222,16 +242,19 @@ test("可用性第一步：/api/models 带默认模型；存 key 接口热更新
   let models: { provider: string; model: string }[] = [];
   const srv = createServer({
     kernel, models: () => models, defaultModel: () => models[0],
-    saveApiKey: (provider, key) => { if (key === "bad") throw new Error("坏 key"); models = [{ provider, model: "deepseek-flash" }]; },
+    saveApiKey: (provider, key) => { if (key === "bad") throw new Error("坏 key"); models = [{ provider, model: "deepseek-flash" }]; return { note: "存进钥匙串了" }; },
+    keyStorage: () => "会存进系统密钥库",
   });
   await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
   let m = await (await fetch(base + "/api/models")).json() as { models: unknown[]; default?: unknown; canSaveKey: boolean };
   assert.deepEqual(m.models, []); assert.equal(m.default, undefined); assert.equal(m.canSaveKey, true);
+  assert.equal((m as { keyStorage?: string }).keyStorage, "会存进系统密钥库", "界面照登内核报的 key 存法");
   const bad = await fetch(base + "/api/config/apikey", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key: "bad" }) });
   assert.equal(bad.status, 400);
   const ok = await (await fetch(base + "/api/config/apikey", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key: "sk-1" }) })).json() as { ok: boolean; default: unknown };
   assert.equal(ok.ok, true);
+  assert.equal((ok as { note?: string }).note, "存进钥匙串了", "存完带回实际存法");
   assert.deepEqual(ok.default, { provider: "deepseek", model: "deepseek-flash" });
   m = await (await fetch(base + "/api/models")).json() as { models: unknown[]; default?: unknown; canSaveKey: boolean };
   assert.equal(m.models.length, 1, "存完 key 不重启就能拿到新清单");

@@ -36,6 +36,7 @@ import { parseUiPrefs, serializeUiPrefs, UI_PREFS_KEY, DEFAULT_UI, defaultModelT
 import { isComposingKey } from "./keys.ts";
 import { layers, routeKey, pushToast, type ToastItem } from "./overlay.ts";
 import { Menu, Dialog, usePresence, type MenuEntry } from "./Menu.tsx";
+import { FolderPicker, demoLister, serverLister } from "./FolderPicker.tsx";
 import { Toasts } from "./Toast.tsx";
 import { openSessionUrl, switchProjectUrl, stripSetupParam, sessionCreateCommand, forkSessionBody, pickModel as chooseModel, urlModel, parseLastModel } from "./nav.ts";
 import { ACCESS_INFO, ACCESS_ORDER, accessOf, type Access } from "./access.ts";
@@ -182,6 +183,11 @@ export function App() {
   const connRef = useRef(conn); connRef.current = conn;
   const retryRef = useRef<() => void>(() => {});
   const [canSaveKey, setCanSaveKey] = useState(false);
+  /** 网页版 / 演示的“选择项目文件夹”框开着没 */
+  const [folderPick, setFolderPick] = useState(false);
+  const folderLister = useMemo(() => (DEMO ? demoLister() : serverLister(params.get("server") ?? "http://127.0.0.1:4317", params.get("token") ?? undefined)), []);
+  /** 网页版：内核说 key 会存在哪（DPAPI/钥匙串/钥匙圈/单独文件），设置页存 key 那行下面照登 */
+  const [keyStorage, setKeyStorage] = useState<string | undefined>(undefined);
   const [accessOpen, setAccessOpen] = useState(false);
   const accessBtn = useRef<HTMLButtonElement>(null);
   /** 右下角通知（最多 3 条，普通 8 秒、错误常驻） */
@@ -554,9 +560,9 @@ export function App() {
       void openP?.then(({ ok, j }) => { const p = previewOf(j); if (ok && p && !closed && !sid.current) dispatch({ type: "history.preview", ...p, t: now() }); }, () => {});
       try {
         const r = await fetch(`${base}/api/models${q}`);
-        const j = await r.json().catch(() => ({})) as { models?: { provider: string; model: string }[]; default?: { provider: string; model: string }; canSaveKey?: boolean; canSetDefault?: boolean; error?: string };
+        const j = await r.json().catch(() => ({})) as { models?: { provider: string; model: string }[]; default?: { provider: string; model: string }; canSaveKey?: boolean; canSetDefault?: boolean; keyStorage?: string; error?: string };
         if (!r.ok) throw new Error(j.error ?? `内核返回 ${r.status}`);
-        list = j.models ?? []; def = j.default; setCanSaveKey(!!j.canSaveKey); setCfgDefault(j.default); setCanSetDefault(!!j.canSetDefault);
+        list = j.models ?? []; def = j.default; setCanSaveKey(!!j.canSaveKey); setKeyStorage(typeof j.keyStorage === "string" ? j.keyStorage : undefined); setCfgDefault(j.default); setCanSetDefault(!!j.canSetDefault);
         defTargetRef.current = defaultModelTarget({ desktop: !!window.kite?.setup, canSetDefault: !!j.canSetDefault });
       } catch (e) {
         down(`连不上内核（${base}）：${e instanceof Error ? e.message : e}`);
@@ -662,8 +668,8 @@ export function App() {
     } catch (e) { toast(`默认模型没改成：${e instanceof Error ? e.message : e}`, true); }
   };
   const pickProject = async () => {
-    if (DEMO) { toast("演示模式不能选项目文件夹"); return; }
-    if (!window.kite) { toast("网页版不能选文件夹：请用桌面版，或在地址栏加 ?cwd=项目路径", true); return; }
+    // 网页版 / 演示：浏览器拿不到系统对话框选的完整路径，开内核列目录的选择框（演示用假目录树，只看界面）
+    if (DEMO || !window.kite) { setFolderPick(true); return; }
     try {
       const dir = await window.kite.pickFolder();
       if (!dir) return;
@@ -1741,10 +1747,10 @@ export function App() {
       <Toasts right={Math.round(R) + 16} items={openError ? [...toasts, { id: -1, text: openError, err: true, action: { label: "新对话", run: newChat } }] : toasts}
         onClose={(id) => { if (id === -1) setOpenError(""); else setToasts((l) => l.filter((x) => x.id !== id)); }} />
       {settingsUsed && <Suspense fallback={null}><Settings open={settings.open} section={settings.section} focus={settings.focus} onSection={(sec) => { lastSection.current = sec; }} onClose={closeSettings}
-        project={project} cwd={s.cwd || params.get("cwd") || ""} canPickProject={!DEMO && !!window.kite} onPickProject={() => void pickProject()}
+        project={project} cwd={s.cwd || params.get("cwd") || ""} canPickProject={!DEMO} onPickProject={() => void pickProject()}
         ui={uiPrefs} onUi={setUiPrefs} autoVerify={autoVerify} onAutoVerify={(on) => { if (on !== autoVerifyRef.current) toggleAutoVerify(); }}
         models={models} defaultModel={shownDefaultModel(uiPrefs, cfgDefault, defTarget)} defaultTarget={defTarget} onDefaultModel={(m) => void saveDefaultModel(m)}
-        base={params.get("server") ?? "http://127.0.0.1:4317"} token={params.get("token") ?? undefined} canSaveKey={canSaveKey}
+        base={params.get("server") ?? "http://127.0.0.1:4317"} token={params.get("token") ?? undefined} canSaveKey={canSaveKey} keyStorage={keyStorage}
         onKeySaved={() => { if (!sid.current) retryRef.current(); else void fetch(`${params.get("server") ?? "http://127.0.0.1:4317"}/api/models${params.get("token") ? `?token=${encodeURIComponent(params.get("token")!)}` : ""}`).then((r) => r.json()).then((j: { models?: { provider: string; model: string }[] }) => setModelList(j.models ?? [])).catch(() => {}); }}
         access={access} canSetAccess={DEMO || !!sid.current} onAccess={setAccess}
         theme={u.theme.name} onTheme={(n) => { if (n !== u.theme.name) flipTheme(); }}
@@ -1785,6 +1791,13 @@ export function App() {
           <Menu open={!!petMenu?.outfit} at={m ? { x: m.x, y: m.y } : undefined} title={name + " · 换装"} width={200} items={outfitItems} className="petmenu" onClose={() => setPetMenu(undefined)} />
         </>;
       })()}
+      <FolderPicker open={folderPick} start={s.cwd || params.get("cwd") || undefined} list={folderLister} onClose={() => setFolderPick(false)}
+        onPick={(dir) => {
+          setFolderPick(false);
+          if (DEMO) { toast(`演示模式：真实使用时会在「${basename(dir)}」里开新会话`); return; }
+          if (dir.replace(/[\\/]+$/, "") === sRef.current.cwd.replace(/[\\/]+$/, "")) { toast(`已在项目「${basename(dir)}」`); return; }
+          location.href = switchProjectUrl(location.href, dir, nonce());
+        }} />
       {dlgShown && (
         <Dialog open={!!sessDialog} onClose={() => setSessDialog(undefined)} dismissOnBackdrop={dlgShown.kind !== "delete"} label={dlgShown.kind === "rename" ? "重命名会话" : "删除会话"}>
             {((sessDialog: NonNullable<typeof dlgShown>) => sessDialog.kind === "rename" ? <>
