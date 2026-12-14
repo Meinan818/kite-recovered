@@ -185,7 +185,7 @@ export class CodexKernel {
   }
 
   private wire(key: string, c: CodexConnection) {
-    c.rpc.onAnyNotification((n) => this.onNotification(n.method, n.params));
+    c.rpc.onAnyNotification((n) => n.method === "windows/worldWritableWarning" ? this.worldWritable(c, n.params) : this.onNotification(n.method, n.params));
     c.rpc.setServerRequestHandler((req) => this.onServerRequest(req));
     c.rpc.on("close", (err: Error) => {
       this.conns.delete(key);
@@ -309,6 +309,24 @@ export class CodexKernel {
     if (!s.codexTurnId || !s.threadId || !s.conn) { s.interruptWanted = true; return; }
     void s.conn.rpc.request("turn/interrupt", { threadId: s.threadId, turnId: s.codexTurnId })
       .catch(() => { if (s.running) this.finishTurn(s, "interrupted"); });
+  }
+
+  /**
+   * codex 的 Windows 沙箱发现有“所有人可写”的目录（受限令牌挡不住往那里写）：不带 threadId，按连接广播。
+   * 记进这条连接的 isolation.hint（之后开的会话也看得到），并给当前用这条连接的会话各提示一次。
+   */
+  private worldWritable(c: CodexConnection, p: any) {
+    const paths: string[] = Array.isArray(p?.samplePaths) ? p.samplePaths.map(String).slice(0, 5) : [];
+    const more = Number(p?.extraCount) > 0 ? ` 等另外 ${Number(p.extraCount)} 处` : "";
+    const text = p?.failedScan
+      ? "Codex 的 Windows 沙箱没能扫描完“所有人可写”的目录，沙箱对这些目录可能挡不住写入。"
+      : `这些目录所有人都能写，Codex 的 Windows 沙箱挡不住往里写：${paths.join("、")}${more}。建议收紧它们的权限（右键 → 属性 → 安全）。`;
+    if (c.isolation) c.isolation = { ...c.isolation, hint: [c.isolation.hint, text].filter(Boolean).join(" ") };
+    for (const s of this.sessions.values()) {
+      if (s.conn !== c) continue;
+      this.emit(s, { type: "notice", level: "info", text });
+      this.emitSettings(s);
+    }
   }
 
   private sessionOf(p: any): CSession | undefined {

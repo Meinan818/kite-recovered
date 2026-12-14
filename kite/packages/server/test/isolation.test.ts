@@ -87,3 +87,29 @@ test("codexCwd：发给 codex 的工作目录用真实长路径（Windows 展开
     assert.equal(codexCwd(missing), missing);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("Codex 引擎：Windows 沙箱报“所有人可写”的目录（windows/worldWritableWarning，不带 threadId）→ 给用这条连接的会话提示，并记进 isolation.hint", { timeout: 30_000 }, async () => {
+  const { EventEmitter } = await import("node:events");
+  const bus = new EventEmitter();
+  let tid = 0;
+  const rpc = {
+    request: async (method: string) => method === "thread/start" ? { thread: { id: `t${++tid}` } } : {},
+    onAnyNotification: (fn: (n: { method: string; params: unknown }) => void) => { bus.on("n", fn); return () => bus.off("n", fn); },
+    setServerRequestHandler: () => {},
+    on: () => rpc,
+  };
+  const iso = { active: true, kind: "windows-unelevated", label: "Windows 沙箱（受限令牌，unelevated）" };
+  const connect: CodexConnect = async () => ({ rpc, close: async () => {}, isolation: { ...iso } });
+  const router = new EngineRouter({ kite: new Kernel({ providers: { fake }, checkpoints: false }), engine: "codex", codexConnect: connect });
+  const events: KiteEvent[] = [];
+  router.subscribe((e) => events.push(e));
+  try {
+    const id = (await router.handle({ type: "session.create", cwd: process.cwd(), model, effort: "high" }))!.sessionId;
+    bus.emit("n", { method: "windows/worldWritableWarning", params: { samplePaths: ["C:\\Tools", "D:\\shared"], extraCount: 3, failedScan: false } });
+    const note = events.find((e): e is Extract<KiteEvent, { type: "notice" }> => e.type === "notice" && e.sessionId === id);
+    assert.ok(note, "应有提示");
+    assert.match(note!.text, /所有人都能写.*C:\\Tools、D:\\shared 等另外 3 处/);
+    assert.match(lastIsolation(events, id)?.hint ?? "", /所有人都能写/);
+    assert.equal(lastIsolation(events, id)?.active, true, "仍是有沙箱，只是多了提醒");
+  } finally { await router.close(); }
+});
