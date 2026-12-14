@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { shouldCompact, cutIndex, compactMessages, compactPolicy } from "./compact.ts";
+import { shouldCompact, cutIndex, compactMessages, compactPolicy, recentFilePaths } from "./compact.ts";
 
 const u = (c: string) => ({ role: "user" as const, content: c });
 const a = (c: string) => ({ role: "assistant" as const, content: c });
@@ -38,4 +38,11 @@ test("1M 窗口压缩保留最近 6 轮原文", async () => {
   assert.equal(r![1]!.content, "3");
   const small = await compactMessages(fake, "m", m, undefined, 128_000);
   assert.equal(small!.length, 1 + 4); // 小窗口仍只留 2 轮
+});
+
+test("recentFilePaths：最新在前、去重、最多 5 个", () => {
+  const call = (p: string) => ({ role: "assistant" as const, content: "", toolCalls: [{ id: p, name: "edit_file", args: { path: p } }] });
+  const m = [call("a.ts"), call("b.ts"), call("a.ts"), call("c.ts"), call("d.ts"), call("e.ts"), call("f.ts")];
+  assert.deepEqual(recentFilePaths(m as never), ["f.ts", "e.ts", "d.ts", "c.ts", "a.ts"]);
+  assert.deepEqual(recentFilePaths([u("x")]), []);
 });

@@ -61,6 +61,22 @@ export function renderForSummary(messages: ChatMessage[], maxChars = 60000): str
 const instruction = (words: number) =>
   `请把上面这段编程对话压缩成一份交接摘要，供继续工作的你自己读。必须包含：1) 用户的目标与约束；2) 已完成的事（涉及的文件路径、关键改动）；3) 未完成/下一步；4) 重要发现（报错、决定、命令）。用中文，条目化，不超过 ${words} 字，不要寒暄。`;
 
+/** 从被摘要掉的那段历史里，取最近动过的文件路径（最新在前，去重，最多 max 个）——对标 Claude Code 压缩后回附最近文件 */
+export function recentFilePaths(messages: ChatMessage[], max = 5): string[] {
+  const out: string[] = [];
+  for (let i = messages.length - 1; i >= 0 && out.length < max; i--) {
+    const m = messages[i]!;
+    if (m.role !== "assistant") continue;
+    const calls = [...(m.toolCalls ?? [])].reverse();
+    for (const c of calls) {
+      const a = (c.args ?? {}) as Record<string, unknown>;
+      const p = a.path ?? a.file_path ?? a.file;
+      if (typeof p === "string" && p && !out.includes(p) && out.length < max) out.push(p);
+    }
+  }
+  return out;
+}
+
 /**
  * 压缩 messages：返回新历史 [摘要, ...最近几轮]；无可压缩或总结失败返回 null（调用方原样继续）。
  */
@@ -83,7 +99,9 @@ export async function compactMessages(
   } catch { return null; }
   summary = summary.trim();
   if (!summary) return null;
-  return [{ role: "user", content: SUMMARY_PREFIX + summary }, ...recent];
+  const files = recentFilePaths(old);
+  const tail = files.length ? `\n\n最近动过的文件（可用 read_file 重读）：\n${files.map((f) => `- ${f}`).join("\n")}` : "";
+  return [{ role: "user", content: SUMMARY_PREFIX + summary + tail }, ...recent];
 }
 
 /**
