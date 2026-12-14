@@ -1,0 +1,10 @@
+{
+ "api_sessions_ms": 56.7,
+ "sessions": 121,
+ "cpu4x_runs": [
+  {
+   "open_ms_from_nav": 1339.4,
+   "history_to_paint_ms": 271.4
+  }
+ ]
+}

@@ -1,0 +1,18 @@
+{
+  "name": "r-quota",
+  "model": "nvidia/nemotron-3-ultra-550b-a55b:free",
+  "prompt": "hi",
+  "steps": [],
+  "notices": [],
+  "answerChars": 0,
+  "thoughtChars": 0,
+  "titles": 0,
+  "approvals": 0,
+  "turnReason": "error",
+  "turnError": "这个模型的额度或每日次数已用完（服务返回 429：Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests per day: https://openrouter.），等额度重置、充值，或换一个模型/服务再试",
+  "ms": 61,
+  "firstAnswerMs": -1,
+  "usageEvents": 0,
+  "lastUsage": null,
+  "maxThoughtDeltaChars": 0
+}

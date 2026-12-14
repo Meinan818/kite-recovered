@@ -1,0 +1,24 @@
+# feat-1 推送对照
+- 本地 ce425174588d94490fff0fac09263d5a847d93a9 → 远端 7d8f615c7171b18fe80c7be7c678c79e09e4b477（父 real-1 远端 5f2360185159437a757ae44d17f9f359036631bb = 本地 d33d35e）
+- 本地 ea7a62dc9e57f156f66d344e05d6c71034d47c6d → 远端 53ca4a71b5478d3325d86603e2a43a7cb2eee18f（父 7d8f615）
+- 本地 cd3889754986dd83b234fdff4104ecc94bef14c6 → 远端 907399e8ac58ea724cb9d1909beb9ab88c94c463（父 53ca4a7）
+- 本地 d13cf6d27ba9644f70b634c93b546f3c1f3c2ebe → 远端 9f0abe3da749276411895df4214136dea67e8634（父 907399e；ci.yml 加 feat-1 分支）
+- CI run 49144058117（9f0abe3）completed success
+- 本地 3398fee24a607b1c25cf72bc64c5fccb54dcc40a→ 远端 107c1d96f514720ef69d059dd104da51faa032d1（父 9f0abe3；长会话分页回放 + 尾部读盘 + 启动动画/桌宠/设置懒加载）。CI 待看
+- 本地 a63f575766343e5828bf2a6a92d16dcccb7efe4f → 远端 0a27771e36e7b1697114f4f2a5fa78459ca9198e（父 107c1d9；回合尾一行）。CI 待看
+- CI run 49149678578（107c1d9）completed success
+- CI run 49151480651（0a27771）completed success
+- 本地 5945ab78f33daa7e83a4a900eb552ed17b762dc6 → 远端 d1faf5b8e6dd862dc392eeb6a2bba8293df1a3a9（父 0a27771；上下文分段 /context）
+- 下次推：base=5945ab78f33daa7e83a4a900eb552ed17b762dc6，父=d1faf5b8e6dd862dc392eeb6a2bba8293df1a3a9
+- 截图：shots/tail-verified-crop.png、tail-unverified-crop.png（回合尾一行），shots/ctx.png、ctx-crop.png（上下文面板）；脚本 shot-tail.py、shot-ctx.py（?demo）
+- CI run 49153790189（d1faf5b）completed success；真 codex 协议 CommandAction 形状（read:path/name、listFiles:path、search:query/path）已对照 codex-host/src/protocol/v2/CommandAction.ts
+- 12-14 第 4 轮：本地 3e079f9 → 远端 e158b1040bd59d64a618d7db6dd2109ecd85e256（父 d1faf5b；回合尾一行随会话存盘 + 纯问答不画回合尾）。CI run 49156232605 completed success（Windows test + package-windows）
+- 下次推：base=3e079f9bb97eae7a9b021930b908e4eadf353b16，父=e158b1040bd59d64a618d7db6dd2109ecd85e256
+- 截图：shots/persist-dark.png、persist-dark-crop.png（真内核跑两回合存盘 → 全新内核从存盘恢复 → 浏览器 ?session= 重开）；脚本 shot-persist.py + persist-server.ts（不是 ?demo：demo 没有“重开旧会话”这条路）
+- 12-15 第 5 轮：本地 070b486 → 远端 0b2b95d1bc9e57cb542c5b4777664e6000d4e9d2（父 e158b10；网页版/kite serve 存 key 进 keystore（DPAPI/钥匙串/钥匙圈/退回单独文件），config.json 不再有明文；网页版选项目文件夹 FolderPicker）。CI run 49393461230：Windows test 作业 success（typecheck + npm test + evals mock），package-windows 0 步秒败（没分到 runner）
+- 截图：shots/pick-demo-{dark,light}{,-crop}.png、pick-demo-typed-crop.png（?demo 假目录树）、pick-real{,-crop}.png、pick-key-crop.png（真 kite serve 临时 HOME：存 key 后 config.json 无明文、keystore 退回 file、选 my-app 后地址 cwd 变）；脚本 shot-pick.py
+- 本地 08e1bcc → 远端 8449fab6d334022f8885cc6c8d631c31ba87435b（父 0b2b95d；4x 打开提速：抢跑挪 head、首帧等抢跑 ≤200ms、恢复过的活会话打开接口带首屏）。CI run 49395195594：test 作业 0 步秒败（没分到 runner）
+- 本地 ad60765 → 远端 c8b65a700da33ded59a145e9ccf9d80fe5dcb675（父 8449fab；GETTING_STARTED 补网页版存 key/选文件夹）。CI run 49395942661：同样 0 步秒败
+- 12-15 05:16 起仓库所有新 CI 作业（feat-1、int-1 的 package-windows 也是）都秒败、无 runner、0 步 → 判断为 GitHub Actions 额度/并发限制，不是代码问题；token 无权 rerun（403）。额度恢复后需要再推一次（或手动 Re-run）核对 8449fab/c8b65a7
+- 下次推：base=ad60765907c56322239b6b72284aa2cfc2d72283，父=c8b65a700da33ded59a145e9ccf9d80fe5dcb675
+- 基准：bench-r5.md（4x 活会话中位 ~277ms、冷恢复中位 ~290ms）

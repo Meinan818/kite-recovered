@@ -1,0 +1,24 @@
+{
+ "noserver_banner": true,
+ "noserver_msg_not_on_screen": true,
+ "noserver_text_kept": true,
+ "retry_cleared_red": true,
+ "nomodel_banner": true,
+ "send_disabled": true,
+ "banner_gone_after_key": true,
+ "send_enabled_after_key": true,
+ "model_pill": "DeepSeek V4.1 Flash",
+ "project_name": "demo-proj\n选择项目文件夹",
+ "permission_label": "自动 ▾",
+ "right_panel_closed": "232px 1208px 0px",
+ "first_answer_ok": true,
+ "no_error": true,
+ "auto_no_approval": true,
+ "hello_written": true,
+ "access_items": [
+  "只读\n只读文件和搜索，不改文件、不跑命令",
+  "请求批准\n每次改文件、跑命令前都先问你",
+  "✓ 自动（默认）\n工作区内改文件、跑命令直接做；写工作区外、联网、动 .git 时才问",
+  "完全访问\n不再询问，可以改工作区外、联网（灾难命令仍会拒绝）"
+ ]
+}

@@ -1,0 +1,728 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Kite CLI v2 设计稿（终端网格仿真）</title>
+<style>
+/* 字体：拉丁用 JetBrains Mono，中文用思源黑体（Windows 终端里对应 Cascadia + 微软雅黑回退） */
+@font-face{font-family:"KMono";src:url(fonts/JetBrainsMono-Regular.ttf)}
+@font-face{font-family:"KMono";font-weight:700;src:url(fonts/JetBrainsMono-Bold.ttf)}
+@font-face{font-family:"KCJK";src:url(fonts/NotoSansSC-Regular.otf)}
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:1600px;height:1000px;overflow:hidden;background:#060607}
+#wall{position:absolute;inset:0;overflow:hidden}
+.aura{position:absolute;border-radius:50%;filter:blur(140px)}
+#a1{width:900px;height:620px;left:-240px;top:-300px;background:#2b2342;opacity:.55}
+#a2{width:760px;height:620px;right:-220px;bottom:-320px;background:#4a2619;opacity:.5}
+#a3{width:500px;height:400px;left:620px;top:420px;background:#1a1a24;opacity:.5}
+/* Windows Terminal 窗口（亚克力：默认背景半透明，程序画了底色的格子不透明） */
+#win{position:absolute;left:38px;top:24px;width:1524px;height:952px;border-radius:12px;overflow:hidden;
+  background:rgba(14,14,17,.84);border:1px solid rgba(255,255,255,.07);
+  box-shadow:0 40px 120px rgba(0,0,0,.65),inset 0 1px 0 rgba(255,255,255,.05)}
+#tb{height:36px;display:flex;align-items:center;gap:8px;padding:0 12px;font:12px "KMono","KCJK";color:#8a8a94}
+#tb .tab{display:flex;align-items:center;gap:8px;height:28px;padding:0 14px;border-radius:8px 8px 0 0;background:rgba(255,255,255,.06);color:#d6d6dc}
+#tb .dot{width:8px;height:8px;border-radius:2px;background:#e0825f}
+#tb .grow{flex:1}
+#tb .ctl{width:44px;text-align:center;color:#77777f;font-size:13px}
+#term{position:absolute;left:12px;top:40px}
+</style>
+</head>
+<body>
+<div id="wall"><div class="aura" id="a1"></div><div class="aura" id="a2"></div><div class="aura" id="a3"></div></div>
+<div id="win">
+  <div id="tb"><span class="tab"><span class="dot"></span><span id="ttl">kite · my-blog</span></span><span style="padding:0 8px">＋</span><span class="grow"></span><span class="ctl">─</span><span class="ctl">▢</span><span class="ctl">✕</span></div>
+  <canvas id="term"></canvas>
+</div>
+<script>
+/* =====================================================================
+ * 一、终端网格：所有画面都画在 COLS×ROWS 的字符格子里，保证 Ink 能一模一样做出来。
+ * ===================================================================== */
+const COLS=150, ROWS=40, CW=10, CH=22;
+const cv=document.getElementById("term"); cv.width=COLS*CW; cv.height=ROWS*CH;
+const ctx=cv.getContext("2d");
+
+// 色板：黑白灰五级 + 唯一点缀色螃蟹橙；绿/红只给 diff 和结果数字
+const C={
+  t1:"#ededf1", t2:"#a6a6b0", t3:"#6a6a75", t4:"#3d3d46", t5:"#26262d",
+  slab:"#141418", slab2:"#19191e", slab3:"#1f1f25", ink:"#0d0d10",
+  ac:"#e0825f", acHi:"#f2a585", acDim:"#8a4c35", acBg:"#2a1912",
+  add:"#86cfa1", del:"#ea8a8a", addBg:"#101914", delBg:"#1d1215", addHi:"#1c3326", delHi:"#401d23",
+  crab:"#d97757", cat:"#8b6cf0", white:"#ffffff",
+};
+const hex=c=>[parseInt(c.slice(1,3),16),parseInt(c.slice(3,5),16),parseInt(c.slice(5,7),16)];
+const mix=(a,b,t)=>{t=Math.max(0,Math.min(1,t));const A=hex(a),B=hex(b);return "#"+A.map((v,i)=>Math.round(v+(B[i]-v)*t).toString(16).padStart(2,"0")).join("");};
+const clamp=(v,a=0,b=1)=>Math.min(b,Math.max(a,v));
+const prog=(t,a,d)=>clamp((t-a)/d);
+const ease=x=>1-Math.pow(1-clamp(x),3);
+// 弹簧：带一点过冲再稳住（和桌面 v4 同一种手感）
+const spring=x=>{x=clamp(x);return 1-Math.exp(-6*x)*Math.cos(9*x);};
+
+// 东亚宽字符占两格（与 string-width 一致；中文引号按 1 格）
+const isWide=ch=>{const c=ch.codePointAt(0);return (c>=0x1100&&c<=0x115f)||(c>=0x2e80&&c<=0xa4cf&&c!==0x303f)||(c>=0xac00&&c<=0xd7a3)||(c>=0xf900&&c<=0xfaff)||(c>=0xfe30&&c<=0xfe4f)||(c>=0xff00&&c<=0xff60)||(c>=0xffe0&&c<=0xffe6);};
+const W=s=>[...s].reduce((n,ch)=>n+(isWide(ch)?2:1),0);
+
+let G;
+function clear(){G=Array.from({length:ROWS},()=>Array.from({length:COLS},()=>({ch:" ",fg:C.t2,bg:null})));}
+function cell(x,y){return (y>=0&&y<ROWS&&x>=0&&x<COLS)?G[y][x]:null;}
+/** 在 (x,y) 写字；st={fg,bg,b,s(删除线),u}；maxX 之后截断。返回写完后的 x */
+function put(x,y,text,st={},maxX=COLS){
+  for(const ch of text){
+    const w=isWide(ch)?2:1;
+    if(x+w>maxX) break;
+    const c=cell(x,y); if(!c){x+=w;continue;}
+    Object.assign(c,{ch,fg:st.fg??C.t2,b:!!st.b,s:!!st.s,u:!!st.u,wide:w===2});
+    if(st.bg!==undefined) c.bg=st.bg;
+    if(w===2){const c2=cell(x+1,y); if(c2){c2.ch="";c2.cont=true; if(st.bg!==undefined) c2.bg=st.bg;}}
+    x+=w;
+  }
+  return x;
+}
+/** 一段段写：segs=[[text,style],...] */
+function puts(x,y,segs,maxX){for(const [t,st] of segs) x=put(x,y,t,st,maxX); return x;}
+function fill(x,y,w,h,bg){for(let j=y;j<y+h;j++)for(let i=x;i<x+w;i++){const c=cell(i,j);if(c)c.bg=bg;}}
+/**
+ * 玻璃底板：上沿一行用 ▄、下沿一行用 ▀ 做成“软边”，四角用 ▗▖▝▘ 圆掉，
+ * 底色横向从 c1 渐到 c2（磨砂玻璃的光泽），第一行内容再提亮一点当高光。
+ * 这是整个 v2 代替“细线框”的分区方式。
+ */
+function slab(x,y,w,h,c1=C.slab,c2=null,opt={}){
+  const col=i=>c2?mix(c1,c2,i/(w-1)):c1;
+  for(let i=0;i<w;i++){
+    const top=cell(x+i,y), bot=cell(x+i,y+h-1);
+    const corner=(i===0||i===w-1)&&!opt.square;
+    if(top){top.ch=corner?(i===0?"▗":"▖"):"▄";top.fg=opt.hi?mix(col(i),"#ffffff",.035):col(i);top.bg=top.bg??null;}
+    if(bot){bot.ch=corner?(i===0?"▝":"▘"):"▀";bot.fg=col(i);}
+    for(let j=y+1;j<y+h-1;j++){const c=cell(x+i,j);if(c)c.bg=(opt.hi&&j===y+1)?mix(col(i),"#ffffff",.035):col(i);}
+  }
+}
+/** 一个字一个颜色：渐变字（只给品牌和高亮用） */
+function grad(x,y,text,a,b,st={}){const n=Math.max(1,[...text].length-1);[...text].forEach((ch,i)=>{x=put(x,y,ch,{...st,fg:mix(a,b,i/n)});});return x;}
+
+/* 像素画 → 半块字符（一个格子装上下两个像素） */
+function sprite(x,y,px,map,opt={}){
+  for(let r=0;r<px.length;r+=2){
+    const A=px[r]||"",B=px[r+1]||"";
+    for(let i=0;i<Math.max(A.length,B.length);i++){
+      const a=map[A[i]],b=map[B[i]]; if(!a&&!b) continue;
+      const c=cell(x+i,y+r/2); if(!c) continue;
+      const under=c.ch==="▄"?c.fg:null; // 趴在玻璃底板的上沿
+      if(a&&!b&&under){c.ch="▀";c.fg=a;c.bg=under;c.b=false;continue;}
+      if(a&&b){ if(a===b){c.ch="█";c.fg=a;} else {c.ch="▀";c.fg=a;c.bg=b;} }
+      else if(a){c.ch="▀";c.fg=a;} else {c.ch="▄";c.fg=b;}
+      c.b=false;
+    }
+  }
+}
+
+/* 盲文点阵：2×4 点一个字 → 画曲线和圆环 */
+function braille(x,y,wc,hc,dotFn,fg){
+  for(let cy=0;cy<hc;cy++)for(let cx=0;cx<wc;cx++){
+    let code=0; const bits=[[0,0,1],[0,1,2],[0,2,4],[1,0,8],[1,1,16],[1,2,32],[0,3,64],[1,3,128]];
+    let colr=null;
+    for(const [dx,dy,bit] of bits){const r=dotFn(cx*2+dx,cy*4+dy); if(r){code|=bit; if(typeof r==="string") colr=r;}}
+    if(code){const c=cell(x+cx,y+cy); if(c){c.ch=String.fromCharCode(0x2800+code);c.fg=colr||fg;}}
+  }
+}
+
+/* =====================================================================
+ * 二、把网格画到 canvas：底色 → 方块/盲文/框线手绘（保证像素对齐）→ 文字
+ * ===================================================================== */
+const QUAD={"▘":1,"▝":2,"▀":3,"▖":4,"▌":5,"▞":6,"▛":7,"▗":8,"▚":9,"▐":10,"▜":11,"▄":12,"▙":13,"▟":14,"█":15};
+const LAT='16px "KMono"', LATB='bold 16px "KMono"', CJK='18.5px "KCJK"';
+function draw(){
+  ctx.clearRect(0,0,cv.width,cv.height);
+  for(let y=0;y<ROWS;y++)for(let x=0;x<COLS;x++){
+    const c=G[y][x]; const px=x*CW,py=y*CH;
+    if(c.bg){ctx.fillStyle=c.bg;ctx.fillRect(px,py,CW*(c.wide?2:1),CH);}
+  }
+  ctx.textBaseline="middle";
+  for(let y=0;y<ROWS;y++)for(let x=0;x<COLS;x++){
+    const c=G[y][x]; if(c.cont||c.ch===" "||c.ch==="") continue;
+    const px=x*CW,py=y*CH,ch=c.ch,code=ch.codePointAt(0); ctx.fillStyle=c.fg;
+    const H2=CH/2, W2=CW/2;
+    const R=(a,b,w,h)=>ctx.fillRect(px+a,py+b,w,h);
+    switch(ch){
+      case "█":R(0,0,CW,CH);continue; case "▀":R(0,0,CW,H2);continue; case "▄":R(0,H2,CW,H2);continue;
+      case "▌":R(0,0,W2,CH);continue; case "▐":R(W2,0,W2,CH);continue;
+      case "▗":R(W2,H2,W2,H2);continue; case "▖":R(0,H2,W2,H2);continue; case "▝":R(W2,0,W2,H2);continue; case "▘":R(0,0,W2,H2);continue;
+      case "▍":R(0,0,3,CH);continue; case "▎":R(0,0,2,CH);continue;
+      case "▁":R(0,CH-3,CW,3);continue; case "▂":R(0,CH-6,CW,6);continue; case "▃":R(0,CH-9,CW,9);continue; case "▄ ":continue;
+      case "▅":R(0,CH-14,CW,14);continue; case "▆":R(0,CH-17,CW,17);continue; case "▇":R(0,CH-20,CW,20);continue;
+      case "─":R(0,H2,CW,1);continue; case "│":R(W2,0,1,CH);continue; case "╌":R(0,H2,CW-4,1);continue;
+      case "━":R(0,H2-2,CW,4);continue; case "■":ctx.beginPath();ctx.roundRect(px+1,py+6,CW-2,CH-12,2);ctx.fill();continue; case "┃":R(W2-1,0,2,CH);continue;
+      case "╭":R(W2,H2,W2,1);R(W2,H2,1,H2);continue; case "╮":R(0,H2,W2,1);R(W2,H2,1,H2);continue;
+      case "╰":R(W2,H2,W2,1);R(W2,0,1,H2);continue; case "╯":R(0,H2,W2+1,1);R(W2,0,1,H2);continue;
+      case "⎿":R(3,0,1,H2+1);R(3,H2,CW-3,1);continue;
+      case "▰":ctx.beginPath();ctx.roundRect(px+1,py+6,CW-2,CH-12,2);ctx.fill();continue;
+      case "▱":ctx.strokeStyle=c.fg;ctx.beginPath();ctx.roundRect(px+1.5,py+6.5,CW-3,CH-13,2);ctx.stroke();continue;
+    }
+    if("○◔◑◕●".includes(ch)){const k="○◔◑◕●".indexOf(ch); const cx=px+W2, cy=py+H2, r=4.6; ctx.strokeStyle=c.fg; ctx.lineWidth=1.4; ctx.beginPath(); ctx.arc(cx,cy,r,0,7); ctx.stroke();
+      if(k){ctx.beginPath(); ctx.moveTo(cx,cy); ctx.arc(cx,cy,r,-Math.PI/2,-Math.PI/2+Math.PI*2*k/4); ctx.closePath(); ctx.fill();} continue;}
+    if(QUAD[ch]!==undefined){const q=QUAD[ch]; if(q&1)R(0,0,W2,H2); if(q&2)R(W2,0,W2,H2); if(q&4)R(0,H2,W2,H2); if(q&8)R(W2,H2,W2,H2); continue;}
+    if(code>=0x2800&&code<=0x28ff){ // 盲文：自己画圆点
+      const bits=code-0x2800, pos=[[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[0,3],[1,3]];
+      pos.forEach(([dx,dy],i)=>{if(bits&(1<<i)){ctx.beginPath();ctx.arc(px+2.8+dx*4.4,py+3.4+dy*5,1.25,0,7);ctx.fill();}});
+      continue;
+    }
+    ctx.font=c.wide?CJK:(c.b?LATB:LAT);
+    ctx.fillText(ch,px+(c.wide?0.5:0),py+H2+1);
+    if(c.s){ctx.fillRect(px,py+H2,CW*(c.wide?2:1),1);}
+    if(c.u){ctx.fillRect(px,py+CH-4,CW*(c.wide?2:1),1);}
+  }
+}
+
+/* =====================================================================
+ * 三、素材：吉祥物（与 @kite/assets 同源，并加了新动作）、字标、小图标
+ * ===================================================================== */
+const CRAB={
+  idle:["..XXXXXXXXX..","..XXXXXXXXX..","..XEXXXXXEX..","XXXXXXXXXXXXX","..XXXXXXXXX..","..XXXXXXXXX..","..X.X...X.X..","..X.X...X.X.."],
+  blink:["..XXXXXXXXX..","..XXXXXXXXX..","..XXXXXXXXX..","XXXXXXXXXXXXX","..XXXXXXXXX..","..XXXXXXXXX..","..X.X...X.X..","..X.X...X.X.."],
+  lookL:["..XXXXXXXXX..","..XXXXXXXXX..","..EXXXXXEXX..","XXXXXXXXXXXXX","..XXXXXXXXX..","..XXXXXXXXX..","..X.X...X.X..","..X.X...X.X.."],
+  lookR:["..XXXXXXXXX..","..XXXXXXXXX..","..XXEXXXXXE..","XXXXXXXXXXXXX","..XXXXXXXXX..","..XXXXXXXXX..","..X.X...X.X..","..X.X...X.X.."],
+  typeA:["X.XXXXXXXXX..","X.XXXXXXXXX..","XXXEXXXXXEX..","..XXXXXXXXXXX","..XXXXXXXXX..","..XXXXXXXXX..","..X.X...X.X..","..X.X...X.X.."],
+  typeB:["..XXXXXXXXX.X","..XXXXXXXXX.X","..XEXXXXXEXXX","XXXXXXXXXXX..","..XXXXXXXXX..","..XXXXXXXXX..","..X.X...X.X..","..X.X...X.X.."],
+  cheer:["X.XXXXXXXXX.X","X.XXXXXXXXX.X","XXXXXXXXXXXXX","..XXXXXXXXX..","..XXXXXXXXX..","..XXXXXXXXX..","..X.X...X.X..",".X...X.X...X."],
+  squash:["..............","..XXXXXXXXX..","..XEXXXXXEX..","XXXXXXXXXXXXX","..XXXXXXXXX..","..XXXXXXXXX..",".XX.X...X.XX.",".............."],
+  alert:["..XXXXXXXXX.X","..XXXXXXXXX.X","..XEXXXXXEXXX","XXXXXXXXXXX..","..XXXXXXXXX..","..XXXXXXXXX..","..X.X...X.X..","..X.X...X.X.."],
+};
+const CAT={
+  idle:["X.......X..","XX.....XX..","XXXXXXXXX..","XXEXXXEXX..","XXXXXXXXX.X","XXXXXXXXX.X","XXXXXXXXXXX","X.X...X.X.."],
+  tailUp:["X.......X..","XX.....XX.X","XXXXXXXXX.X","XXEXXXEXX.X","XXXXXXXXXX.","XXXXXXXXX..","XXXXXXXXX..","X.X...X.X.."],
+  tailMid:["X.......X..","XX.....XX..","XXXXXXXXX..","XXEXXXEXX.X","XXXXXXXXX.X","XXXXXXXXXX.","XXXXXXXXX..","X.X...X.X.."],
+  blink:["X.......X..","XX.....XX..","XXXXXXXXX..","XXXXXXXXX..","XXXXXXXXX.X","XXXXXXXXX.X","XXXXXXXXXXX","X.X...X.X.."],
+  ear:["........X..","X......XX..","XXXXXXXXX..","XXEXXXEXX..","XXXXXXXXX.X","XXXXXXXXX.X","XXXXXXXXXXX","X.X...X.X.."],
+  happy:["X.......X.X","XX.....XX.X","XXXXXXXXX.X","XXXXXXXXX.X","XXXXXXXXXX.","XXXXXXXXX..","XXXXXXXXX..","X.X...X.X.."],
+};
+const HEART=[".X.X.","XXXXX",".XXX.","..X.."];
+const BANG=["X","X","X",".","X"];
+
+/* 字标 KITE：2 像素粗笔画，竖向从亮白渐到灰（品牌元素才用渐变） */
+const LOGO=[
+"XX...XX..XXXXXX..XXXXXXXX..XXXXXXX",
+"XX..XX.....XX.......XX.....XX.....",
+"XX.XX......XX.......XX.....XX.....",
+"XXXX.......XX.......XX.....XXXXXX.",
+"XX.XX......XX.......XX.....XX.....",
+"XX..XX.....XX.......XX.....XX.....",
+"XX...XX..XXXXXX.....XX.....XXXXXXX",
+"..................................",
+];
+
+/* =====================================================================
+ * 四、剧本（秒）
+ * ===================================================================== */
+const PROMPT="登录页勾选“记住我”后会闪退，帮我修好，顺便补个测试";
+const T={type:[1.5,3.6], send:4.1, think:4.4, plan:7.4, explore:8.0, exploreEnd:10.0, edit:10.3, editEnd:11.6, test:12.0, testEnd:13.1,
+         appr:13.5, apprOk:15.6, run:15.8, runEnd:18.0, answer:18.3, done:21.0, end:25.5};
+const THINK_TITLES=[[0,"理解问题"],[0.8,"定位到登录模块"],[1.6,"怀疑空缓存被直接解析"],[2.4,"确定修复方案"]];
+const THOUGHT=["勾选“记住我”后闪退，多半是启动时读本地缓存出了错。","登录页初始化会调 loadRemembered()，它直接 JSON.parse(raw)。","第一次登录时 raw 是 null —— JSON.parse(null) 不抛，但 .user 会炸。","方案：先判空，再包 try/catch 兜底；补一个单元测试覆盖三种输入。"];
+const PLAN=["复现并定位闪退","修复 loadRemembered","补充单元测试","跑测试验证"];
+const EXPLORE=[["读取","src/pages/Login.tsx","128 行"],["读取","src/auth/remember.ts","14 行"],["搜索","JSON.parse","3 处命中"]];
+const DIFF=[
+  [" ",11,"export function loadRemembered() {"],
+  [" ",12,"  const raw = localStorage.getItem(KEY)"],
+  ["-",13,"  return JSON.parse(raw).user",[[9,27]]],
+  ["+",13,"  if (!raw) return null",[[2,22]]],
+  ["+",14,"  try {",[[2,7]]],
+  ["+",15,"    return JSON.parse(raw).user ?? null",[[31,39]]],
+  ["+",16,"  } catch {",[[2,11]]],
+  ["+",17,"    return null   // 缓存坏了就当没记住",[[4,15]]],
+  ["+",18,"  }",[[2,3]]],
+  [" ",19,"}"],
+];
+const TESTLINES=["import { loadRemembered } from './remember'","","describe('loadRemembered', () => {","  it('没有缓存时返回 null', () => {"];
+const RUNOUT=["> my-blog@1.4.0 test","> vitest run remember"," ✓ src/auth/remember.test.ts (3)"," ✓ src/auth/session.test.ts (11)"," ✓ src/pages/Login.test.tsx (8)"," ✓ src/utils/date.test.ts (20)"];
+const ANSWER=[
+  [["修好了。","t1"]],
+  [["原因：第一次登录时本地还没有缓存，","t2"],["loadRemembered()","code"],["直接解析空值就崩了。","t2"]],
+  [["现在没缓存或缓存损坏都会安全返回 ","t2"],["null","code"],["，登录页正常显示；","t2"]],
+  [["新增 ","t2"],["remember.test.ts","code"],[" 覆盖 无缓存 / 正常 / 损坏 三种情况，全部 ","t2"],["42","b"],[" 项测试通过。","t2"]],
+];
+const SESSIONS=[["修复首页图片懒加载闪烁","2 小时前","3 个文件"],["把博客评论接入 Giscus","昨天","5 个文件"],["升级 Vite 5 → 6","周一","12 个文件"],["给文章页加目录导航","上周","4 个文件"]];
+const SPIN="⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+const spin=t=>SPIN[Math.floor(t*12)%SPIN.length];
+const GLYPH="░▒▓▚▞▖▗▘▝";
+
+/* 进行中标题：先“乱码→逐字落定”（0.35s），之后一道柔光从左扫到右（每 2.2s 一次） */
+function liveTitle(x,y,text,age,t,maxX){
+  const n=[...text].length, p=age/0.35;
+  if(p<1){
+    const fixed=Math.floor(n*p);
+    [...text].forEach((ch,i)=>{ x=put(x,y,i<fixed||ch===" "?ch:GLYPH[(i*7+Math.floor(t*24))%GLYPH.length],{fg:i<fixed?C.t1:C.t4},maxX); if(!(i<fixed)&&isWide(ch)) x=put(x,y," ",{},maxX); });
+    return x;
+  }
+  const pos=((t-0.35)%2.2)/1.4*(n+8)-4;
+  [...text].forEach((ch,i)=>{const d=Math.abs(i-pos); x=put(x,y,ch,{fg:mix(C.t1,C.white,clamp(1-d/3)),b:false},maxX);});
+  return x;
+}
+
+/* =====================================================================
+ * 五、对话区的“行”：每个块产出若干行，行 = {segs, bg, bar}；最后从底部往上排
+ * ===================================================================== */
+const S=(t,fg=C.t2,o={})=>[t,{fg,...o}];
+function wrap(segs,width){ // 按显示宽度折行（中英文混排）
+  const lines=[[]]; let w=0;
+  for(const [text,st] of segs){
+    let buf="";
+    for(const ch of text){const cw=isWide(ch)?2:1; if(w+cw>width){ if(buf) lines[lines.length-1].push([buf,st]); lines.push([]); buf=""; w=0;} buf+=ch; w+=cw;}
+    if(buf) lines[lines.length-1].push([buf,st]);
+  }
+  return lines;
+}
+
+function buildTranscript(t,width){
+  const R=[]; const row=(segs=[],o={})=>R.push({segs,...o}); const gap=()=>row([]);
+  // 1) 用户消息：暖灰玻璃条 + 左侧橙色竖条
+  row([],{slabEdge:"top"});
+  wrap([S(PROMPT,C.t1)],width-8).forEach(l=>row([S(" ",C.t1),...l],{slab:true,bar:true}));
+  row([],{slabEdge:"bot"});
+  gap();
+
+  // 2) 思考：标题会变 + 原文淡淡流过；结束后收成一行
+  if(t>=T.think){
+    const end=T.plan, live=t<end;
+    if(live){
+      const k=THINK_TITLES.filter(([d])=>t-T.think>=d).length-1, age=t-T.think-THINK_TITLES[k][0];
+      row([["LIVE",{title:THINK_TITLES[k][1],age}]],{live:true,glyph:"✻",secs:t-T.think});
+      const shown=THOUGHT.map((l,i)=>[l,T.think+.25+i*.7]).filter(([_,s])=>t>=s);
+      shown.slice(-4).forEach(([l,s],j,arr)=>{
+        const n=Math.ceil([...l].length*ease(prog(t,s,.6)));
+        const age=arr.length-1-j; // 越旧越暗
+        row([S("│ ",C.t4),S([...l].slice(0,n).join(""),age===0?C.t3:(age===1?mix(C.t3,C.t4,.6):C.t4),{it:true})],{indent:2});
+      });
+    }else{
+      row([S("✻ ",C.t3),S("思考 3.0s",C.t3),S("  ·  ",C.t4),S("第一次登录 raw 为 null，JSON.parse(raw).user 直接崩",C.t3),S("   ctrl+o 展开",C.t4)]);
+    }
+    gap();
+  }
+  // 3) 计划：第一次出现时整块列出（之后只在侧栏推进）
+  if(t>=T.plan){
+    row([S("●",C.t1),S(" 制定计划",C.t1),S("  4 步 · 进度在右侧",C.t3)]);
+    const segs=[S("⎿ ",C.t4)]; PLAN.forEach((p,i)=>{segs.push(S(`${i+1} `,C.t4),S(p,C.t2)); if(i<3) segs.push(S("  →  ",C.t4));});
+    row(segs,{indent:2});
+    gap();
+  }
+  // 4) 探索组：多次读/搜合并成一组，子项逐个出现，结束后收起明细只留统计
+  if(t>=T.explore){
+    const live=t<T.exploreEnd;
+    const items=EXPLORE.filter((_,i)=>t>=T.explore+.15+i*.55);
+    if(live) row([["LIVE",{title:items.length?`${items[items.length-1][0]} ${items[items.length-1][1]}`:"探索代码",age:t-T.explore-.15-(items.length-1)*.55}]],{live:true,glyph:"●",secs:t-T.explore});
+    else row([S("●",C.add),S(" 探索",C.t1),S("  读了 2 个文件 · 搜索 1 次",C.t2),S("  0.9s",C.t4)]);
+    items.forEach(([verb,obj,meta],i)=>{
+      row([S(i===0?"⎿ ":"  ",C.t4),S(verb.padEnd(2)+" ",C.t3),S(obj,C.t2),S("  "+meta,C.t4)],{indent:2});
+    });
+    gap();
+  }
+  // 5) 编辑：diff 用整行底色 + 词级亮底，行号暗色右对齐
+  if(t>=T.edit){
+    const live=t<T.editEnd;
+    if(live) row([["LIVE",{title:"修改 src/auth/remember.ts",age:t-T.edit}]],{live:true,glyph:"●",secs:t-T.edit});
+    else row([S("●",C.add),S(" 编辑 ",C.t1),S("src/auth/remember.ts",C.t1),S("  +6",C.add),S(" −1",C.del),S("  ",C.t4),...ratio(6,1)]);
+    const shown=live?Math.floor(prog(t,T.edit+.3,.9)*DIFF.length):DIFF.length;
+    DIFF.slice(0,shown).forEach(d=>row([],{diff:d}));
+    gap();
+  }
+  // 6) 新建测试文件：只露前几行 + 折叠提示
+  if(t>=T.test){
+    const live=t<T.testEnd;
+    if(live) row([["LIVE",{title:"新建 src/auth/remember.test.ts",age:t-T.test}]],{live:true,glyph:"●",secs:t-T.test});
+    else row([S("●",C.add),S(" 新建 ",C.t1),S("src/auth/remember.test.ts",C.t1),S("  +24",C.add),S("  ",C.t4),...ratio(24,0)]);
+    if(!live){ TESTLINES.forEach((l,i)=>row([],{diff:["+",i+1,l,[]]})); row([S("… 还有 20 行",C.t4),S("  ctrl+o 展开",C.t4)],{indent:9}); }
+    gap();
+  }
+  // 7) 运行命令（需审批）：等待时这一行挂起，批准后输出尾巴在暗底小窗里滚动，带进度条
+  if(t>=T.appr){
+    const waiting=t<T.apprOk, live=t>=T.run&&t<T.runEnd;
+    if(waiting) row([S("◆",C.ac),S(" 等你确认  ",C.ac),S("运行 ",C.t2),S("npm test -- remember",C.t1)]);
+    else if(t<T.run||live) row([["LIVE",{title:"运行 npm test -- remember",age:t-T.run}]],{live:true,glyph:"●",secs:Math.max(0,t-T.run)});
+    else row([S("●",C.add),S(" 运行 ",C.t1),S("npm test -- remember",C.t1),S("  42 通过",C.add),S(" · 4 个文件 · 1.9s",C.t3)]);
+    if(t>=T.run){
+      const p=prog(t,T.run+.2,T.runEnd-T.run-.4);
+      const n=Math.floor(p*RUNOUT.length);
+      const tail=RUNOUT.slice(0,Math.max(1,n)).slice(-4);
+      if(live){
+        row([],{term:"top"});
+        tail.forEach(l=>row([S(l,l.includes("✓")?C.t2:C.t3)],{term:true}));
+        const k=Math.round(p*42), bw=24;
+        row([S("━".repeat(Math.round(p*bw)),C.ac),S("━".repeat(bw-Math.round(p*bw)),"#2a2a31"),S(`  ${k}/42`,C.t2),S("  通过",C.t3)],{term:true});
+        row([],{term:"bot"});
+      }else{
+        row([S("⎿ ",C.t4),S("Test Files ",C.t3),S("4 passed",C.add),S("   Tests ",C.t3),S("42 passed",C.add),S("   1.9s",C.t4)],{indent:2});
+      }
+    }
+    gap();
+  }
+  // 8) 最终回答：流式，前沿用 ▒ 显影（一行一行长出来）
+  if(t>=T.answer){
+    const total=ANSWER.reduce((n,l)=>n+l.reduce((m,[s])=>m+[...s].length,0),0);
+    let budget=Math.floor(ease(prog(t,T.answer,2.3))*total);
+    for(const line of ANSWER){
+      if(budget<=0) break;
+      const segs=[];
+      for(const [s,k] of line){
+        const take=[...s].slice(0,Math.max(0,budget)).join(""); budget-=[...s].length;
+        if(!take) break;
+        segs.push(k==="code"?[take,{fg:C.t1,bg:C.slab3}]:k==="b"?[take,{fg:C.white,b:true}]:[take,{fg:k==="t1"?C.t1:C.t2}]);
+        if(budget<0) segs.push(["▒",{fg:C.t4}]);
+      }
+      wrap(segs,width-4).forEach(l=>row(l,{indent:2}));
+    }
+    gap();
+  }
+  // 9) 完成小结
+  if(t>=T.done){
+    const a=prog(t,T.done,.35);
+    row([],{slabEdge:"top",done:true,a});
+    row([S(" ✓ ",C.add),S("完成",C.t1,{b:true}),S("  用时 16.9s",C.t3),S("  ·  ",C.t4),S("2 个文件 ",C.t2),S("+30",C.add),S(" −1",C.del),S("  ·  ",C.t4),S("42 项测试通过",C.t2),
+         S("        ",C.t3),S(" u ",C.t1,{bg:C.slab3}),S(" 撤销  ",C.t3),S(" d ",C.t1,{bg:C.slab3}),S(" 看 diff  ",C.t3),S(" c ",C.ink,{bg:C.ac}),S(" 提交",C.t3)],{slab:true,done:true,a});
+    row([],{slabEdge:"bot",done:true,a});
+  }
+  return R;
+}
+function ratio(a,d){const n=6,ga=Math.max(1,Math.round(n*a/Math.max(1,a+d))),gd=d?Math.max(1,n-ga):0;return [S("━".repeat(ga),mix(C.add,C.t4,.25)),S("━".repeat(gd),mix(C.del,C.t4,.25)),S("━".repeat(Math.max(0,n-ga-gd)),C.t5)];}
+function planState(t,i){
+  const doneAt=[T.exploreEnd,T.editEnd,T.testEnd,T.runEnd];
+  const startAt=[T.plan+.3,T.exploreEnd,T.editEnd,T.apprOk];
+  if(t>=doneAt[i]) return "done"; if(t>=startAt[i]) return "run"; return "todo";
+}
+
+/* 把行画进对话区（x0..x0+w），从 yBottom 往上贴底；放不下的旧行滚出去 */
+function renderTranscript(R,x0,yTop,yBottom,w,t){
+  const h=yBottom-yTop+1; const start=Math.max(0,R.length-h);
+  let y=yTop;
+  for(let i=start;i<R.length;i++,y++){
+    const r=R[i]; let x=x0+(r.indent||0);
+    if(r.slabEdge||r.slab){
+      const c1=r.done?mix(C.ink,"#14201a",r.a):C.slab2, c2=r.done?mix(C.ink,C.slab,r.a):C.slab;
+      for(let k=0;k<w;k++){const c=cell(x0+k,y); const col=mix(c1,c2,k/(w-1));
+        if(r.slabEdge==="top"){c.ch=k===0?"▗":k===w-1?"▖":"▄";c.fg=col;}
+        else if(r.slabEdge==="bot"){c.ch=k===0?"▝":k===w-1?"▘":"▀";c.fg=col;}
+        else c.bg=col;}
+      if(r.bar) put(x0,y,"▍",{fg:C.ac,bg:c1});
+      if(r.slab){ puts(x0+2,y,r.segs.map(([s,st])=>[s,{...st,bg:st.bg??undefined}]),x0+w-1); }
+      continue;
+    }
+    if(r.term){ // 命令输出小窗：更暗的底
+      const tx=x0+4,tw=Math.min(w-6,78);
+      if(r.term==="top"){for(let k=0;k<tw;k++){const c=cell(tx+k,y);c.ch=k===0?"▗":k===tw-1?"▖":"▄";c.fg=C.slab;}}
+      else if(r.term==="bot"){for(let k=0;k<tw;k++){const c=cell(tx+k,y);c.ch=k===0?"▝":k===tw-1?"▘":"▀";c.fg=C.slab;}}
+      else{fill(tx,y,tw,1,C.slab); puts(tx+2,y,r.segs,tx+tw-1);}
+      continue;
+    }
+    if(r.diff){
+      const [k,n,text,hl]=r.diff; const dx=x0+4, dw=Math.min(w-6,64);
+      const bg=k==="+"?C.addBg:k==="-"?C.delBg:null, hi=k==="+"?C.addHi:C.delHi;
+      if(bg) fill(dx,y,dw,1,bg);
+      put(dx,y,String(n).padStart(4)+" ",{fg:k===" "?C.t4:(k==="+"?mix(C.add,C.t4,.45):mix(C.del,C.t4,.45))});
+      put(dx+5,y,k===" "?" ":k,{fg:k==="+"?C.add:k==="-"?C.del:C.t4});
+      let cx=dx+7; [...text].forEach((ch,i)=>{const inHl=(hl||[]).some(([a,b])=>i>=a&&i<b); cx=put(cx,y,ch,{fg:k===" "?C.t3:(k==="+"?"#cfe9d8":"#f0c4c4"),...(inHl?{bg:hi}:{})},dx+dw);});
+      continue;
+    }
+    if(r.live){
+      const [_, info]=r.segs[0];
+      put(x,y,spin(t),{fg:C.ac});
+      const ex=liveTitle(x+2,y,info.title,Math.max(0,info.age),t,x0+w-10);
+      put(ex+2,y,r.secs.toFixed(1)+"s",{fg:C.t4});
+      continue;
+    }
+    puts(x,y,r.segs,x0+w);
+  }
+}
+
+/* =====================================================================
+ * 六、各区域
+ * ===================================================================== */
+/** 光晕：在一片格子的底色上叠一团柔光（真彩色底色渐变 = 终端里的“磨砂玻璃”） */
+function glow(x0,y0,w,h,cx,cy,rx,ry,color,k){
+  for(let j=y0;j<y0+h;j++)for(let i=x0;i<x0+w;i++){const c=cell(i,j); if(!c||!c.bg) continue;
+    const d=Math.hypot((i-cx)/rx,(j-cy)/ry); if(d<1) c.bg=mix(c.bg,color,k*(1-d)*(1-d));}
+}
+/* 提交热力图（近 26 周），灰阶五级，今天是橙色 —— 欢迎页的“饱满”来自真实信息 */
+const HEAT=(()=>{const a=[];let s=7;for(let i=0;i<26*7;i++){s=(s*9301+49297)%233280;const r=s/233280;const wk=Math.floor(i/7),dow=i%7;
+  let v=r<.38?0:r<.62?1:r<.8?2:r<.93?3:4; if(dow>=5&&r<.7) v=0; if(wk>18) v=Math.min(4,v+1); a.push(v);}return a;})();
+function welcome(t,x0,w,yBottom){
+  const hy=1, hh=12;
+  slab(x0,hy,w,hh,C.slab2,C.slab);
+  glow(x0,hy,w,hh,x0+20,hy+4,34,7,"#2a2a33",.9);
+  glow(x0,hy,w,hh,x0+w-30,hy+hh,40,8,"#2a1912",.8);
+  const lx=x0+6, ly=hy+2;
+  const reveal=ease(prog(t,0.05,0.8));
+  const glint=((t*0.55)%1.8)*60-14;
+  for(let r=0;r<LOGO.length;r+=2){
+    for(let i=0;i<LOGO[0].length;i++){
+      if(i>LOGO[0].length*reveal) continue;
+      const a=LOGO[r][i]==="X", b=LOGO[r+1]?.[i]==="X"; if(!a&&!b) continue;
+      const shade=y=>{const base=mix(C.white,"#6f6f7b",y/6); const d=Math.abs(i+y*.6-glint); return mix(base,C.white,clamp(1-d/4)*.9);};
+      const c=cell(lx+i,ly+r/2); const under=c.bg;
+      if(a&&b){c.ch="▀";c.fg=shade(r);c.bg=shade(r+1);} else if(a){c.ch="▀";c.fg=shade(r);c.bg=under;} else {c.ch="▄";c.fg=shade(r+1);c.bg=under;}
+    }
+  }
+  // 字标右上的小风筝：品牌那一抹橙，线尾随时间轻轻摆
+  const kx=lx+LOGO[0].length+2, sway=Math.round(Math.sin(t*2)*0.6);
+  put(kx,ly,"◆",{fg:C.ac}); put(kx+1+sway,ly+1,"·",{fg:C.acDim}); put(kx+2,ly+2,"·",{fg:mix(C.acDim,C.t4,.5)});
+  puts(lx,ly+5,[S("你的终端编程搭档",C.t2),S("   v0.2.0",C.t4)]);
+  puts(lx,ly+7,[S("◆ ",C.ac),S("DeepSeek V4 Pro",C.t1),S("   思考 ",C.t3),...effortBars(2)]);
+  puts(lx,ly+8,[S("~/code/my-blog",C.t3),S("   ⎇ main",C.t3),S(" ↑2",C.t4),S("   ⏵⏵ 自动改文件",C.t3)]);
+  // 右半边：提交热力图
+  const hx=x0+w-58, hyy=hy+2;
+  puts(hx,hyy,[S("最近 26 周",C.t2),S("  214 次提交",C.t4)]);
+  const appear=ease(prog(t,0.2,1.1));
+  for(let wk=0;wk<26;wk++)for(let d=0;d<7;d++){
+    const v=HEAT[wk*7+d], today=wk===25&&d===2; if(wk===25&&d>2) continue;
+    if(wk/26>appear) continue;
+    const col=today?C.ac:["#1e1e24","#34343c","#55555f","#85858f","#c4c4cc"][v];
+    put(hx+wk*2,hyy+2+d,"■",{fg:col});
+  }
+  let lgx=put(hx+29,hyy,"少 ",{fg:C.t4}); ["#1e1e24","#34343c","#55555f","#85858f","#c4c4cc"].forEach(c=>{lgx=put(lgx,hyy,"■",{fg:c});}); lgx=put(lgx,hyy," 多",{fg:C.t4}); put(lgx+4,hyy,"■",{fg:C.ac}); put(lgx+5,hyy," 今天",{fg:C.t4});
+
+  // 下方三块：继续上次 / 这个项目 / 试试这样说
+  const by=hy+hh+1, bh=yBottom-by+1; const gap=2; const cw=Math.floor((w-gap*2)/3);
+  const cols=[x0,x0+cw+gap,x0+2*(cw+gap)], lastW=w-2*(cw+gap);
+  cols.forEach((cx,i)=>{slab(cx,by,i===2?lastW:cw,bh,C.slab,mix(C.slab,C.ink,.55)); glow(cx,by,i===2?lastW:cw,bh,cx+8,by+1,24,5,"#1f1f26",.8);});
+  // 继续上次：标题 + 一行元信息
+  const c0=cols[0]+3;
+  puts(c0,by+2,[S("继续上次",C.t1,{b:true})]); puts(cols[0]+cw-3-W("kite -c"),by+2,[S("kite -c",C.t4)]);
+  const META=[["3 个文件","+42 −7"],["5 个文件","+118 −20"],["12 个文件","+64 −61"],["4 个文件","+90 −3"]];
+  SESSIONS.forEach(([title,when],i)=>{
+    const y=by+4+i*3, sel=i===0;
+    if(sel){fill(cols[0]+1,y,cw-2,2,C.slab3); put(cols[0]+1,y,"▍",{fg:C.ac,bg:C.slab3}); put(cols[0]+1,y+1,"▍",{fg:C.ac,bg:C.slab3});}
+    puts(c0,y,[S(title,sel?C.t1:C.t2)]); puts(cols[0]+cw-3-W(when),y,[S(when,sel?C.t3:C.t4)]);
+    const [f,ch]=META[i]; const [ad,de]=ch.split(" ");
+    puts(c0,y+1,[S(f,C.t4),S("  "+ad,mix(C.add,C.t4,.35)),S(" "+de,mix(C.del,C.t4,.35))]);
+  });
+  // 这个项目
+  const c1=cols[1]+3; let y=by+2;
+  puts(c1,y,[S("这个项目",C.t1,{b:true})]); puts(cols[1]+cw-3-W("my-blog"),y,[S("my-blog",C.t4)]); y+=2;
+  puts(c1,y,[S("TypeScript",C.t1),S(" · React · Vite",C.t2)]); y+=1;
+  // 语言占比条（灰阶）
+  const langs=[["TS",.71,"#d6d6dc"],["TSX",.17,"#85858f"],["CSS",.08,"#55555f"],["MD",.04,"#34343c"]]; const lw=cw-6; let lxx=c1;
+  langs.forEach(([n,p,col])=>{const k=Math.max(1,Math.round(p*lw)); put(lxx,y,"━".repeat(k),{fg:col}); lxx+=k;}); y+=1;
+  puts(c1,y,langs.map(([n,p,col],i)=>[`${i?"  ":""}● ${n} ${Math.round(p*100)}%`,{fg:i===0?C.t2:C.t4}])); y+=2;
+  [[["128",C.t1],[" 个文件 · 1.2 万行",C.t3]],[["3",C.t1],[" 处未提交改动",C.t3],["   ⎇ main ↑2",C.t4]],[["测试 ",C.t3],["41",C.add],["/42 通过",C.t3],["   2 小时前",C.t4]],[["AGENTS.md",C.t2],[" 已读取 · ",C.t3],["2",C.t1],[" 条记忆",C.t3]]]
+    .forEach(l=>{puts(c1,y,l.map(([a,b])=>[a,{fg:b}])); y+=2;});
+  // 试试这样说
+  const c2=cols[2]+3;
+  puts(c2,by+2,[S("试试这样说",C.t1,{b:true})]); puts(cols[2]+lastW-3-W("tab 补全"),by+2,[S("tab 补全",C.t4)]);
+  [[["解释 ","@src/auth"," 的登录流程"],"@ 引用文件，内容一起发给模型"],[["给 ","Login.tsx"," 补单元测试"],"Kite 会先列计划再动手"],[["/review",""," 审一下未提交的改动"],"/ 打开全部命令"],[["把 ","date.ts"," 改成用 Intl"],"改完可以 u 一键撤销"]].forEach(([[a,b,c],d],i)=>{
+    const yy=by+4+i*3; puts(c2,yy,[S("› ",C.ac),S(a,C.t2),S(b,C.t1),S(c,C.t2)]); puts(c2+2,yy+1,[S(d,C.t4)]);
+  });
+}
+function effortBars(level,heat){return [0,1,2,3].map(i=>S("▁▃▅▇"[i],i<=level?(level===3?C.ac:C.t1):C.t4)).concat([S(" "+["低","中","高","极高"][level],C.t2)]);}
+
+/* 侧栏：会话、模型、上下文环、速度曲线、计划、改动、本回合 —— 没有一根线，全靠底板、光晕和留白 */
+function speedAt(tt){ if(tt<T.think||tt>T.done) return 0; const base=84+Math.sin(tt*1.3)*12+Math.sin(tt*3.1+1)*6; return (tt>T.appr&&tt<T.apprOk)?0:base; }
+const AVG_SPEED=86;
+function bar(x,y,w,p,on,off){const k=Math.round(clamp(p)*w); put(x,y,"━".repeat(k),{fg:on}); put(x+k,y,"━".repeat(w-k),{fg:off}); return x+w;}
+function ctxUsed(t){return 0.04+0.19*ease(prog(t,T.send,T.done-T.send));}
+function cacheHit(t){return t<T.send?0:Math.min(.86,.2+.66*ease(prog(t,T.send,9)));}
+/** 上下文环：7 列 × 4 行，每格 2×2 个象限像素（像素是 5×11 的竖条，所以横向半径取大一些才圆） */
+function quadRing(x,y,used){
+  const Q=" ▘▝▀▖▌▞▛▗▚▐▜▄▙▟█";
+  for(let r=0;r<4;r++)for(let c=0;c<7;c++){
+    let bits=0, on=0;
+    for(let k=0;k<4;k++){const px=c*2+(k&1), py=r*2+(k>>1); const dx=(px+.5-7)*5/11, dy=(py+.5-4);
+      const d=Math.hypot(dx*1.0,dy); if(d<=3.9&&d>=2.35){bits|=1<<k; const ang=((Math.atan2(dx,-dy)+Math.PI*2)%(Math.PI*2))/(Math.PI*2); if(ang<=used) on++;}}
+    if(bits) put(x+c,y+r,Q[bits],{fg:on?C.ac:"#34343d"});
+  }
+}
+function sidebar(t,x0,w,y0,y1){
+  slab(x0,y0,w,y1-y0+1,C.slab2,C.slab);
+  glow(x0,y0,w,y1-y0+1,x0+6,y0+2,30,8,"#22222a",.9);
+  const X=x0+3, M=x0+w-3; let y=y0+2;
+  puts(X,y,[S("◆ ",C.ac),S("DeepSeek V4 Pro",C.t1)]); put(M-W("200k")+1,y,"200k",{fg:C.t4}); y+=1;
+  puts(X+2,y,[S("思考 ",C.t3),...effortBars(3)]); y+=2;
+  // 上下文环：盲文点阵画的粗圆环，橙色弧 = 已用，灰 = 剩余
+  const used=ctxUsed(t);
+  // 上下文：数字 + 粗进度条（橙 = 已用；80% 处有一个自动压缩的刻度）
+  const gw=M-X+1;
+  puts(X,y,[S("上下文",C.t3)]); puts(M-W(`${(used*200).toFixed(1)}k / 200k`)+1,y,[S(`${(used*200).toFixed(1)}k`,C.t1),S(" / 200k",C.t4)]); y+=1;
+  bar(X,y,gw,used,C.ac,"#26262d"); put(X+Math.round(gw*.8),y,"━",{fg:"#4a4a54"}); put(X,y,"━",{fg:C.ac}); y+=1;
+  puts(X,y,[S(`${Math.round(used*100)}%`,C.t2),S(" 已用 · 到 80% 自动压缩",C.t4)]); y+=2;
+  const cache=cacheHit(t);
+  puts(X,y,[S("缓存命中",C.t3)]); puts(M-W(`${Math.round(cache*100)}%`)+1,y,[S(`${Math.round(cache*100)}%`,C.t1)]); y+=1;
+  bar(X,y,gw,cache,"#a6a6b0","#26262d"); y+=2;
+  // 速度：方块柱状曲线（▁▂▃▄▅▆▇█，两行高），越新越亮，像 btop
+  const sw=M-X+1, now=speedAt(t);
+  puts(X,y,[S("输出速度",C.t3)]); const sv=now?now.toFixed(0):String(AVG_SPEED); puts(M-W(sv+" tok/s")+1,y,[S(sv,C.t1),S(" tok/s",C.t3)]); y+=1;
+  const LV=" ▁▂▃▄▅▆▇█";
+  for(let i=0;i<sw;i++){
+    const v=speedAt(t-(sw-1-i)*0.18); const h=Math.round(clamp(v/110)*16);
+    const col=mix("#3a3a43",C.t2,i/sw);
+    const lo=Math.min(8,h), hi=Math.max(0,h-8);
+    if(lo>0) put(X+i,y+1,LV[lo],{fg:col}); else put(X+i,y+1,"▁",{fg:C.t5});
+    if(hi>0) put(X+i,y,LV[hi],{fg:col});
+  }
+  y+=3;
+  // 计划
+  const doneN=PLAN.filter((_,i)=>planState(t,i)==="done").length;
+  puts(X,y,[S("计划",C.t2,{b:true}),S(t>=T.plan?`  ${doneN}/4`:"",C.t3)]);
+  if(t>=T.plan) bar(M-11,y,12,doneN/4,doneN===4?mix(C.add,C.t3,.2):C.ac,C.t5);
+  y+=2;
+  if(t>=T.plan){
+    PLAN.forEach((p,i)=>{const st=planState(t,i);
+      if(st==="run"){fill(X-2,y,M-X+4,1,C.slab3); put(X-2,y,"▍",{fg:C.ac,bg:C.slab3});}
+      puts(X,y,[S(st==="done"?"✓":st==="run"?spin(t):"○",st==="done"?mix(C.add,C.t3,.3):st==="run"?C.ac:C.t4),S(" "+p,st==="done"?C.t3:st==="run"?C.t1:C.t2,{s:st==="done"})]); y+=1;});
+    y+=1;
+  }else{
+    [22,15,19,12].forEach((len,i)=>{const sweep=((t*1.6)%2)*30-4; let xx=put(X,y+i,"○ ",{fg:C.t5}); for(let k=0;k<len;k++){const d=Math.abs(k-sweep+i*2); put(xx+k,y+i,"━",{fg:mix("#1c1c22","#2e2e36",clamp(1-d/6))});}});
+    y+=5;
+  }
+  // 改动
+  const files=[]; if(t>=T.editEnd) files.push(["src/auth/remember.ts",6,1]); if(t>=T.testEnd) files.push(["src/auth/remember.test.ts",24,0]);
+  puts(X,y,[S("改动",C.t2,{b:true}),S(files.length?`  ${files.length} 个文件`:"",C.t3)]);
+  if(files.length){const a=files.reduce((n,f)=>n+f[1],0),d=files.reduce((n,f)=>n+f[2],0); puts(M-W(`+${a} −${d}`)+1,y,[S(`+${a}`,C.add),S(` −${d}`,C.del)]);}
+  y+=2;
+  if(!files.length){ puts(X,y,[S("还没有改动",C.t4)]); y+=2; }
+  files.forEach(([p,a,d])=>{const name=p.split("/").pop(), dir=p.slice(0,p.length-name.length);
+    puts(X,y,[S(dir,C.t4),S(name,C.t1)]); puts(M-5,y,ratio(a,d).map(([s,st])=>[s.slice(0,6),st])); y+=1;});
+  y+=1;
+  // 本回合：工具调用分布（四个小计数，灰阶）
+  const calls=[["读",t>=T.explore+.7?2:t>=T.explore+.15?1:0],["搜",t>=T.explore+1.25?1:0],["改",(t>=T.editEnd?1:0)+(t>=T.testEnd?1:0)],["跑",t>=T.runEnd?1:0]];
+  const total=calls.reduce((n,c)=>n+c[1],0);
+  puts(X,y,[S("本回合",C.t2,{b:true}),S(`  ${total} 次工具调用`,C.t3)]); y+=2;
+  let cx=X; calls.forEach(([n,k])=>{cx=puts(cx,y,[S(n,C.t3),S(` ${k}`,k?C.t1:C.t4),S("    ",C.t4)]);}); y+=1;
+  puts(X,y,[S("↑ ",C.t4),S(`${(ctxUsed(t)*200).toFixed(1)}k`,C.t2),S("  ↓ ",C.t4),S(`${(Math.max(0,t-T.send)*0.11).toFixed(1)}k`,C.t2),S("  tokens",C.t4)]);
+  puts(X,y1-2,[S("ctrl+b",C.t3),S(" 收起  ",C.t4),S("ctrl+t",C.t3),S(" 计划  ",C.t4),S("ctrl+o",C.t3),S(" 详情",C.t4)]);
+}
+
+/* 小家伙：螃蟹 + 小猫，趴在输入框上沿；所有动作由 (状态, 时间) 决定 */
+function pets(t,x,y,mode,modeAge){
+  // 画布 32×10 像素（5 行），上面 2 行像素留给“…”、“!”、爱心
+  const Wp=41,Hp=15; const px=Array.from({length:Hp},()=>Array(Wp).fill("."));
+  const stamp=(g,ox,oy,ch)=>g.forEach((r,j)=>[...r].forEach((c,i)=>{const yy=oy+j,xx=ox+i;if(c!=="."&&yy>=0&&yy<Hp&&xx>=0&&xx<Wp) px[yy][xx]=c==="X"?ch:c;}));
+  let crab=CRAB.idle, cat=CAT.idle, cy=7, ky=7, bub=null, hearts=[];
+  if(mode==="busy"){
+    crab=Math.floor(t*8)%2?CRAB.typeA:CRAB.typeB;
+    cat=[CAT.tailUp,CAT.tailMid,CAT.idle,CAT.tailMid][Math.floor(t*6)%4];
+    bub="dots";
+  }else if(mode==="wait"){
+    crab=CRAB.alert; cat=(t%1.2)<.12?CAT.blink:CAT.ear; bub="bang"; cy=7-(Math.floor(t*4)%2);
+  }else if(mode==="done"){
+    const a=modeAge; const j1=Math.max(0,Math.sin(clamp(a/0.55)*Math.PI)), j2=Math.max(0,Math.sin(clamp((a-.15)/0.55)*Math.PI));
+    cy=7-Math.round(j1*3); ky=7-Math.round(j2*3);
+    crab=a<0.08||(a>.55&&a<.66)?CRAB.squash:(a<1.6?CRAB.cheer:CRAB.idle); cat=a<1.6?CAT.happy:CAT.idle;
+    hearts=[[29,a-.45],[35,a-.85]].filter(([_,b])=>b>0&&b<1.6);
+    if(a>1.6) mode="idle";
+  }
+  if(mode==="idle"){
+    const ph=t%5.2; crab=ph<.14?CRAB.blink:(ph>2.6&&ph<3.3?CRAB.lookL:(ph>3.3&&ph<3.9?CRAB.lookR:CRAB.idle));
+    cat=(t%3.7)<.12?CAT.blink:((t%6.1)>5.7?CAT.ear:[CAT.idle,CAT.tailMid,CAT.tailUp,CAT.tailMid][Math.floor(t*2.2)%4]);
+  }
+  stamp(crab,0,cy,"X"); stamp(cat,17,ky,"Y");
+  hearts.forEach(([hx,b],k)=>{const yy=7-Math.min(3,Math.floor(b*2.2)); stamp(HEART,hx,yy,b<.9?"H":"h");});
+  const map={X:C.crab,Y:C.cat,E:C.ink,W:C.t1,H:C.ac,A:C.ac,h:C.acDim};
+  sprite(x,y,px.map(r=>r.join("")),map);
+  // “…” 气泡、“!”、爱心：直接画在小家伙头顶（字符级，更清楚）
+  if(bub==="dots"){ const n=Math.floor(t*3)%4; put(x+11,y+2,"·".repeat(n).padEnd(3," ").split("").join(""),{fg:C.t1,b:true}); }
+  if(bub==="bang"){ put(x+12,y+2,"!",{fg:C.ac,b:true}); }
+
+}
+
+/* 输入框：玻璃底板，左边橙色提示符，右边发送提示；忙时占位文字提示可以随时补充 */
+function composer(t,x0,w,y,text,placeholder,busy){
+  slab(x0,y,w,3,C.slab3,C.slab2,{hi:true});
+  put(x0+2,y+1,"›",{fg:C.ac,b:true});
+  if(text){ const ex=put(x0+4,y+1,text,{fg:C.t1}); if(Math.floor(t*2.2)%2===0) put(ex,y+1," ",{bg:C.t1}); }
+  else{ put(x0+4,y+1,placeholder,{fg:C.t3}); if(!busy&&Math.floor(t*2.2)%2===0) put(x0+4+W(placeholder)+1,y+1," ",{bg:C.t2}); }
+  const hint=busy?"esc 打断 · enter 追加":"enter 发送 · shift+enter 换行";
+  put(x0+w-3-W(hint),y+1,hint,{fg:C.t4});
+}
+
+/* 底栏：模型·档位 | tok/s 小曲线 · 缓存 · 上下文环 | 权限 · 分支 */
+function footer(t,y,phase){
+  const sp=speedAt(t)||(t>=T.done?AVG_SPEED:0); const used=ctxUsed(t), cache=cacheHit(t);
+  let x=3;
+  x=puts(x,y,[S("◆ ",C.ac),S("DeepSeek V4 Pro",C.t2),S("  ",C.t4),...effortBars(phase==="welcome"?2:3)]);
+  // 右侧
+  const ring="○◔◑◕●"[Math.min(4,Math.round(used*4/0.5))];
+  const right=[S("⚡",C.t3),S(` ${sp?sp.toFixed(0):"—"}`,C.t1),S(" tok/s",C.t3),S("   缓存 ",C.t3),S(`${Math.round(cache*100)}%`,C.t1),
+    S("   ",C.t4),S(ring,C.ac),S(` ${Math.round(used*100)}%`,C.t1),S(" 上下文",C.t3),
+    S("   ",C.t4),S(" ⏵⏵ 自动改文件 ",C.t1,{bg:C.slab3}),S("   ⎇ ",C.t3),S("main",C.t2),S(" ↑2",C.t4)];
+  const rw=right.reduce((n,[s])=>n+W(s),0);
+  puts(COLS-3-rw,y,right);
+  // 中间：上下文相关的键位提示（忙/等审批/闲各不同）
+  const hints=phase==="wait"?[["y","允许"],["a","总是允许"],["n","拒绝"]]:phase==="busy"?[["esc","打断"],["ctrl+o","展开"],["ctrl+t","计划"]]:[["/","命令"],["@","文件"],["tab","思考"],["?","全部按键"]];
+  let hx=x+5; hints.forEach(([k,d])=>{hx=puts(hx,y,[S(k,C.t2),S(" "+d+"   ",C.t4)]);});
+}
+
+/* 审批：全屏唯一一块带橙色的面板（暖色玻璃 + 粗橙竖条），选项可上下选 */
+function approval(t,x0,w,yBottom){
+  const a=spring(prog(t,T.appr,.5)); const h=10; const y=yBottom-h+1+Math.round((1-a)*3);
+  const sel=t<T.apprOk-.5?0:0;
+  for(let j=0;j<h;j++){ for(let k=0;k<w;k++){ const c=cell(x0+k,y+j); if(!c) continue;
+    const col=mix("#21150f","#16110f",k/w);
+    if(j===0){c.ch=k===0?"▗":k===w-1?"▖":"▄";c.fg=col;c.bg=null;} else if(j===h-1){c.ch=k===0?"▝":k===w-1?"▘":"▀";c.fg=col;c.bg=null;} else {c.ch=" ";c.bg=col;} } }
+  for(let j=1;j<h-1;j++) put(x0,y+j,"▍",{fg:C.ac,bg:"#21150f"});
+  const X=x0+3;
+  puts(X,y+1,[S("需要你确认",C.ac,{b:true}),S("  ·  运行命令",C.t2),S("   当前模式：自动改文件（命令仍需确认）",C.t4)]);
+  puts(X,y+3,[S(" $ ",C.ac,{bg:"#120c0a"}),S("npm test -- remember ",C.t1,{bg:"#120c0a"})]);
+  puts(X+26,y+3,[S("在 ~/code/my-blog 里跑单元测试，只读文件，不联网",C.t3)]);
+  const opts=[["1","允许这一次","y"],["2","本次会话里 npm test 都允许","a"],["3","拒绝，并告诉 Kite 换个做法","n"]];
+  opts.forEach(([n,label,key],i)=>{
+    const yy=y+5+i, on=i===sel;
+    if(on) fill(X-1,yy,60,1,"#3a2116");
+    puts(X,yy,[S(on?"❯ ":"  ",C.ac),S(n+". ",on?C.t2:C.t4),S(label,on?C.t1:C.t2)]);
+    put(X+56,yy,key,{fg:on?C.ac:C.t4});
+  });
+  puts(X,y+8,[S("↑↓ 选择 · ⏎ 确认 · 也可以直接按 y / a / n",C.t4)]);
+  // 按下确认的瞬间：选中行闪一下
+  if(t>T.apprOk-.25){ fill(X-1,y+5,60,1,mix("#3a2116",C.ac,.35)); }
+}
+
+/* =====================================================================
+ * 七、每一帧
+ * ===================================================================== */
+function setT(t){
+  clear();
+  const sent=t>=T.send+0.3, fading=t>=T.send&&!sent;
+  const phase=!sent?"welcome":(t>=T.appr&&t<T.apprOk)?"wait":(t<T.done?"busy":"idle");
+  const ROW_FOOT=ROWS-1, ROW_COMP=ROWS-5; // 输入框 3 行：ROWS-5..ROWS-3
+  if(!sent){
+    // 欢迎页：全宽
+    welcome(t,2,COLS-4,ROW_COMP-7);
+    const typed=t<T.type[0]?"":[...PROMPT].slice(0,Math.floor(prog(t,T.type[0],T.type[1]-T.type[0])*[...PROMPT].length)).join("");
+    composer(t,2,COLS-4,ROW_COMP,typed,"描述你想做的事，或输入 / 看命令",false);
+    pets(t,5,ROW_COMP-7,"idle",0);
+  }else{
+    // 侧栏滑入（逐列显现，弹簧）
+    const sa=spring(prog(t,T.send+.3,.55));
+    const SBW=38, sx=COLS-2-Math.round(SBW*sa);
+    const mainW=sx-3-2;
+    const R=buildTranscript(t,mainW);
+    const transBottom=ROW_COMP-6;
+    const showAppr=t>=T.appr&&t<T.apprOk+.15;
+    // 会话条：小字标 + 会话标题（解码出现）+ 右侧目录/分支/开始时间
+    puts(3,1,[S("▍",C.ac),S("KITE",C.t1,{b:true}),S("  ",C.t4)]);
+    liveTitle(11,1,"修复“记住我”闪退",t-T.send-.2,1e9,60);
+    const meta="~/code/my-blog  ⎇ main  ·  12:31 开始"; put(2+mainW-W(meta)-1,1,meta,{fg:C.t4});
+    renderTranscript(R,2,3,showAppr?transBottom-10:transBottom,mainW,t);
+    if(showAppr) approval(t,2,mainW,transBottom);
+    if(sa>0.02) sidebar(t,sx,COLS-2-sx,1,ROWS-3);
+    // 输入框上方：状态行（总体进度，不重复对话区的标题）
+    const mode=phase==="wait"?"wait":phase==="busy"?"busy":(t>=T.done&&t<T.done+1.7?"done":"idle");
+    if(phase==="busy"){
+      const k=PLAN.findIndex((_,i)=>planState(t,i)!=="done");
+      const step=k<0?4:k+1;
+      const x=puts(42,ROW_COMP-1,[S(spin(t),C.ac),S(" ",C.t1)]);
+      const verb=["理解问题","推进计划"][t>=T.plan?1:0];
+      let xx=grad(x,ROW_COMP-1,verb,C.t1,C.t3);
+      puts(xx,ROW_COMP-1,[S(`  第 ${Math.min(step,4)}/4 步`,C.t2),S("  ·  ",C.t4),S(`${(t-T.send).toFixed(1)}s`,C.t2),S("  ·  ",C.t4),S(`↓ ${(0.4+(t-T.send)*0.11).toFixed(1)}k tok`,C.t2),S("  ·  ",C.t4),S("esc 打断",C.t3)]);
+    }else if(phase==="wait"){
+      puts(42,ROW_COMP-1,[S("◆ ",C.ac),S("等你确认",C.ac),S("  ·  Kite 停在这一步，其他都已就绪",C.t3)]);
+    }else if(t>=T.done){
+      puts(42,ROW_COMP-1,[S("✓ ",C.add),S("全部完成",C.t1),S("  ·  可以接着提要求",C.t3)]);
+    }
+    const ph=phase==="busy"||phase==="wait"?"Kite 正在干活… 想补充就直接打字":"提出后续要求，比如“再加个过期时间”";
+    composer(t,2,mainW,ROW_COMP,"",ph,phase==="busy"||phase==="wait");
+    pets(t,5,ROW_COMP-7,mode,t-T.done);
+  }
+  footer(t,ROW_FOOT,phase==="welcome"?"welcome":phase);
+  if(fading){const k=ease(prog(t,T.send,.3)); for(let y=0;y<ROW_COMP-1;y++)for(const c of G[y]){c.fg=mix(c.fg,"#0e0e11",k); if(c.bg) c.bg=mix(c.bg,"#0e0e11",k);}}
+  draw();
+  document.getElementById("ttl").textContent=!sent?"kite · my-blog":(t<T.done?`${spin(t)} kite · 修复“记住我”闪退`:"✓ kite · 修复“记住我”闪退");
+}
+window.setT=setT;
+document.fonts.ready.then(()=>setT(0));
+</script>
+</body>
+</html>

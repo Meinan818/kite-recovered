@@ -1,0 +1,976 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Kite · 桌宠与输入框上沿小场景（交互稿）</title>
+<style>
+/* =====================================================================
+   Kite 桌宠交互稿
+   - 主角：螃蟹（橙）+ 小猫（紫）+ 三只迷你蟹（数量 0–3 可设）
+   - 舞台：输入框上沿一条透明像素画布（#stage），宠物、摆件、雪全在里面画
+   - 行为：每只各有一个“行为大脑”（状态机 + 随机权重），agent 状态会打断并接管
+   - 演示：setT(t) 逐帧驱动（固定 60Hz 模拟 + 种子随机数，录视频完全可复现）
+   - 自由玩：演示放完或你一点画面，就切到实时模式；可拖拽甩抛、点击、叠罗汉
+   细节说明见 design/pets-spec.md
+   ===================================================================== */
+@font-face{font-family:"Inter";src:url("../kite/apps/desktop/src/fonts/inter-latin.woff2") format("woff2");font-weight:100 900}
+@font-face{font-family:"Noto Sans SC";src:url("fonts/NotoSansSC-Regular.otf")}
+@font-face{font-family:"JetBrains Mono";src:url("fonts/JetBrainsMono-Regular.ttf")}
+:root{
+  --bg:#08080a; --glass:rgba(20,20,24,.62); --glass-2:rgba(255,255,255,.035);
+  --line:rgba(255,255,255,.07); --line-2:rgba(255,255,255,.12);
+  --t1:#ededf0; --t2:#a1a1aa; --t3:#62626b; --accent:#e0825f;
+  --add:#7cc79a; --del:#e07a7a;
+  --sans:"Inter","Noto Sans SC","PingFang SC",system-ui,sans-serif;
+  --mono:"JetBrains Mono","Noto Sans SC",monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1440px;height:900px;overflow:hidden;background:var(--bg);font-family:var(--sans);color:var(--t1);-webkit-font-smoothing:antialiased}
+.aura{position:absolute;border-radius:50%;filter:blur(120px);opacity:.5}
+#a1{width:700px;height:500px;left:-120px;top:-260px;background:#2a2340}
+#a2{width:600px;height:520px;right:-160px;bottom:-280px;background:#3a2219}
+#a3{width:500px;height:400px;left:520px;top:620px;background:#14232a;opacity:.35}
+#nightTint{position:absolute;inset:0;background:radial-gradient(120% 90% at 50% 100%,rgba(10,14,30,.0),rgba(4,6,14,.55));opacity:0;pointer-events:none}
+.win{position:absolute;inset:28px 36px;border-radius:18px;background:var(--glass);border:1px solid var(--line);
+  backdrop-filter:blur(40px) saturate(140%);box-shadow:0 40px 120px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.05);
+  display:grid;grid-template-rows:44px 1fr;overflow:hidden}
+.title{display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid var(--line);font-size:13px;color:var(--t2)}
+.title .brand{display:flex;align-items:center;gap:8px;color:var(--t1);font-weight:600}
+.title .sep{color:var(--t3)} .title .grow{flex:1}
+.clock{display:flex;align-items:center;gap:7px;font:11.5px var(--mono);color:var(--t2);padding:3px 9px;border-radius:7px;background:rgba(255,255,255,.04)}
+.wc{width:10px;height:10px;border-radius:50%;background:rgba(255,255,255,.1);margin-left:8px}
+.chat{position:relative;overflow:hidden}
+.welcome{position:absolute;left:50%;top:150px;transform:translateX(-50%);text-align:center;width:760px}
+.welcome h1{font-size:30px;font-weight:500;letter-spacing:.5px}
+.welcome p{margin-top:10px;color:var(--t3);font-size:13px}
+#thread{position:absolute;left:50%;transform:translateX(-50%);width:760px;bottom:322px;display:flex;flex-direction:column}
+.umsg{margin-left:auto;width:max-content;max-width:520px;padding:10px 14px;border-radius:14px 14px 4px 14px;background:rgba(255,255,255,.06);border:1px solid var(--line);font-size:14px;line-height:1.6;margin-bottom:18px}
+.act{display:flex;align-items:center;gap:12px;font-size:13.5px;color:var(--t2);height:22px;margin-bottom:12px}
+.act .ic{width:22px;display:flex;justify-content:center}
+.act code{font:12px var(--mono);color:var(--t2);background:rgba(255,255,255,.045);border-radius:5px;padding:2px 6px}
+.act .tm{margin-left:auto;font:11px var(--mono);color:var(--t3)}
+.add{color:var(--add)} .del{color:var(--del)}
+.atx{display:inline-block}
+.shim{background:linear-gradient(90deg,var(--t3) 0%,var(--t1) 50%,var(--t3) 100%);background-size:200% 100%;-webkit-background-clip:text;background-clip:text;color:transparent}
+.thought{overflow:hidden;margin:-6px 0 12px 34px;font-size:12.5px;line-height:20px;color:var(--t3);height:0;
+  -webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 30%,#000 75%,transparent 100%)}
+.answer{font-size:14.5px;line-height:1.85;color:var(--t1);margin-top:4px}
+.answer code{font:12.5px var(--mono);background:rgba(255,255,255,.06);border-radius:5px;padding:1px 6px}
+
+/* 输入区 */
+.dock{position:absolute;left:50%;width:760px;transform:translateX(-50%);bottom:18px}
+.cwrap{position:relative}
+/* 舞台：比输入框左右各宽 60px，底边压进输入框上沿 6px（积雪就画在这条边上） */
+#stage{position:absolute;left:-60px;bottom:calc(100% - 6px);width:880px;height:240px;image-rendering:pixelated;pointer-events:none;z-index:3}
+.comp{position:relative;z-index:2;border-radius:18px;border:1px solid var(--line-2);background:rgba(14,14,17,.82);padding:14px 14px 10px;box-shadow:0 10px 40px rgba(0,0,0,.4);overflow:hidden}
+#lampSpill{position:absolute;inset:0;border-radius:18px;pointer-events:none;opacity:0;
+  background:radial-gradient(260px 90px at 94% -10%,rgba(242,190,150,.13),rgba(242,190,150,0) 70%)}
+.ph{position:relative;font-size:14px;color:var(--t3);height:40px;white-space:nowrap}
+.ph.typed{color:var(--t1)}
+#caret{display:inline-block;width:2px;height:17px;background:var(--t1);vertical-align:-3px;margin-left:1px}
+.row{display:flex;align-items:center;gap:6px}
+.pill{display:flex;align-items:center;gap:7px;height:30px;padding:0 11px;border-radius:9px;font-size:12.5px;color:var(--t2);border:1px solid var(--line)}
+.send{margin-left:auto;width:32px;height:32px;border-radius:10px;background:var(--t1);display:flex;align-items:center;justify-content:center}
+.foot{display:flex;align-items:center;gap:14px;margin-top:10px;padding:0 6px;font:11.5px var(--mono);color:var(--t3);height:22px}
+.foot b{color:var(--t2);font-weight:500} .foot .grow{flex:1}
+.petpill{display:flex;align-items:center;gap:6px;padding:2px 8px;border-radius:6px;color:var(--t2)}
+.petpill.on{background:rgba(255,255,255,.07);color:var(--t1)}
+
+/* 浮层：命令菜单 / 审批卡 / 桌宠设置 —— 都在舞台之上，出现时宠物自觉让位 */
+.float{position:absolute;z-index:5;border-radius:14px;background:rgba(22,22,27,.92);border:1px solid var(--line-2);backdrop-filter:blur(30px);box-shadow:0 24px 70px rgba(0,0,0,.55)}
+#slash{left:0;bottom:calc(100% + 8px);width:310px;padding:6px;font-size:13px;transform-origin:10% 100%}
+.sr{display:flex;align-items:center;gap:10px;height:32px;padding:0 10px;border-radius:8px;color:var(--t2)}
+.sr b{font:12.5px var(--mono);color:var(--t1);font-weight:400;width:70px}
+.sr.on{background:rgba(255,255,255,.06)}
+.sr span{color:var(--t3);font-size:12px}
+#appr{left:210px;bottom:calc(100% + 10px);width:340px;padding:14px 14px 12px;transform-origin:50% 100%}
+#appr .ah{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--t2)}
+#appr .adot{width:6px;height:6px;background:var(--accent)}
+#appr .acmd{margin-top:10px;font:12.5px var(--mono);color:var(--t1);padding:9px 11px;border-radius:9px;background:rgba(255,255,255,.04)}
+#appr .acmd i{font-style:normal;color:var(--t3)}
+#appr .ab{display:flex;gap:6px;margin-top:11px;justify-content:flex-end}
+.b{padding:6px 12px;border-radius:8px;color:var(--t2);font-size:12.5px;border:1px solid var(--line)}
+.b.pri{background:var(--t1);color:#111;font-weight:500;border-color:transparent}
+#pset{right:0;bottom:calc(100% - 96px);width:300px;padding:14px 14px 12px;transform-origin:85% 100%;font-size:12.5px}
+#pset .hd{display:flex;align-items:center;gap:8px;color:var(--t1);font-size:13px;margin-bottom:10px}
+#pset .hd span{margin-left:auto;font:11px var(--mono);color:var(--t3)}
+.prow{display:flex;align-items:center;height:32px;color:var(--t2)}
+.prow .sp{margin-left:auto}
+.seg{display:flex;gap:2px;padding:2px;border-radius:8px;background:rgba(255,255,255,.04)}
+.seg i{font-style:normal;padding:3px 9px;border-radius:6px;color:var(--t3);font-size:12px}
+.seg i.on{background:rgba(255,255,255,.09);color:var(--t1)}
+.tog{width:28px;height:16px;border-radius:9px;background:var(--t1);position:relative}
+.tog::after{content:"";position:absolute;right:2px;top:2px;width:12px;height:12px;border-radius:50%;background:#111}
+#pset .note{margin-top:6px;font-size:11.5px;color:var(--t3)}
+
+#cap{position:absolute;left:50%;top:84px;transform:translateX(-50%);display:flex;align-items:center;gap:10px;padding:6px 14px 6px 8px;border-radius:12px;background:rgba(22,22,27,.78);border:1px solid var(--line-2);backdrop-filter:blur(20px);font-size:12.5px;color:var(--t2);white-space:nowrap;z-index:8}
+#cap .n{font:11px var(--mono);color:var(--t1);background:rgba(255,255,255,.08);border-radius:6px;padding:2px 6px}
+#gcur{position:absolute;left:0;top:0;width:18px;height:24px;image-rendering:pixelated;z-index:20;opacity:0;pointer-events:none}
+#ripple{position:absolute;width:30px;height:30px;margin:-15px 0 0 -15px;border-radius:50%;border:2px solid rgba(255,255,255,.55);opacity:0;z-index:19;pointer-events:none}
+#dev{position:absolute;right:10px;top:4px;z-index:30;display:none;gap:4px;flex-wrap:wrap;max-width:900px;justify-content:flex-end;font:11px var(--mono)}
+#dev button{background:rgba(30,30,36,.9);color:#bbb;border:1px solid #333;border-radius:6px;padding:3px 7px;cursor:pointer;font:inherit}
+#dev button.on{color:#fff;border-color:#e0825f}
+
+/* 浅色主题（给“融合版”的日光主题试穿用）：宠物不变，摆件与雪换一套 token */
+body.light{--bg:#e9ecf2;--glass:rgba(250,251,253,.7);--line:rgba(20,30,60,.08);--line-2:rgba(20,30,60,.12);--t1:#17181c;--t2:#555963;--t3:#9296a0}
+body.light .comp{background:rgba(255,255,255,.85);box-shadow:0 10px 40px rgba(30,40,80,.12)}
+body.light .float{background:rgba(255,255,255,.95);box-shadow:0 24px 70px rgba(30,40,80,.18)}
+body.light .b.pri,body.light .send{background:#17181c;color:#fff}
+body.light #a1{background:#c9d3ee} body.light #a2{background:#f1d6c8} body.light #a3{background:#d0e3ea}
+</style>
+</head>
+<body>
+<div class="aura" id="a1"></div><div class="aura" id="a2"></div><div class="aura" id="a3"></div>
+<div id="nightTint"></div>
+<div class="win">
+  <header class="title">
+    <span class="brand"><canvas id="logo" width="26" height="16"></canvas>Kite</span>
+    <span class="sep">/</span><span>my-blog</span><span class="sep">/</span><span id="crumb">新对话</span>
+    <span class="grow"></span>
+    <span class="clock"><canvas id="clk" width="9" height="9" style="width:9px;height:9px;image-rendering:pixelated"></canvas><span id="clkt">15:40</span></span>
+    <span class="wc"></span><span class="wc"></span><span class="wc"></span>
+  </header>
+  <main class="chat">
+    <div class="welcome" id="welcome"><h1>今天做点什么？</h1><p>my-blog · main · DeepSeek V4 Pro</p></div>
+    <div id="thread"></div>
+    <div class="dock">
+      <div class="cwrap" id="cwrap">
+        <canvas id="stage" width="440" height="120"></canvas>
+        <div class="float" id="slash">
+          <div class="sr on"><b>/model</b><span>切换模型</span></div>
+          <div class="sr"><b>/effort</b><span>思考强度</span></div>
+          <div class="sr"><b>/diff</b><span>查看改动</span></div>
+          <div class="sr"><b>/undo</b><span>撤销上一步</span></div>
+          <div class="sr"><b>/pets</b><span>桌宠设置</span></div>
+        </div>
+        <div class="float" id="appr">
+          <div class="ah"><span class="adot"></span>Kite 想运行一条命令，需要你的允许</div>
+          <div class="acmd"><i>$</i> npm install canvas-confetti</div>
+          <div class="ab"><span class="b">拒绝</span><span class="b">总是允许</span><span class="b pri" id="allow">允许一次</span></div>
+        </div>
+        <div class="comp" id="comp">
+          <div id="lampSpill"></div>
+          <div class="ph" id="ph"></div>
+          <div class="row">
+            <span class="pill">＋</span>
+            <span class="pill">DeepSeek V4 Pro ▾</span>
+            <span class="pill">思考 · 中</span>
+            <span class="send" id="send"></span>
+          </div>
+        </div>
+      </div>
+      <div class="foot">
+        <span><b id="tok">—</b> tok/s</span><span>缓存 <b>86%</b></span><span>上下文 <b>7%</b></span>
+        <span class="grow"></span>
+        <span class="petpill" id="petpill"><canvas id="pico" width="13" height="8" style="width:13px;height:8px;image-rendering:pixelated"></canvas>桌宠</span>
+        <span>默认权限</span><span>main</span>
+      </div>
+      <div class="float" id="pset">
+        <div class="hd"><canvas id="pico2" width="13" height="8" style="width:13px;height:8px;image-rendering:pixelated"></canvas>桌宠<span>/pets</span></div>
+        <div class="prow">显示桌宠<span class="sp tog"></span></div>
+        <div class="prow">迷你蟹<span class="sp seg" id="segMini"><i>0</i><i>1</i><i>2</i><i class="on">3</i></span></div>
+        <div class="prow">动效<span class="sp seg" id="segMotion"><i class="on" id="mFull">完整</i><i id="mRed">减少</i><i id="mOff">静止</i></span></div>
+        <div class="prow">季节天气<span class="sp seg"><i class="on">跟随日期</i><i>关闭</i></span></div>
+        <div class="prow">摆件与昼夜<span class="sp seg"><i class="on">跟随系统</i><i>关闭</i></span></div>
+        <div class="note">干活时会自动安静下来；有浮层出现时会让位。</div>
+      </div>
+    </div>
+  </main>
+</div>
+<div id="cap"><span class="n" id="capn">01</span><span id="capt"></span></div>
+<canvas id="gcur" width="9" height="12"></canvas>
+<div id="ripple"></div>
+<div id="dev"></div>
+
+<script>
+/* ==========================================================
+   0. 小工具
+   ========================================================== */
+const $=id=>document.getElementById(id);
+const clamp=(v,a=0,b=1)=>Math.min(b,Math.max(a,v));
+const prog=(t,a,d)=>clamp((t-a)/d);
+const eo=x=>1-Math.pow(1-x,3);
+const eio=x=>x<.5?4*x*x*x:1-Math.pow(-2*x+2,3)/2;
+const lerp=(a,b,x)=>a+(b-a)*x;
+const sgn=x=>x<0?-1:1;
+function spr(dt,w=15,z=.62){ if(dt<=0) return 0; const wd=w*Math.sqrt(1-z*z); return 1-Math.exp(-z*w*dt)*(Math.cos(wd*dt)+z*w/wd*Math.sin(wd*dt)); }
+function mulberry(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+function drawGrid(ctx,grid,ox,oy,px,map){ grid.forEach((row,y)=>[...row].forEach((c,x)=>{ const col=map[c]; if(col){ctx.fillStyle=col;ctx.fillRect(ox+x*px,oy+y*px,px,px);} })); }
+
+/* ==========================================================
+   1. 像素素材（全部自绘，字符网格：X 主色 S 暗部 H 高光 .透明）
+   眼睛、尾巴、手里的东西都是单独叠上去的，方便“看向光标”“尾巴摆”
+   ========================================================== */
+// —— 螃蟹 13×8：上 4 行决定钳子姿势，下 2 行是腿
+const CRAB_TOP={
+  n:["..XHHXXXXXX..","..XXXXXXXXX..","..XXXXXXXXX..","XXXXXXXXXXXXX"],
+  up:["X.XHHXXXXXX.X","X.XXXXXXXXX.X","XXXXXXXXXXXXX","..XXXXXXXXX.."],
+  L:["X.XHHXXXXXX..","X.XXXXXXXXX..","XXXXXXXXXXX..","..XXXXXXXXXXX"],
+  R:["..XHHXXXXXX.X","..XXXXXXXXX.X","..XXXXXXXXXXX","XXXXXXXXXXX.."],
+};
+const CRAB_MID=["..XXXXXXXXX..","..SSSSSSSSS.."];
+const CRAB_LEG={n:["..S.S...S.S..","..S.S...S.S.."],a:[".S.S...S.S...","S.S...S.S...."],b:["...S.S...S.S.","....S.S...S.S"],
+  dA:["..S.S...S.S..",".S...S.S...S."],dB:[".S.S...S.S...","..S...S...S.."]};
+const CRAB_SLEEP=[".............",".............","..XHHXXXXXX..","..XXXXXXXXX..","..XXXXXXXXX..","XXXXXXXXXXXXX","..XXXXXXXXX..",".SSSSSSSSSSS."];
+// —— 小猫 13×8：身体在 1–9 列，第 0 列留给抬起的前爪，10–12 列留给尾巴
+const CAT={
+  sit:[".X.......X...",".XS.....SX...",".XXXXXXXXX...",".XXXXXXXXX...",".XXXXXXXXX...",".XXXXXXXXX...",".XXXXXXXXX...",".S.S...S.S..."],
+  walkB:".S..S..S..S..",
+  pawUp:[".X.......X...",".XS.....SX...",".XXXXXXXXX...","XXXXXXXXXX...","XXXXXXXXXX...",".XXXXXXXXX...",".XXXXXXXXX...","...S...S.S..."],
+  pawDown:[".X.......X...",".XS.....SX...",".XXXXXXXXX...",".XXXXXXXXX...",".XXXXXXXXX...",".XXXXXXXXX...",".XXXXXXXXX...","...S...S.S...","..X..........",".SX.........."],
+  sleep:[".............",".............",".............",".X.......X...",".XS.....SX...",".XXXXXXXXX...",".XXXXXXXXXXX.",".SSSSSSSSSSS."],
+  stretch:["..........X..",".........X...","......XXXX...","X..X.XXXXXX..","XXXXXXXXXXX..","XXXXXXXXXXX..","XXXXX...S.S..","SSSS....S.S.."],
+};
+const TAIL={up:[[10,6],[11,5],[11,4],[11,3],[12,2]],upL:[[10,6],[11,5],[11,4],[10,3],[10,2]],upR:[[10,6],[11,5],[12,4],[12,3],[12,2]],
+  mid:[[10,6],[11,6],[12,5],[12,4]],low:[[10,6],[11,6],[12,6],[12,5]],flat:[[10,6],[11,7],[12,7]]};
+// —— 迷你蟹 7×5：钳子永远举着，像在打招呼
+const MINI={n:["X.....X","XX...XX",".XHXXX.",".SSSSS.","S.S.S.S"],a:["X.....X","XX...XX",".XHXXX.",".SSSSS.",".S.S.S."],
+  low:[".......","X.....X","XXHXXXX",".SSSSS.","S.S.S.S"],sleep:[".......",".......",".XHXXX.","XXXXXXX",".SSSSS."]};
+// —— 配色：宠物固定；摆件/雪随主题切换（深色/浅色）
+const PAL={crab:{X:"#d97757",S:"#b25d40",H:"#eb9c7d",E:"#141417"},cat:{X:"#8b6cf0",S:"#6b51cc",H:"#a892f7",E:"#141417"},
+  mini:[{X:"#de7d5c",S:"#b45f42",H:"#de7d5c",E:"#141417"},{X:"#e38b6c",S:"#b9664a",H:"#e38b6c",E:"#141417"},{X:"#d06e50",S:"#a9573c",H:"#d06e50",E:"#141417"}]};
+const PROP_DARK={pot:"#4c4c55",potR:"#64646e",leaf:"#7c8a80",leafD:"#5c685f",mug:"#cbcbd2",mugS:"#a3a3ac",mugR:"#e5e5ea",
+  shade:"#8c8c95",shadeH:"#a8a8b1",arm:"#5c5c65",base:"#4a4a52",bulb:"#f3d4b4",sun:"rgba(252,242,222,A)",moon:"rgba(231,232,240,A)",
+  snow:"rgba(242,244,250,A)",snowman:"#eceef3",snowmanS:"#bfc4cf",twig:"#77716c",paper:"#e4e4e9",fold:"#b3b3bb",pline:"#8a8a93",
+  kb:"#26262c",kbE:"#3a3a42",key:"#55555e",keyHi:"#ededf0",sign:"#ededf0",ink:"#17171a",star:"rgba(237,237,245,A)",steam:"rgba(235,235,240,A)",z:"rgba(237,237,240,A)"};
+const PROP_LIGHT=Object.assign({},PROP_DARK,{pot:"#b7b2aa",potR:"#cbc6bf",leaf:"#8fa496",leafD:"#6f8476",mug:"#ffffff",mugS:"#d6d6dd",mugR:"#ffffff",
+  shade:"#9a9aa4",shadeH:"#b8b8c2",arm:"#80808a",base:"#6c6c75",snow:"rgba(150,165,192,A)",snowman:"#ffffff",snowmanS:"#c9d0dc",
+  kb:"#d8d9de",kbE:"#c4c6cc",key:"#a7a9b1",keyHi:"#17181c",star:"rgba(110,120,150,A)",steam:"rgba(120,125,140,A)",z:"rgba(70,74,90,A)",sun:"rgba(250,214,170,A)",moon:"rgba(160,170,200,A)"});
+let PR=PROP_DARK;
+const A_=(c,a)=>c.replace("A",a.toFixed(3));
+const PLANT=["...Lg..","..LL.Lg",".gLLgLL","LgL.LLg",".gLLLg.","RRRRRRR",".PPPPP.",".PPPPP.","..PPP.."];
+const MUG=["TTTTT..","MMMMNKK","MMMMN.K","MMMMN.K","MMMMNKK",".MMMN.."];
+const LAMP=["....aaa...","...a...a..","hhha....a.","HHHHh...a.",".bb.....a.","........a.","........a.",".......DDD"];
+const SUN=[".SSS.","SSSSS","SSSSS","SSSSS",".SSS."];
+const MOON=["..MMM..",".MM....","MM.....","MM.....","MM.....",".MM....","..MMM.."];
+const HEART=[".X.X.","XXXXX","XXXXX",".XXX.","..X.."];
+const ZG=["XXX","..X",".X.","XXX"];
+const CURSOR=["X........","XX.......","XWX......","XWWX.....","XWWWX....","XWWWWX...","XWWWWWX..","XWWWWWWX.","XWWWXXXXX","XWXWX....","XX.XWX...","....XX..."];
+
+/* ==========================================================
+   2. 舞台几何（单位 u：1u = 2 CSS px；宠物 1 像素 = 2u）
+   ========================================================== */
+const SW=440, SH=120, GY=117, RIM0=39, RIM1=401, XMIN=40, XMAX=400, SP=2, G=520, DT=1/60;
+const POS={plant:47, snowman:70, mug:352, lamp:390, pileA:150, pileB:262, kb:238, sky:[15,74], kiteStar:[424,26]};
+const st=$("stage"), ctx=st.getContext("2d"); ctx.imageSmoothingEnabled=false;
+const off=document.createElement("canvas"); off.width=16; off.height=12; const oc=off.getContext("2d");
+let STAGE_L=0, STAGE_T=0;
+function measure(){ const r=st.getBoundingClientRect(); STAGE_L=r.left; STAGE_T=r.top; }
+
+/* ==========================================================
+   3. 世界状态（只靠 step 推进；setT 往回跳就从头重放）
+   ========================================================== */
+let W=null;
+function mkPet(kind,x,idx=0){ return {kind,idx,x,y:0,vx:0,vy:0,air:false,face:kind==="cat"?-1:1,pose:"stand",walkPh:0,act:null,forced:false,
+  ride:null,rider:null,rideDx:0,held:false,sqT:-9,sqA:0,snow:0,blinkAt:1+idx*.7+(kind==="cat"?.9:0),blinkUntil:0,lookAt:null,idleGaze:[0,0],gdx:0,gdy:0,
+  bob:0,shakeX:0,eyeClosed:false,oneEye:false,tailMode:null,carry:null,dots:false,lean:0,wig:0,show:1,zAt:0,prevY:0}; }
+function reset(){
+  const rng=mulberry(20261210);
+  W={t:0,rng,demo:true,ev:0,acc:0,wind:0,flakes:[],parts:[],depth:new Float32Array(SW),caps:{},
+    sm:{x:POS.snowman,base:0,head:0,face:false,ball:null},files:{a:0,b:0,vis:0},kb:{vis:0},
+    zones:[],agent:"idle",cur:{x:1500,y:900,vis:0,px:1500,py:900,seg:null},
+    set:{pets:true,motion:"full",weather:"auto",props:true,minis:3,season:"snow"},hour:15.67,night:0,shim:0,caretX:-1,batAt:-9,
+    kite:null,kiteStar:false,eggAt:-1,idleT:0,clicks:[]};
+  const crab=mkPet("crab",150), cat=mkPet("cat",300); cat.snow=2;
+  W.crab=crab; W.cat=cat; W.minis=[0,1,2].map(i=>mkPet("mini",120-i*11,i));
+  W.pets=[crab,cat,...W.minis];
+  for(let x=RIM0;x<=RIM1;x++) W.depth[x]=1.9+.9*Math.sin(x*.19)*Math.sin(x*.06+1)+.5*rng();
+  W.caps={plant:{x0:POS.plant-6,x1:POS.plant+6,y:GY-18,d:new Float32Array(14).fill(.9)},mug:{x0:POS.mug-7,x1:POS.mug+3,y:GY-12,d:new Float32Array(12).fill(.6)},
+          lampS:{x0:POS.lamp-10,x1:POS.lamp-4,y:GY-12,d:new Float32Array(6).fill(1.1)},lampA:{x0:POS.lamp-2,x1:POS.lamp+4,y:GY-16,d:new Float32Array(6).fill(1.1)}};
+  for(let i=0;i<70;i++) spawnFlake(rng()*SH*.95);
+}
+const activePets=()=>W.pets.filter(p=>p.kind!=="mini"||p.idx<W.set.minis);
+const others=p=>activePets().filter(q=>q!==p);
+
+/* ==========================================================
+   4. 物理：跳、落地压扁、叠罗汉（谁都可以站在谁头上，最多 5 层）
+   ========================================================== */
+function topH(p){ if(p.kind==="crab") return p.pose==="sleep"?12:16; if(p.kind==="cat") return p.pose==="sleep"?10:15; return p.pose==="sleep"?6:10; }
+function halfW(p){ return p.kind==="crab"?11:p.kind==="cat"?9:6; }
+function jump(p,vy,vx=0){ if(p.ride){ p.ride.rider=null; p.ride=null; } p.air=true; p.vy=vy; p.vx=vx; }
+function land(p,impact){ p.sqT=W.t; p.sqA=clamp(impact/200,.25,1); }
+function topOf(p){ let q=p; while(q.rider) q=q.rider; return q; }
+function baseOf(p){ let q=p; while(q.ride) q=q.ride; return q; }
+function depthOf(p){ let n=0,q=p; while(q.ride){ q=q.ride; n++; } return n; }
+function towerSize(){ let best=0; for(const p of activePets()) if(!p.ride){ let n=1,q=p; while(q.rider){q=q.rider;n++;} best=Math.max(best,n);} return best; }
+function throwTo(p,target,vy){ const top=topOf(target); const h=top.y+topH(top);
+  const y0=p.y; vy=Math.max(vy,Math.sqrt(Math.max(0,2*G*(h-y0+6))));
+  const T=(vy+Math.sqrt(Math.max(0,vy*vy-2*G*(h-y0))))/G; jump(p,vy,(top.x-p.x)/T); }
+function squash(p){
+  if(p.held) return [.94,1.08];
+  if(p.air && Math.abs(p.vy)>70) return [.92,1.1];
+  const dt=W.t-p.sqT; if(dt<0||dt>.7) return [1,1];
+  const s=Math.exp(-dt*8)*Math.cos(dt*24); return [1+.22*s*p.sqA,1-.25*s*p.sqA];
+}
+
+/* ==========================================================
+   5. 行为积木（每个行为 = 每帧更新一次的小对象，可以串起来）
+   ========================================================== */
+const A={
+  do:(d,fn,name="do")=>({name,e:0,up(p,dt){ this.e+=dt; fn&&fn(p,this.e,dt,this); return this.e>=d; }}),
+  until:(fn,max=30,name="until")=>({name,e:0,up(p,dt){ this.e+=dt; return fn(p,this.e,dt,this)||this.e>=max; }}),
+  seq:(...as)=>({name:"seq",i:0,up(p,dt){ while(this.i<as.length){ const a=as[this.i]; if(!a._s){a._s=1;a.init&&a.init(p);} this.name=a.name; if(a.up(p,dt)){ this.i++; dt=0; continue; } return false; } return true; }}),
+  walk:(x,sp=34,o={})=>({name:"walk",up(p,dt){ return walkTo(p,typeof x==="function"?x(p):x,sp,dt,o); }}),
+  call:fn=>({name:"call",up(p){ fn(p); return true; }}),
+  hop:(vy=100,vx=0)=>({name:"hop",s:0,up(p){ if(!this.s){ this.s=1; jump(p,vy,typeof vx==="function"?vx(p):vx); return false; } return !p.air; }}),
+  land:()=>({name:"land",up(p){ return !p.air; }}),
+};
+const rest=p=>p.kind==="cat"?"sit":"stand";
+function walkTo(p,x,sp,dt,o={}){
+  if(p.held||p.air) return false;
+  if(p.ride){ const d=sgn(x-p.x); jump(p,80,d*45); return false; }
+  x=clamp(x,XMIN,XMAX); const d=x-p.x;
+  if(Math.abs(d)<.6){ p.x=x; p.pose=o.end||rest(p); if(o.face) p.face=o.face; return true; }
+  const s=Math.min(Math.abs(d),sp*dt); p.x+=sgn(d)*s; p.face=sgn(d); p.walkPh+=s; p.pose="walk"; p.speed=sp;
+  if(o.bound) p.bob=Math.round(Math.abs(Math.sin(p.walkPh*.2))*4);
+  if(o.lookAt) p.lookAt=o.lookAt;
+  return false;
+}
+const look=d=>A.do(d,(p,e,dt,me)=>{ p.pose=rest(p); if(me.nt==null||e>me.nt){ me.nt=e+.9+W.rng()*1.3; const r=W.rng(); me.g=r<.45?[0,0]:r<.65?[-1,0]:r<.85?[1,0]:[0,-1]; } p.idleGaze=me.g; },"look");
+const sitWatch=(d,target,o={})=>A.do(d,(p,e)=>{ p.pose=o.pose||rest(p); p.lookAt=typeof target==="function"?target(p):target; if(o.tail) p.tailMode=o.tail; if(o.face) p.face=o.face; },"watch");
+const eyeOf=q=>[q.x,GY-q.y-topH(q)+5];
+// 抖掉头上的雪
+const shake=()=>A.do(.55,(p,e,dt,me)=>{ p.pose=rest(p); p.shakeX=Math.floor(e*26)%2?1:-1; p.eyeClosed=true;
+  if(!me.done&&e>.08){ me.done=1; const top=GY-p.y-topH(p); for(let i=0;i<Math.max(3,p.snow*3);i++) part("bit",p.x+(W.rng()-.5)*10,top+1,(W.rng()-.5)*60,30+W.rng()*40,.7); p.snow=0; } },"shake");
+// 猫：伸爪接雪
+const catchSnow=d=>A.do(d,(p,e,dt,me)=>{
+  p.pose="sit"; p.tailMode="upR";
+  if(me.after>0){ me.after-=dt; p.idleGaze=[p.face>0?1:-1,0]; return; }
+  if(!me.f||!W.flakes.includes(me.f)){ me.f=W.flakes.filter(f=>Math.abs(f.x-p.x)<40&&f.y<GY-40&&f.y>8).sort((a,b)=>Math.abs(a.x-p.x)-Math.abs(b.x-p.x))[0]||null; if(me.f) me.fc=sgn(me.f.x-p.x); }
+  if(!me.f){ p.idleGaze=[0,-1]; return; }
+  const f=me.f; p.lookAt=[f.x,f.y]; p.face=me.fc; const want=f.x-me.fc*11;
+  if(Math.abs(want-p.x)>1.5){ const s=Math.min(Math.abs(want-p.x),26*dt); p.x+=sgn(want-p.x)*s; p.walkPh+=s; p.pose="walk"; p.face=me.fc; }
+  if(f.y>GY-p.y-27){ W.flakes.splice(W.flakes.indexOf(f),1); part("spark",f.x,f.y,0,0,.35); p.pawUntil=W.t+.4; jump(p,70); me.f=null; me.after=.7; }
+},"catchSnow");
+// 螃蟹：滚雪球、堆雪人（迷你蟹跟在后面帮忙推）
+function buildSnowman(){
+  const S=W.sm, x0=S.x;
+  return A.seq(
+    A.walk(x0+36,60),
+    A.call(p=>{ S.ball={x:x0+24,r:1.4,rot:0}; p.face=-1; }),
+    A.until((p,e,dt)=>{ const b=S.ball; const s=Math.min(b.x-x0,19*dt); b.x-=s; b.rot+=s/Math.max(1,b.r); b.r=Math.min(5.2,b.r+s*.2);
+        for(let x=Math.round(b.x-b.r);x<=Math.round(b.x+b.r);x++) W.depth[x]=Math.min(W.depth[x],.25);
+        p.x=b.x+b.r+11; p.face=-1; p.pose=s>0?"push":"stand"; p.walkPh+=s; if(b.x<=x0+.01){ S.base=b.r; S.ball=null; return true; } return false; },4,"roll"),
+    A.walk(x0+30,40),
+    A.do(.45,(p,e,dt,me)=>{ p.pose=Math.floor(e*10)%2?"L":"R"; p.face=-1; if(Math.floor(e*10)!==me.k){ me.k=Math.floor(e*10); part("bit",p.x-8,GY-2,-20-W.rng()*20,30+W.rng()*20,.5); W.depth[Math.round(p.x-8)]=.2; } },"scoop"),
+    A.call(p=>{ p.carry="ball"; }),
+    A.walk(x0+14,42,{end:"up"}),
+    A.call(p=>{ p.carry=null; part("sball",p.x,GY-p.y-20,0,0,.42,{x0:p.x,y0:GY-p.y-20,x1:x0,y1:GY-2*S.base-3.4}); }),
+    A.do(.38,(p)=>{ p.pose="stand"; p.lookAt=[x0,GY-14]; }),
+    A.hop(60),
+    A.call(p=>{ S.face=true; part("spark",x0-3,GY-2*S.base-4,0,0,.35); }),
+    A.do(.25,p=>{ p.pose="up"; }),
+  );
+}
+// 迷你蟹：默认跟着大螃蟹排队走（像小鸭子），大螃蟹看哪它们看哪
+const follow=()=>A.until((p,e,dt,me)=>{
+  p.forced=false; // 跟随不算“被指挥”，遇到浮层照样会让位
+  const L=W.crab; const gap=22+p.idx*15;
+  let side=-L.face; const dc=W.cat.x-L.x; if(dc*side>0&&Math.abs(dc)<70) side=-side;   // 别挤到小猫那边去
+  if(L.x+side*(22+2*15)>XMAX-4||L.x+side*(22+2*15)<XMIN+30) side=-side;
+  let tx=L.x+side*gap; if(L.held||L.air) tx=L.x-(p.idx-1)*14;
+  if(L.pose==="sleep") tx=L.x-L.face*(22+p.idx*15);
+  const d=tx-p.x;
+  if(Math.abs(d)>3){ walkTo(p,tx,Math.max(30,(L.speed||34)*1.15)+Math.abs(d)*.5,dt); }
+  else { p.pose=L.pose==="sleep"?"sleep":"stand"; p.face=sgn(L.x-p.x); p.lookAt=L.lookAt||null; p.idleGaze=L.idleGaze; if(L.pose==="sleep") p.eyeClosed=true; }
+  return false; },1e9,"follow");
+// 迷你蟹被吓到时会挤在一起
+const miniHop=(delay,vy=70)=>A.seq(A.do(delay,p=>{p.pose="stand";}),A.hop(vy),A.do(.3,p=>{p.pose="stand";}));
+const flinch=(delay=0)=>A.seq(A.do(delay,p=>{p.pose=rest(p);}),A.call(p=>{ jump(p,70,-18*p.face); sweat(p); if(p.kind!=="mini") part("bang",p.x+(p.kind==="cat"?-2:0),GY-p.y-topH(p)-10,0,0,.6); }),A.land(),
+  A.do(.6,(p,e)=>{ p.pose=rest(p); p.eyeClosed=e<.28; p.shakeX=e<.35?(Math.floor(e*30)%2?1:0):0; }));
+const celebrate=(delay,vy=140,hearts=true)=>A.seq(A.do(delay,p=>{p.pose=rest(p);}),A.call(p=>{ jump(p,vy); if(hearts&&p.kind!=="mini") part("heart",p.x,GY-p.y-topH(p)-6,0,-16,1.1); }),A.land(),A.do(.08),A.hop(vy*.6),A.do(.5,p=>{p.pose=p.kind==="crab"?"up":rest(p);}));
+const sleepAct=()=>A.do(1e9,(p,e,dt,me)=>{ p.pose="sleep"; p.eyeClosed=true;
+  const c=W.cur; let near=false; if(c.vis>.5){ const ux=(c.x-STAGE_L)/2, uy=(c.y-STAGE_T)/2; const d=Math.hypot(ux-p.x,uy-(GY-p.y-6)); if(d<48&&p.kind!=="mini"){ near=true; p.oneEye=true; p.lookAt=[ux,uy]; } }
+  // 实时模式：光标在旁边停留超过 1.2 秒就真的醒过来
+  me.near=near?(me.near||0)+dt:0; if(!W.demo&&me.near>1.2){ me.e=1e9; W.idleT=0; p.forced=false; }
+  if(W.t>p.zAt){ p.zAt=W.t+1.3+(p.kind==="mini"?.6:0); if(p.kind!=="mini"||p.idx===1) part("z",p.x+4,GY-p.y-topH(p)-2,6,-9,2.2,{big:p.kind!=="mini"}); } },"sleep");
+
+function sweat(p){ part("sweat",p.x+(p.face>0?-1:1)*(halfW(p)-2),GY-p.y-topH(p)+3,0,10,.7); }
+
+/* ==========================================================
+   6. 大脑：没人指挥时自己决定干嘛（随机但不吵）
+   演示模式下只做“发呆/东张西望”，大动作都由剧本触发；实时模式下按权重自选
+   ========================================================== */
+const WEIGHTS={ // 每次空闲时的抽签权重（见 pets-spec.md §3）
+  crab:{wander:30,look:26,snip:6,snowman:10,pair:12,nap:4},
+  cat:{wander:24,look:24,groom:10,stretch:6,catchSnow:14,pair:12,nap:6},
+};
+function pick(w){ let s=0; for(const k in w) s+=w[k]; let r=W.rng()*s; for(const k in w){ r-=w[k]; if(r<=0) return k; } return Object.keys(w)[0]; }
+function brain(p){
+  if(p.kind==="mini") return follow();
+  if(W.set.motion==="off") return A.do(2,q=>{q.pose=rest(q);});
+  if(W.agent!=="idle"&&W.agentActs) { const a=W.agentActs(p); if(a) return a; }
+  if(W.demo||W.set.motion==="reduced") return look(1.2+W.rng()*1.6);
+  // 实时模式：按权重抽一个
+  const w=Object.assign({},WEIGHTS[p.kind]); const snowing=W.set.season==="snow"&&W.set.weather!=="off";
+  if(!snowing){ delete w.catchSnow; delete w.snowman; }
+  if(W.sm.face) delete w.snowman;
+  if(W.idleT>40) return A.seq(p.kind==="cat"?A.do(.8,q=>{q.pose="stretch";}):A.do(.6,q=>{q.pose="up";q.eyeClosed=true;}),sleepAct());
+  const o=p.kind==="crab"?W.cat:W.crab; const pairOk=!o.forced&&!o.held&&!o.air&&o.pose!=="sleep"&&(W.t-(W.pairAt||-99))>14;
+  if(!pairOk) delete w.pair;
+  const k=pick(w);
+  if(k==="wander") return A.seq(A.walk(clamp(p.x+(W.rng()-.5)*160,90,350),22+W.rng()*14),look(.6+W.rng()));
+  if(k==="look") return look(1.5+W.rng()*2.5);
+  if(k==="snip") return A.do(.7,(q,e)=>{ q.pose=Math.floor(e*9)%2?"L":"R"; });
+  if(k==="groom") return A.do(1.4,(q,e)=>{ q.pose=Math.floor(e*4)%2?"pawUp":"sit"; q.eyeClosed=true; });
+  if(k==="stretch") return A.do(.9,q=>{q.pose="stretch";});
+  if(k==="catchSnow") return catchSnow(3);
+  if(k==="snowman") return buildSnowman();
+  if(k==="nap") return A.seq(A.do(.6,q=>{q.pose=rest(q);q.eyeClosed=true;}),A.do(4,q=>{q.pose="sleep";q.eyeClosed=true;}));
+  if(k==="pair"){ W.pairAt=W.t; const r=W.rng(); const C=W.crab,K=W.cat;
+    if(r<.3){ force(K,chaseCat()); force(C,fleeCrab(clamp(C.x+(C.x<220?-90:90),90,340)),true); return K===p?K.act:C.act; }
+    if(r<.6){ const m=(C.x+K.x)/2; force(C,highFive(m-9,1)); force(K,highFive(m+9,-1)); return p.act; }
+    if(r<.8){ force(C,stackOnto(K)); force(K,A.seq(A.do(.4),sitWatch(1.6,q=>[q.x,GY-60],{tail:"upR"}))); return p.act; }
+    force(C,pinchTail()); return p.act; }
+  return look(2);
+}
+function force(p,a,keep){ if(!p||p.kind==="mini"&&p.idx>=W.set.minis) return; p.act=a; p.forced=true; p.carry=null; }
+
+/* 成对互动 */
+const chaseCat=()=>A.seq(
+  A.call(p=>{ p.face=sgn(W.crab.x-p.x); }),
+  A.do(.45,(p,e)=>{ p.pose="crouch"; p.wig=Math.floor(e*16)%2; p.lookAt=eyeOf(W.crab); p.tailMode="low"; },"crouch"),
+  A.hop(80,p=>sgn(W.crab.x-p.x)*115),
+  A.until((p,e,dt)=>{ const C=W.crab; const tx=C.x-sgn(C.x-p.x)*-1*0+(p.x>C.x?18:-18); walkTo(p,tx,125,dt,{bound:1}); p.tailMode="mid"; p.lookAt=eyeOf(C); return Math.abs(p.x-tx)<1.5&&!(C.act&&C.act.name==="flee"); },3.2,"chase"),
+  A.do(.15,p=>{ p.pose="sit"; p.face=sgn(W.crab.x-p.x); }));
+const fleeCrab=(to)=>A.seq(
+  A.do(.22,(p,e,dt,me)=>{ p.pose="stand"; p.lookAt=eyeOf(W.cat); if(!me.b){ me.b=1; part("bang",p.x,GY-p.y-26,0,0,.6); } }),
+  A.hop(70),
+  Object.assign(A.walk(to,96),{name:"flee"}),
+  A.call(p=>{ p.face=sgn(W.cat.x-p.x); }),
+  A.do(.2,p=>{ p.pose="stand"; p.lookAt=eyeOf(W.cat); }));
+const highFive=(x,face)=>A.seq(A.walk(x,40),A.call(p=>p.face=face),A.do(.12,p=>{p.pose=rest(p);}),
+  A.do(.5,(p,e,dt,me)=>{ p.pose=p.kind==="crab"?(p.face>0?"R":"L"):"pawUp"; if(!me.s&&e>.1){ me.s=1; jump(p,45); if(p.kind==="crab") part("spark",p.x+p.face*10,GY-p.y-22,0,0,.4,{big:1}); } }),
+  A.do(.25,p=>{p.pose=rest(p);}));
+const stackOnto=(q)=>A.seq(A.walk(()=>q.x+(W.crab.x<q.x?-20:20),40),A.call(p=>{ throwTo(p,q,120); }),A.land(),
+  A.do(.8,(p,e)=>{ p.pose=Math.floor(e*6)%2?"up":"stand"; }),A.call(p=>{ jump(p,90,(p.x<220?-1:1)*-40); }),A.land(),A.do(.2,p=>{p.pose="stand";}));
+const pinchTail=()=>A.seq(A.walk(()=>W.cat.x+(W.cat.face<0?16:-16),36),A.call(p=>{p.face=sgn(W.cat.x-p.x);}),
+  A.do(.5,(p,e,dt,me)=>{ p.pose=p.face>0?"R":"L"; if(!me.s&&e>.25){ me.s=1; const K=W.cat; K.act=A.seq(A.call(k=>{ jump(k,130); part("bang",k.x,GY-k.y-26,0,0,.6); }),A.land(),A.call(k=>{k.face=sgn(W.crab.x-k.x);}),sitWatch(1,()=>eyeOf(W.crab),{tail:"upL"})); K.forced=true; } }),
+  A.do(.6,p=>{p.pose="stand";p.lookAt=eyeOf(W.cat);}));
+
+/* ==========================================================
+   7. agent 状态 → 行为（实时模式；演示剧本里用同一批积木）
+   ========================================================== */
+function setAgent(s){
+  W.agent=s; const C=W.crab,K=W.cat,M=W.minis;
+  W.zones=W.zones.filter(z=>z.id!=="appr");
+  const cx=220;
+  if(s==="thinking"){ force(C,A.seq(A.walk(cx-30,60),sitWatch(1e9,p=>[p.x+8,0]))); force(K,A.seq(A.walk(cx+4,60),sitWatch(1e9,p=>[p.x-14,0],{tail:"shim"}))); }
+  if(s==="edit"){ force(C,carryLoop()); force(K,A.seq(A.walk(205,50),sitWatch(1e9,()=>eyeOf(W.crab),{tail:"mid"}))); }
+  if(s==="run"){ W.kb.vis=1; force(C,A.seq(A.walk(POS.kb,60),typeAct(1e9))); force(K,A.seq(A.walk(205,50),sitWatch(1e9,()=>[POS.kb,GY-30],{tail:"mid"}))); }
+  if(s==="approval"){ W.zones.push({id:"appr",x0:135,x1:305}); force(C,signAct()); force(K,peekAct()); M.forEach((m,i)=>force(m,A.seq(A.walk(326+i*10,70),sitWatch(1e9,()=>[250,GY-30])))); }
+  if(s==="error"){ [C,K,...M].forEach((p,i)=>force(p,flinch(i*.06))); W.agent="idle"; }
+  if(s==="done"){ W.files.vis=0; W.kb.vis=0; [C,K,...M].forEach((p,i)=>force(p,celebrate(p.kind==="cat"?.12:p.kind==="mini"?.2+p.idx*.08:0,p.kind==="mini"?90:140))); fireworks(cx,GY-64,W.t+.35); W.agent="idle"; }
+  if(s==="idle"){ [C,K,...M].forEach(p=>{ p.act=null; p.forced=false; }); W.kb.vis=0; }
+}
+const carryLoop=()=>A.until((p,e,dt,me)=>{ if(!me.st){ me.st=1; me.q=A.seq(A.walk(POS.pileA+10,70),A.do(.18,q=>{q.pose="up";}),A.call(q=>{q.carry="file";W.files.a=Math.max(0,W.files.a-1);}),A.walk(POS.pileB-12,70,{end:"up"}),A.call(q=>{q.carry=null;W.files.b++;}),A.do(.15,q=>{q.pose="stand";})); }
+  if(W.files.a<=0&&!p.carry){ p.pose="stand"; p.lookAt=[POS.pileB,GY-10]; return false; }
+  if(me.q.up(p,dt)) me.st=0; return false; },1e9,"carry");
+const typeAct=d=>A.do(d,(p,e)=>{ p.pose=Math.floor(e*9)%2?"L":"R"; p.face=1; p.dots=true; p.lookAt=[p.x,GY-4]; },"type");
+const signAct=()=>A.seq(A.walk(112,115),A.do(1e9,(p,e)=>{ p.pose="L"; p.face=1; p.carry="sign"; p.lookAt=[220,GY-30]; p.bob=Math.floor(e*2.2)%2; },"sign"));
+const peekAct=()=>A.seq(A.walk(309,90),A.do(1e9,(p,e)=>{ p.pose="sit"; p.face=-1; p.lookAt=[230,GY-30]; p.tailMode=Math.floor(e*1.6)%2?"upL":"up"; p.lean=Math.floor(e*.9)%2?-1:0; },"peek"));
+function fireworks(x,y,at){ W.parts.push({type:"fwq",x,y,at,life:99,age:0}); }
+
+/* ==========================================================
+   8. 天气：雪（会积在输入框上沿、摆件顶上、宠物头上）+ 其他季节预留
+   ========================================================== */
+function seasonRate(){
+  if(W.set.weather==="off"||W.set.motion==="off") return 0;
+  let r={idle:16,thinking:5,edit:5,run:5,approval:5}[W.agent]??9;
+  if(W.set.motion==="reduced") r*=.3;
+  if(W.set.season==="rain") r*=2.2; if(W.set.season==="firefly") r=W.night>.5?1.2:0; if(W.set.season==="petal"||W.set.season==="leaf") r*=.35;
+  return r*(W.rateMul??1);
+}
+function spawnFlake(y=-2){ const r=W.rng(); const s=W.set.season;
+  W.flakes.push({x:RIM0-30+r*(RIM1-RIM0+60),y,vy:s==="rain"?95+W.rng()*30:s==="firefly"?0:7.5+W.rng()*7,ph:W.rng()*6.28,amp:1.5+W.rng()*3.5,w:.7+W.rng()*.9,
+    sz:W.rng()<.16?2:1,a:.35+W.rng()*.45,kind:s,life:s==="firefly"?5+W.rng()*4:0}); }
+function stepWeather(dt){
+  W.acc+=seasonRate()*dt; while(W.acc>=1){ W.acc--; spawnFlake(W.set.season==="firefly"?GY-10-W.rng()*60:-2); }
+  const pets=activePets().filter(p=>!p.held&&p.show>.5);
+  for(let i=W.flakes.length-1;i>=0;i--){
+    const f=W.flakes[i];
+    if(f.kind==="firefly"){ f.life-=dt; f.x+=Math.cos(W.t*f.w+f.ph)*8*dt; f.y+=Math.sin(W.t*f.w*1.3+f.ph)*5*dt; if(f.life<0) W.flakes.splice(i,1); continue; }
+    f.y+=f.vy*dt; f.x+=(Math.cos(W.t*f.w+f.ph)*f.amp*f.w+W.wind)*dt;
+    let hit=false;
+    // 落到宠物头上
+    for(const p of pets){ if(p.rider) continue; const top=GY-p.y-topH(p); if(Math.abs(f.x-p.x)<halfW(p)-1&&f.y>=top-1&&f.y<=top+2){ if(f.kind==="snow"&&p.kind!=="mini"&&p.pose!=="sleep") p.snow=Math.min(4,p.snow+1); hit=true; break; } }
+    // 落到摆件顶上
+    if(!hit&&f.kind==="snow"&&W.set.props) for(const k in W.caps){ const c=W.caps[k]; if(f.x>=c.x0&&f.x<c.x1){ const j=Math.floor(f.x-c.x0); if(f.y>=c.y-c.d[j]){ c.d[j]=Math.min(2.2,c.d[j]+.45); hit=true; break; } } }
+    // 落到雪人头上（就当雪人长胖一点点，不处理）
+    if(!hit&&W.sm.base&&Math.abs(f.x-W.sm.x)<W.sm.base&&f.y>=GY-2*W.sm.base-(W.sm.head?2*W.sm.head:0)) hit=true;
+    // 落到输入框上沿
+    if(!hit){ const xi=Math.round(f.x); if(xi>=RIM0&&xi<=RIM1&&f.y>=GY-W.depth[xi]){ hit=true;
+      if(f.kind==="snow"){ W.depth[xi]=Math.min(2.6,W.depth[xi]+.42); if(xi>RIM0) W.depth[xi-1]=Math.min(2.6,W.depth[xi-1]+.16); if(xi<RIM1) W.depth[xi+1]=Math.min(2.6,W.depth[xi+1]+.16); }
+      if(f.kind==="rain") part("splash",f.x,GY-1,0,0,.25); } }
+    if(hit||f.y>SH+4||f.x<-6||f.x>SW+6) W.flakes.splice(i,1);
+  }
+  // 走过的地方留下脚印（把雪踩薄），之后慢慢被新雪补上
+  for(const p of pets){ if(p.y<.5&&!p.ride&&p.pose==="walk"){ const h=halfW(p); for(const dx of [-h+2,-h+5,h-5,h-2]){ const x=Math.round(p.x+dx); if(x>=RIM0&&x<=RIM1) W.depth[x]=Math.max(.8,W.depth[x]-.05); } } }
+}
+
+/* ==========================================================
+   9. 粒子：爱心、火花、Zzz、汗、感叹号、烟花、抖落的雪……
+   ========================================================== */
+function part(type,x,y,vx,vy,life,o={}){ W.parts.push(Object.assign({type,x,y,vx,vy,life,age:0},o)); }
+function stepParts(dt){
+  for(let i=W.parts.length-1;i>=0;i--){ const q=W.parts[i]; q.age+=dt;
+    if(q.type==="fwq"){ if(W.t>=q.at){ W.parts.splice(i,1); if(W.set.motion==="full"){ const n=22; for(let k=0;k<n;k++){ const a=k/n*6.283+W.rng()*.2, s=42+W.rng()*30; part("fw",q.x,q.y,Math.cos(a)*s,Math.sin(a)*s,.95+W.rng()*.3,{c:k%3}); } } } continue; }
+    if(q.type==="bit"||q.type==="fw"){ q.vy+=(q.type==="fw"?50:160)*dt; q.vx*=q.type==="fw"?.97:1; }
+    if(q.type==="z"){ q.vx=6+Math.sin(q.age*3)*4; }
+    q.x+=q.vx*dt; q.y+=q.vy*dt;
+    if(q.type==="sball"&&q.age>=q.life){ W.sm.head=3.4; part("spark",q.x1,q.y1-3,0,0,.3); }
+    if(q.age>=q.life) W.parts.splice(i,1);
+  }
+}
+
+/* ==========================================================
+   10. 隐藏彩蛋：五只叠满 5 层 → 最上面那只迷你蟹放出一只小风筝（Kite！）
+   风筝顶着风飞一会儿，雪跟着风斜着飘；松手后风筝飞走，
+   当晚夜空里会多出一个“风筝星座”（之后每晚都在，像个小纪念）
+   ========================================================== */
+function stepKite(dt){
+  if(!W.kite&&towerSize()>=5&&activePets().every(p=>!p.air&&!p.held)&&W.t-W.eggAt>20){
+    const top=activePets().find(p=>!p.rider&&depthOf(p)===4);
+    if(top){ W.eggAt=W.t; W.kite={t0:W.t,holder:top,x:top.x,y:GY-top.y-topH(top)-4,phase:"rise",tail:[]}; part("spark",top.x,GY-top.y-topH(top)-4,0,0,.4,{big:1}); }
+  }
+  const k=W.kite; if(!k) { W.wind*=Math.pow(.2,dt); return; }
+  const e=W.t-k.t0, h=k.holder; const hx=h.x+3, hy=GY-h.y-topH(h)+1;
+  if(k.phase!=="away"&&(h.air||h.held||!h.ride)){ k.phase="away"; k.ta=W.t; }
+  if(k.phase==="rise"||k.phase==="fly"){
+    const tx=hx+58+Math.sin(e*1.3)*6, ty=40+Math.sin(e*2.1)*3;
+    const u=eo(clamp(e/1.1)); k.x=lerp(hx,tx,u); k.y=lerp(hy-6,ty,u);
+    if(e>1.1) k.phase="fly"; if(e>(k.dur||2.3)){ k.phase="away"; k.ta=W.t; part("spark",hx,hy-2,0,0,.35); }
+    W.wind=lerp(W.wind,14,1-Math.pow(.3,dt));
+  } else { const a=W.t-k.ta; k.x+=26*dt; k.y-=24*dt; W.wind=lerp(W.wind,0,1-Math.pow(.3,dt)); if(a>1.4){ W.kite=null; W.kiteStar=true; } }
+  k.tail.unshift([k.x,k.y+6]); if(k.tail.length>14) k.tail.pop();
+}
+
+/* ==========================================================
+   11. 每一步：剧本事件 → 宠物 → 叠罗汉位置 → 视线/眨眼 → 天气 → 粒子 → 彩蛋
+   ========================================================== */
+function step(dt){
+  while(W.demo&&W.ev<SCRIPT.length&&SCRIPT[W.ev][0]<=W.t+1e-9){ SCRIPT[W.ev][1](W); W.ev++; }
+  if(W.demo){ demoCursor(); const t=W.t; W.caretX=(t>=T.type[0]&&t<T.send)?37+Math.floor(prog(t,T.type[0],T.type[1]-T.type[0])*TEXT.length)*7:-1; }
+  W.idleT=W.agent==="idle"?W.idleT+dt:0;
+  const pets=activePets();
+  for(const p of pets){
+    p.lookAt=null; p.idleGaze=[0,0]; p.bob=0; p.shakeX=0; p.eyeClosed=false; p.oneEye=false; p.tailMode=null; p.dots=false; p.lean=0; p.wig=0; p.prevY=p.y;
+    if(p.held){ const ux=(W.cur.x-STAGE_L)/2, uy=(W.cur.y-STAGE_T)/2; p.x=clamp(ux,XMIN-20,XMAX+20); p.y=Math.max(0,GY-uy-topH(p)+3); p.pose="held"; continue; }
+    if(p.air){
+      p.vy-=G*dt; p.x+=p.vx*dt; const ny=p.y+p.vy*dt;
+      if(p.x<XMIN-14){p.x=XMIN-14;p.vx=Math.abs(p.vx)*.5;} if(p.x>XMAX+14){p.x=XMAX+14;p.vx=-Math.abs(p.vx)*.5;}
+      let landed=false;
+      if(p.vy<0) for(const q of others(p)){ if(q.held||q.air) continue; const tq=topOf(q); if(tq===p||baseOf(tq)===p) continue; if(depthOf(tq)>=4) continue;
+        const h=tq.y+topH(tq); if(Math.abs(p.x-tq.x)<halfW(tq)+2&&p.y>=h-.5&&ny<=h){ p.y=h; p.air=false; p.ride=tq; tq.rider=p; p.rideDx=clamp(p.x-tq.x,-3,3); land(p,-p.vy); tq.sqT=W.t; tq.sqA=.45; landed=true; break; } }
+      if(!landed){ p.y=ny; if(p.y<=0){ p.y=0; p.air=false; land(p,-p.vy); p.vx=0; } }
+      if(!p.air) p.vy=0;
+    }
+    if(!p.act){ p.forced=false; p.act=brain(p); }
+    if(p.act){ if(!p.act._s){ p.act._s=1; p.act.init&&p.act.init(p); } if(p.act.up(p,dt)){ p.act=null; p.forced=false; } }
+    if(p.pawUntil>W.t) p.pose="pawUp";
+    // 有浮层（命令菜单 / 审批卡 / 设置）占住这段上沿：没被指挥的就自觉走开
+    for(const z of W.zones){ if(!p.forced&&!p.held&&!p.air&&!p.ride&&p.x>z.x0-12&&p.x<z.x1+12){
+      const k=W.pets.indexOf(p); const right=z.x0<=XMIN+4||(z.x1+14<XMAX&&p.x-z.x0>z.x1-p.x);
+      const tx=right?z.x1+16+k*26:z.x0-16-k*26; p.act=A.seq(A.walk(tx,72),p.kind==="mini"?follow():look(2)); p.forced=p.kind!=="mini"; if(p.kind==="mini") p.forced=true; } }
+    // 头上积了 3 片雪就抖掉（只在没被指挥时）
+    if(p.snow>=3&&!p.forced&&!p.air&&p.pose!=="sleep"&&p.kind!=="mini"){ p.act=shake(); p.forced=true; }
+  }
+  // 叠罗汉：从底往上算位置；塔高了会跟着摇
+  const ord=pets.filter(p=>p.ride).sort((a,b)=>depthOf(a)-depthOf(b));
+  for(const p of ord){ const r=p.ride; if(r.air||r.held||!pets.includes(r)){ r.rider=null; p.ride=null; p.air=true; p.vy=0; continue; }
+    const lv=depthOf(p), sway=towerSize()>=3?Math.round(Math.sin(W.t*2.4)*lv*.45+(W.kite?Math.sin(W.t*3.1)*lv*.3:0)):0;
+    p.x=r.x+p.rideDx+sway*(lv>0?1:0)/Math.max(1,lv)*1; p.y=r.y+topH(r); }
+  // 视线：光标靠近就看光标；否则看行为指定的目标
+  const cux=(W.cur.x-STAGE_L)/2, cuy=(W.cur.y-STAGE_T)/2;
+  for(const p of pets){
+    let tgt=p.lookAt; if(typeof tgt==="function") tgt=tgt(p);
+    if(W.kite&&W.kite.phase!=="away"&&p!==W.kite.holder) tgt=[W.kite.x,W.kite.y];
+    const [ex,ey]=eyeOf(p);
+    if(W.cur.vis>.5&&p.pose!=="sleep"&&Math.hypot(cux-ex,cuy-ey)<140&&!p.held) tgt=[cux,cuy];
+    if(tgt){ const dx=tgt[0]-ex, dy=tgt[1]-ey; p.gdx=Math.abs(dx)>6?sgn(dx):0; p.gdy=dy<-12?-1:0;
+      if(!p.forced&&p.pose!=="walk"&&Math.abs(dx)>24&&p.kind!=="crab") p.face=sgn(dx); }
+    else { p.gdx=p.idleGaze[0]; p.gdy=p.idleGaze[1]; }
+    if(W.t>=p.blinkAt){ p.blinkUntil=W.t+.12; p.blinkAt=W.t+2.2+W.rng()*3.2; }
+  }
+  stepWeather(dt); stepParts(dt); stepKite(dt);
+  W.shim=(W.t*1.05)%1;
+  W.night=clamp((W.hour>=12?W.hour-18:6-W.hour)/1.2+.5); W.night=clamp(W.night);
+  W.t+=dt;
+}
+
+/* ==========================================================
+   12. 画舞台
+   ========================================================== */
+function px(x,y,c,w=1,h=1){ ctx.fillStyle=c; ctx.fillRect(Math.round(x),Math.round(y),w,h); }
+function grid2(g,x,y,map,s=SP){ drawGrid(ctx,g,Math.round(x),Math.round(y),s,map); }
+function petSpec(p){
+  const k=p.kind, ps=p.pose; let rows,eyes,tail=null,fr=0;
+  const wf=Math.floor(p.walkPh/3)%2;
+  if(k==="crab"){
+    if(ps==="sleep"){ rows=CRAB_SLEEP; eyes=[[3,4],[9,4]]; }
+    else{ const top=CRAB_TOP[{up:"up",L:"L",R:"R",held:"up",push:"L"}[ps]||(p.carry?"up":"n")];
+      const legs=ps==="walk"||ps==="push"?(wf?CRAB_LEG.a:CRAB_LEG.b):ps==="held"?(Math.floor(W.t*8)%2?CRAB_LEG.dA:CRAB_LEG.dB):CRAB_LEG.n;
+      rows=[...top,...CRAB_MID,...legs]; eyes=[[3,2],[9,2]]; }
+  } else if(k==="cat"){
+    if(ps==="sleep"){ rows=CAT.sleep; eyes=[[3,5],[7,5]]; }
+    else if(ps==="stretch"){ rows=CAT.stretch; eyes=[[1,5],[3,5]]; }
+    else if(ps==="pawUp"){ rows=CAT.pawUp; eyes=[[3,3],[7,3]]; tail=TAIL.upR; }
+    else if(ps==="pawDown"){ rows=CAT.pawDown; eyes=[[3,3],[7,3]]; tail=TAIL.mid; fr=2; }
+    else { rows=CAT.sit; if(ps==="walk"||ps==="held"){ rows=[...CAT.sit.slice(0,7),wf||ps==="held"?CAT.walkB:CAT.sit[7]]; } eyes=[[3,3],[7,3]];
+      let tm=p.tailMode||(ps==="walk"?"mid":ps==="held"?"low":null);
+      if(tm==="shim"){ const s=W.shim; tm=s<.33?"upL":s<.66?"up":"upR"; }
+      if(!tm){ const c=Math.floor((W.t*.9+p.idx)%4); tm=["up","upR","up","upL"][c]; }
+      tail=TAIL[tm]; }
+  } else {
+    rows=ps==="sleep"?MINI.sleep:ps==="walk"?(wf?MINI.a:MINI.n):ps==="held"?MINI.low:MINI.n; eyes=ps==="sleep"?[[2,3],[4,3]]:ps==="held"?[[2,2],[4,2]]:[[2,2],[4,2]];
+  }
+  return {rows,eyes,tail,fr};
+}
+function drawPet(p){
+  if(p.show<.5) return;
+  const pal=p.kind==="mini"?PAL.mini[p.idx]:PAL[p.kind];
+  const {rows,eyes,tail,fr}=petSpec(p); const w=rows[0].length,h=rows.length;
+  const flip=p.kind==="cat"?p.face>0:p.face<0;
+  oc.clearRect(0,0,16,12);
+  const put=(x,y,c)=>{ if(!c) return; oc.fillStyle=c; oc.fillRect(flip?w-1-x:x,y,1,1); };
+  rows.forEach((r,y)=>[...r].forEach((ch,x)=>put(x,y,pal[ch])));
+  tail&&tail.forEach(([x,y],i)=>put(x,y,i===tail.length-1?pal.H:pal.X));
+  const closed=p.eyeClosed||W.t<p.blinkUntil;
+  eyes.forEach(([x,y],i)=>{ let ex=(flip?w-1-x:x), ey=y;
+    const open=!closed||(p.oneEye&&i===(flip?0:1));
+    if(open){ ex+=p.gdx; ey+=p.gdy; oc.fillStyle=pal.E; } else { oc.fillStyle=pal.S; }
+    oc.fillRect(ex,ey,1,1); });
+  const [sx,sy]=squash(p);
+  let dw=Math.round(w*SP*sx), dh=Math.round(h*SP*sy);
+  if(p.pose==="crouch"){ dw=Math.round(w*SP*1.08); dh=Math.round(h*SP*.84); }
+  const footRow=h-fr;
+  const x0=Math.round(p.x-dw/2+p.shakeX+p.wig+p.lean), y0=Math.round(GY-p.y-p.bob-dh*footRow/h);
+  ctx.drawImage(off,0,0,w,h,x0,y0,dw,dh);
+  // 头上的积雪
+  if(p.snow>0&&p.pose!=="sleep"){ const top=y0+(p.kind==="cat"?4:0); const xs=p.kind==="cat"?[-2,1,-4,3]:[-3,1,-1,3];
+    for(let i=0;i<p.snow;i++) px(p.x+xs[i]+p.shakeX,top-1,A_(PR.snow,.85)); }
+  // 手里拿的东西
+  const topY=y0;
+  if(p.carry==="file") drawFile(p.x-3,topY-9);
+  if(p.carry==="ball") ballAt(p.x,topY-4,3.4,0);
+  if(p.carry==="sign"){ const sx2=p.x+(p.face>0?-11:11), sy2=topY-12-p.bob; px(sx2,sy2+8,PR.pline,1,5); px(sx2-5,sy2,PR.sign,11,9); px(sx2,sy2+2,PR.ink,1,3); px(sx2,sy2+6,PR.ink,1,1); }
+  if(p.dots){ const n=Math.floor(W.t*3)%4; for(let i=0;i<3;i++) px(p.x-5+i*4,topY-7,i<n?"rgba(237,237,240,.85)":"rgba(237,237,240,.2)",2,2); }
+}
+function drawFile(x,y){ x=Math.round(x); y=Math.round(y); px(x,y,PR.paper,6,8); px(x+4,y,PR.fold,2,2); px(x+1,y+3,PR.pline,4,1); px(x+1,y+5,PR.pline,3,1); }
+function ballAt(cx,cy,r,rot){ cx=Math.round(cx); cy=Math.round(cy);
+  for(let dy=-Math.ceil(r);dy<=Math.ceil(r);dy++){ const hw=Math.floor(Math.sqrt(Math.max(0,r*r-dy*dy))+.35); if(hw<0) continue;
+    px(cx-hw,cy+dy,PR.snowman,2*hw+1,1); if(dy>r*.2) px(cx+hw-1,cy+dy,PR.snowmanS,1,1); if(dy>r*.6) px(cx-hw+1,cy+dy,PR.snowmanS,Math.max(0,2*hw-1),1); }
+  if(rot!=null&&r>1.5){ px(cx+Math.round(Math.cos(rot)*(r-1.5)),cy+Math.round(Math.sin(rot)*(r-1.5)),PR.snowmanS); }
+}
+function drawSnowman(){ const S=W.sm; if(S.ball) ballAt(S.ball.x,GY-S.ball.r,S.ball.r,S.ball.rot);
+  if(!S.base) return; const bx=S.x, by=GY-S.base; ballAt(bx,by,S.base,null);
+  // 雪人的小树枝手
+  px(bx-S.base-2,by-2,PR.twig); px(bx-S.base-3,by-3,PR.twig); px(bx+S.base+1,by-2,PR.twig); px(bx+S.base+2,by-3,PR.twig); px(bx+S.base+3,by-4,PR.twig);
+  if(S.head){ const hy=by-S.base-S.head+1; ballAt(bx,hy,S.head,null);
+    if(S.face){ px(bx-2,hy-1,PR.ink); px(bx+1,hy-1,PR.ink); px(bx-4,hy+1,"#e0825f",2,1); } }
+}
+function drawProps(){
+  if(!W.set.props) return;
+  const n=W.night;
+  // 太阳 / 月亮（随昼夜换班，落下与升起）
+  const [sx,sy]=POS.sky;
+  if(n<1){ const a=.42*(1-n), y=sy-7+n*26; grid2(SUN,sx-5,y+2,{S:A_(PR.sun,a*1.3)}); px(sx-3,y+4,A_(PR.sun,a*1.8),2,2); }
+  if(n>0){ const a=.8*n; const y=sy-7+(1-n)*22; grid2(MOON,sx-7,y,{M:A_(PR.moon,a)}); }
+  // 星星（只在两侧留白处，不压字）
+  if(n>0){ const S=[[6,10],[24,22],[10,64],[416,8],[432,44],[414,70],[436,86],[4,88]]; S.forEach(([x,y],i)=>{ const tw=.35+.35*Math.sin(W.t*1.7+i*2.1); px(x,y,A_(PR.star,n*tw)); });
+    if(W.kiteStar){ const [kx,ky]=POS.kiteStar; const K=[[0,-7],[-4,0],[4,0],[0,9],[0,1],[2,12],[-1,15],[1,18]]; K.forEach(([x,y],i)=>{ const tw=.55+.3*Math.sin(W.t*2+i); px(kx+x,ky+y,i===4?A_("rgba(224,130,95,A)",n*.7):A_(PR.star,n*tw)); }); } }
+  // 盆栽（叶子偶尔被风吹得晃一下）
+  const lean=Math.round(Math.sin(W.t*1.1)*.6+W.wind*.04);
+  const pl=POS.plant-7;
+  PLANT.forEach((r,y)=>[...r].forEach((c,x)=>{ const col={L:PR.leaf,g:PR.leafD,R:PR.potR,P:PR.pot}[c]; if(col) px(pl+x*2+(y<3?lean:0),GY-18+y*2,col,2,2); }));
+  // 马克杯 + 热气
+  const mx=POS.mug-7;
+  MUG.forEach((r,y)=>[...r].forEach((c,x)=>{ const col={T:PR.mugR,M:PR.mug,N:PR.mugS,K:PR.mugS}[c]; if(col) px(mx+x*2,GY-12+y*2,col,2,2); }));
+  for(let s=0;s<3;s++){ const ph=(W.t*.55+s/3)%1; const yy=GY-14-ph*20; const xx=mx+3+s*3+Math.round(Math.sin(ph*9+s)*1.5); px(xx,yy,A_(PR.steam,.28*Math.sin(ph*Math.PI)*(W.set.motion==="off"?0:1))); }
+  // 台灯（夜里亮）
+  const lx=POS.lamp-10;
+  if(n>.05){ // 灯光：从灯泡往左下一层层像素化的暖光，落在上沿积雪上成一小片暖色
+    for(let i=0;i<8;i++){ const yy=GY-7+i; const x0=lx+1-i*1.6, x1=lx+7+i*.5; ctx.fillStyle=`rgba(255,222,186,${(.075-i*.004)*n})`; ctx.fillRect(Math.round(x0),yy,Math.round(x1-x0),1); }
+    ctx.fillStyle=`rgba(255,214,170,${.16*n})`; ctx.fillRect(lx-12,GY-2,22,1); ctx.fillStyle=`rgba(255,214,170,${.08*n})`; ctx.fillRect(lx-20,GY-2,36,1); }
+  LAMP.forEach((r,y)=>[...r].forEach((c,x)=>{ let col={h:PR.shade,H:PR.shadeH,a:PR.arm,D:PR.base}[c]; if(c==="b") col=n>.3?PR.bulb:null; if(col) px(lx+x*2,GY-16+y*2,col,2,2); }));
+  // 摆件顶上的薄雪
+  for(const k in W.caps){ const c=W.caps[k]; for(let j=0;j<c.d.length;j++){ const d=c.d[j]; if(d>=.7) px(c.x0+j,c.y-Math.round(d)+1,A_(PR.snow,.8),1,Math.round(d)); } }
+  // 文件堆 / 小键盘（干活时出现）
+  for(let i=0;i<W.files.a;i++) drawFile(POS.pileA-3+(i%2),GY-8-i*3);
+  for(let i=0;i<W.files.b;i++) drawFile(POS.pileB-3+(i%2?1:0),GY-8-i*3);
+}
+function drawKb(){
+  if(W.kb.vis){ const kx=POS.kb-9; px(kx,GY-5,PR.kbE,18,5); px(kx+1,GY-4,PR.kb,16,4); const on=Math.floor(W.t*9)%6;
+    for(let i=0;i<6;i++) px(kx+2+i*2.5,GY-3,i===on&&W.crab.act&&W.crab.act.name==="type"?PR.keyHi:PR.key,2,1); px(kx+4,GY-1.5,PR.key,10,1); }
+}
+function drawRimSnow(){
+  // 积雪：连续的一层，顶上一排更亮；两端顺着圆角收薄
+  for(let x=RIM0;x<=RIM1;x++){ const sm=(W.depth[x-1]+2*W.depth[x]+W.depth[x+1])/4; const d=sm*Math.min(1,(x-RIM0)/6,(RIM1-x)/6); if(d<.35) continue; const n=Math.max(1,Math.round(d));
+    px(x,GY-n,A_(PR.snow,.6),1,n); px(x,GY-n,A_(PR.snow,.85),1,1); }
+}
+function drawFlakes(){
+  for(const f of W.flakes){ const fade=clamp(f.y/26)*f.a;
+    if(f.kind==="snow"){ if(f.sz===2){ px(f.x,f.y,A_(PR.snow,fade)); px(f.x-1,f.y,A_(PR.snow,fade*.45)); px(f.x+1,f.y,A_(PR.snow,fade*.45)); px(f.x,f.y-1,A_(PR.snow,fade*.45)); px(f.x,f.y+1,A_(PR.snow,fade*.45)); } else px(f.x,f.y,A_(PR.snow,fade)); }
+    else if(f.kind==="rain") px(f.x,f.y,A_(PR.snow,fade*.5),1,3);
+    else if(f.kind==="petal"){ const r=Math.floor(W.t*3+f.ph)%2; px(f.x,f.y,`rgba(232,196,204,${fade*.8})`,r?2:1,r?1:2); }
+    else if(f.kind==="leaf"){ px(f.x,f.y,`rgba(184,146,112,${fade*.8})`,2,1); }
+    else if(f.kind==="firefly"){ const b=.5+.5*Math.sin(W.t*3+f.ph); px(f.x,f.y,`rgba(240,214,150,${.75*b*clamp(f.life)})`); }
+  }
+}
+function drawParts(){
+  for(const q of W.parts){ const u=q.age/q.life, a=1-u;
+    if(q.type==="heart") grid2(HEART,q.x-2,q.y,{X:`rgba(224,130,95,${a})`},1);
+    else if(q.type==="spark"){ const r=q.big?3:2, c=`rgba(255,255,255,${a})`; px(q.x,q.y,c); for(let k=1;k<=r;k++){ const al=`rgba(255,255,255,${a*(1-k/(r+1))})`; px(q.x-k*(1+u),q.y,al); px(q.x+k*(1+u),q.y,al); px(q.x,q.y-k*(1+u),al); px(q.x,q.y+k*(1+u),al); } }
+    else if(q.type==="z"){ const big=q.big&&u>.35; grid2(big?ZG:["XX",".X","XX"].map((r,i)=>i===1?".X":r),q.x,q.y,{X:A_(PR.z,Math.sin(u*Math.PI)*.75)},1); }
+    else if(q.type==="sweat"){ px(q.x,q.y,`rgba(205,216,232,${a*.9})`,1,1); px(q.x-1,q.y+1,`rgba(205,216,232,${a*.9})`,2,2); }
+    else if(q.type==="bang"){ const s=u<.15?u/.15:1; if(s>.5){ px(q.x,q.y,`rgba(255,255,255,${a})`,1,4); px(q.x,q.y+5,`rgba(255,255,255,${a})`,1,1); } }
+    else if(q.type==="bit") px(q.x,q.y,A_(PR.snow,a*.9));
+    else if(q.type==="fw"){ const col=q.c===0?"224,130,95":q.c===1?"242,164,131":"255,255,255"; px(q.x,q.y,`rgba(${col},${a})`); if(u<.5) px(q.x-q.vx*.02,q.y-q.vy*.02,`rgba(${col},${a*.35})`); }
+    else if(q.type==="splash") px(q.x-1,q.y,A_(PR.snow,a*.5),3,1);
+    else if(q.type==="poof"){ const r=2+u*6; for(let k=0;k<6;k++){ const an=k/6*6.28; px(q.x+Math.cos(an)*r,q.y+Math.sin(an)*r*.6,`rgba(237,237,240,${a*.6})`); } }
+    else if(q.type==="sball"){ const x=lerp(q.x0,q.x1,u), y=lerp(q.y0,q.y1,u)-Math.sin(u*Math.PI)*14; ballAt(x,y,3.4,null); }
+  }
+}
+function drawKite(){ const k=W.kite; if(!k) return; const h=k.holder; const hx=h.x+3, hy=GY-h.y-topH(h)+1;
+  const a=k.phase==="away"?clamp(1-(W.t-k.ta)/1.4):1;
+  if(k.phase!=="away"){ // 风筝线：一条下垂的细线
+    for(let i=0;i<=40;i++){ const u=i/40; const x=lerp(hx,k.x,u), y=lerp(hy,k.y+5,u)+Math.sin(u*Math.PI)*6; px(x,y,`rgba(237,237,240,${.45})`); } }
+  k.tail.forEach(([x,y],i)=>{ if(i%2===0&&i>1) px(x+Math.sin(W.t*6+i)*1.5,y+i*.6,i%4===0?`rgba(224,130,95,${a*.9})`:`rgba(237,237,240,${a*.8})`,2,1); });
+  const cx=Math.round(k.x), cy=Math.round(k.y);
+  for(let dy=-5;dy<=5;dy++){ const hw=Math.round(4*(1-Math.abs(dy)/5.5)); for(let dx=-hw;dx<=hw;dx++){ const orange=(dx<0)===(dy<0); px(cx+dx,cy+dy,orange?`rgba(224,130,95,${a})`:`rgba(237,237,240,${a})`); } }
+  px(cx,cy-5,`rgba(255,255,255,${a*.6})`);
+}
+function render(){
+  ctx.clearRect(0,0,SW,SH);
+  drawProps();
+  if(W.set.weather!=="off"&&W.set.season==="snow") drawRimSnow();
+  drawSnowman();
+  if(W.set.pets){ const ps=activePets().slice().sort((a,b)=>depthOf(a)-depthOf(b)); for(const p of ps) drawPet(p); }
+  drawKb();
+  drawFlakes(); drawParts(); drawKite();
+}
+
+/* ==========================================================
+   13. 演示剧本（35 秒）
+   ========================================================== */
+const T={slash:[8.75,9.5],type:[9.55,10.45],send:10.6,think:10.6,read:13.0,edit:13.7,test:14.4,err:15.8,fix:16.6,appr:17.2,allow:19.55,pass:20.0,done:20.6,play:22.0,set:28.6,night:30.6,end:35};
+const CAPS=[[0,"待机 · 各自忙自己的：螃蟹带小蟹堆雪人，小猫伸爪接雪"],[5.6,"互动 · 猫追螃蟹，追上了击个掌"],[8.6,"输入 · 命令菜单弹出，大家自觉让位；小猫拨弄光标"],
+  [10.6,"思考中 · 一起抬头看思考链，猫尾巴跟着流光摆"],[13.0,"改文件 · 螃蟹和小蟹搬文件块"],[14.4,"跑命令 · 螃蟹敲键盘，猫盯着进度"],[15.8,"出错 · 全体缩一下、冒汗"],
+  [16.6,"修正 · 螃蟹把文件敲一敲"],[17.2,"需要审批 · 让出位置，举牌子、探头看"],[20.0,"完成 · 跳起来、爱心、小烟花"],[22.0,"可以玩 · 眼睛跟着光标；点一下；拖起来甩"],
+  [24.1,"叠罗汉 · 小蟹一只只爬上去，叠满 5 层……"],[26.05,"隐藏彩蛋 · 最上面的小蟹放出一只小风筝（Kite）"],[28.9,"设置 · 桌宠数量、动效可减少或静止"],[30.6,"入夜 · 台灯亮起，月亮出来；风筝成了星座；大家挤着睡"]];
+const C=()=>W.crab, K=()=>W.cat, M=i=>W.minis[i];
+const at=(t,fn)=>[t,fn];
+// 小蟹爬塔：走到塔边，等前一只落稳，再算好力道跳上去；没跳上就再来一次
+const climb=i=>A.until((p,e,dt)=>{ if(p.ride) return true; if(p.air) return false;
+  const tx=W.crab.x-20-i*6; if(Math.abs(p.x-tx)>2){ walkTo(p,tx,95,dt); return false; }
+  p.pose="stand"; p.face=1; if(activePets().some(q=>q!==p&&q.air)) return false;
+  const order=[0,1,2].filter(j=>!W.minis[j].ride); if(order[0]!==i) return false;
+  throwTo(p,W.crab,120); return false; },6,"climb");
+const SCRIPT=[
+  // —— 待机：各自闲逛
+  at(0,w=>{ force(C(),A.seq(buildSnowman(),A.walk(205,60),sitWatch(9,()=>[W.sm.x,GY-14])));
+            force(K(),A.seq(sitWatch(.7,()=>{ const f=W.flakes.filter(f=>Math.abs(f.x-K().x)<50&&f.y<GY-30)[0]; return f?[f.x,f.y]:[K().x,20]; },{tail:"upR"}),catchSnow(2.4))); }),
+  at(3.15,w=>{ K().snow=3; force(K(),A.seq(shake(),A.walk(334,28),A.call(p=>p.face=1),sitWatch(1.4,[POS.mug,GY-16]),sitWatch(9,()=>eyeOf(W.crab)))); }),
+  // —— 互动：追逐 → 击掌
+  at(5.6,w=>force(K(),chaseCat())),
+  at(5.95,w=>force(C(),fleeCrab(132))),
+  at(7.62,w=>{ const m=(C().x+K().x)/2; force(C(),highFive(m-9,1)); force(K(),highFive(m+9,-1)); W.minis.forEach((p,i)=>force(p,A.seq(miniHop(.25+i*.08,75),follow()))); }),
+  at(8.3,w=>force(K(),A.do(.4,(p,e)=>{ p.pose=Math.floor(e*5)%2?"pawUp":"sit"; p.eyeClosed=true; },"groom"))),
+  // —— 输入：命令菜单让位 → 猫拨弄光标
+  at(T.slash[0]+.05,w=>{ W.zones.push({id:"slash",x0:30,x1:185}); }),
+  at(T.slash[1],w=>{ W.zones=W.zones.filter(z=>z.id!=="slash"); }),
+  at(9.6,w=>force(K(),A.until((p,e,dt)=>{ const tx=Math.max(96,W.caretX+9); if(walkTo(p,tx,95,dt)){ p.face=-1; p.pose=Math.floor(W.t*3.4)%2?"pawDown":"sit"; if(p.pose==="pawDown"&&W.batAt<W.t-.3) W.batAt=W.t; } p.lookAt=[W.caretX,GY+12]; return W.t>=T.send-.05; },3,"batCaret"))),
+  at(9.8,w=>force(C(),sitWatch(.8,()=>eyeOf(W.cat)))),
+  // —— 思考中
+  at(T.think,w=>{ W.agent="thinking"; force(C(),A.seq(A.walk(176,55),sitWatch(9,p=>[p.x+6,0]))); force(K(),A.seq(A.walk(210,55),sitWatch(9,p=>[p.x-16,0],{tail:"shim"}))); }),
+  // —— 改文件：搬文件块（小蟹各搬一小块）
+  at(T.read,w=>{ W.agent="edit"; W.files.a=4; part("poof",POS.pileA,GY-8,0,0,.4); force(C(),A.seq(A.walk(POS.pileA+12,95),A.do(.12,q=>{q.pose="up";}),A.call(q=>{q.carry="file";W.files.a--;}),A.walk(POS.pileB-13,100,{end:"up"}),A.call(q=>{q.carry=null;W.files.b++;}),A.do(.2,q=>{q.pose="stand";}),sitWatch(9,[POS.pileB,GY-10])));
+    W.minis.forEach((m,i)=>force(m,A.seq(A.do(.05+i*.1),A.walk(POS.pileA-4-i*3,100),A.call(q=>{q.carry="file";W.files.a--;}),A.walk(POS.pileB-34-i*15,100),A.call(q=>{q.carry=null;W.files.b++;}),A.do(.2),follow())));
+    force(K(),A.seq(A.walk(300,60),sitWatch(9,()=>eyeOf(W.crab),{tail:"mid"}))); }),
+  // —— 跑命令：敲键盘
+  at(T.test,w=>{ W.agent="run"; W.kb.vis=1; part("poof",POS.kb,GY-3,0,0,.4); force(C(),A.seq(A.walk(POS.kb,60),typeAct(9))); force(K(),sitWatch(9,()=>[POS.kb,GY-6],{tail:"mid"})); }),
+  // —— 出错：缩一下冒汗
+  at(T.err,w=>{ W.agent="error"; [C(),K(),...W.minis].forEach((p,i)=>force(p,A.seq(flinch(i*.05),p.kind==="mini"?follow():sitWatch(9,()=>p===W.crab?eyeOf(W.cat):eyeOf(W.crab))))); W.kb.vis=0; }),
+  // —— 修正：把文件敲一敲
+  at(T.fix,w=>{ W.agent="edit"; force(C(),A.seq(A.walk(POS.pileB+12,60),A.call(p=>p.face=-1),A.do(.45,(p,e,dt,me)=>{ p.pose=Math.floor(e*10)%2?"L":"stand"; if(Math.floor(e*10)!==me.k&&Math.floor(e*10)%2){ me.k=Math.floor(e*10); part("spark",POS.pileB,GY-8-W.files.b*3,0,0,.2); } }),sitWatch(9,[POS.pileB,GY-10]))); }),
+  // —— 审批：让位 + 举牌 + 探头
+  at(T.appr,w=>{ W.agent="approval"; W.files.vis=0; W.zones.push({id:"appr",x0:135,x1:305}); force(C(),signAct()); force(K(),peekAct()); W.minis.forEach((m,i)=>force(m,A.seq(A.do(i*.08),A.walk(326+i*10,90),A.call(p=>p.face=-1),A.do(9,(p,e)=>{ p.pose="stand"; p.lookAt=[230,GY-30]; p.bob=(Math.floor(e*2+i)%3===0)?1:0; }))));
+    W.parts.push(); }),
+  at(T.allow+.08,w=>{ W.zones=W.zones.filter(z=>z.id!=="appr"); W.agent="run"; [C(),K(),...W.minis].forEach((p,i)=>force(p,A.seq(A.call(q=>{q.carry=null;}),A.hop(p.kind==="mini"?60:80),A.do(.15),p.kind==="mini"?follow():A.walk(p.kind==="crab"?192:230,55),p.kind==="mini"?follow():look(9)))); }),
+  // —— 完成：庆祝
+  at(T.done,w=>{ W.agent="done"; W.files.a=0; part("poof",POS.pileB,GY-8,0,0,.4); W.files.b=0;
+    [C(),K()].forEach(p=>force(p,A.seq(celebrate(p.kind==="cat"?.14:0),look(9)))); W.minis.forEach((m,i)=>force(m,A.seq(celebrate(.22+i*.09,95,false),follow()))); fireworks(212,GY-66,T.done+.3); fireworks(258,GY-74,T.done+.75); W.agent="idle"; }),
+  // —— 可以玩：点一下猫
+  at(22.62,w=>{ click(); force(K(),A.seq(A.do(1.0,(p,e,dt,me)=>{ p.pose="sit"; p.eyeClosed=true; p.tailMode="upR"; if(!me.h){ me.h=1; part("heart",p.x,GY-p.y-22,0,-16,1.1); p.sqT=W.t; p.sqA=.5; } },"purr"),look(9))); }),
+  // —— 拖起小猫，丢到螃蟹头上
+  at(23.3,w=>{ click(true); K().held=true; K().act=null; K().forced=true; K().pose="held"; }),
+  at(23.82,w=>{ const k=K(); k.held=false; k.y=Math.max(k.y,8); throwTo(k,W.crab,40); k.act=A.seq(A.land(),sitWatch(9,p=>[p.x,0],{tail:"upR"})); k.forced=true; force(C(),sitWatch(9,p=>[p.x,0])); }),
+  // —— 小蟹一只只爬上去（5 层）
+  ...[0,1,2].map(i=>at(24.1+i*.12,w=>force(M(i),A.seq(climb(i),A.do(9,(p,e)=>{ p.pose="stand"; p.face=1; }))))),
+  // —— 拆塔：从上往下一个个跳下来
+  at(28.6,w=>{ const order=[M(2),M(1),M(0),K()]; order.forEach((p,i)=>force(p,A.seq(A.do(i*.14),A.call(q=>{ jump(q,95,(i%2?1:-1)*(38+i*8)); }),A.land(),p.kind==="mini"?follow():look(2)))); }),
+  // —— 设置
+  at(29.0,w=>{ force(C(),A.seq(A.walk(300,62),look(9))); force(K(),A.seq(A.walk(332,72),A.call(p=>p.face=-1),look(9))); }),
+  at(29.32,w=>click()), at(29.85,w=>{ click(); W.set.motion="reduced"; }), at(30.25,w=>{ click(); W.set.motion="full"; }), at(30.55,w=>click()),
+  // —— 入夜：伸懒腰、挤着睡
+  at(30.7,w=>{ force(K(),A.seq(A.walk(332,60),A.call(p=>p.face=-1),A.do(.5,p=>{p.pose="sit";}),A.do(.85,p=>{p.pose="stretch";}),A.do(.3,p=>{p.pose="sit";p.eyeClosed=true;}),sleepAct()));
+    force(C(),A.seq(A.do(.4),A.walk(306,50),A.call(p=>p.face=1),A.do(.5,p=>{p.pose="stand";p.lookAt=[POS.sky[0],POS.sky[1]];}),A.do(.6,p=>{p.pose="up";p.eyeClosed=true;}),sleepAct())); }),
+  at(T.end+1,w=>{}),
+];
+// 演示光标路径（页面坐标）：[开始, 结束, 目标(函数)]
+const PATH=[
+  [21.95,22.55,()=>petPage(W.cat,-6,-18)],[22.8,23.25,()=>petPage(W.cat,0,-10)],[23.3,23.8,()=>petPage(W.crab,-30,-70)],
+  [24.0,24.9,()=>[STAGE_L+560,STAGE_T+40]],[25.0,27.6,()=>[STAGE_L+620,STAGE_T+20]],
+  [28.9,29.3,()=>elCenter("petpill")],[29.45,29.85,()=>elCenter("mRed")],[29.98,30.25,()=>elCenter("mFull")],[30.32,30.55,()=>elCenter("petpill")],[30.65,31.25,()=>[1240,820]],
+  [33.7,34.25,()=>petPage(W.crab,-26,-22)],[34.45,35,()=>[STAGE_L-40,STAGE_T+300]],
+];
+const VIS=[[21.9,31.25],[33.6,34.95]];
+const ALLOW_PATH=[[18.75,19.5,()=>elCenter("allow")]];
+function petPage(p,dx=0,dy=0){ return [STAGE_L+p.x*2+dx,STAGE_T+(GY-p.y-8)*2+dy]; }
+function elCenter(id){ const r=$(id).getBoundingClientRect(); return [r.left+r.width/2-3,r.top+r.height/2-4]; }
+function demoCursor(){
+  const t=W.t, c=W.cur; const all=[...ALLOW_PATH,...PATH];
+  c.vis=0; for(const [a,b] of [...VIS,[18.6,19.85]]) if(t>=a&&t<=b) c.vis=Math.min(prog(t,a,.25),1-prog(t,b-.25,.25));
+  const seg=all.find(s=>t>=s[0]&&t<=s[1]);
+  if(seg){ if(c.seg!==seg){ c.seg=seg; c.fx=c.x; c.fy=c.y; if(c.x>1400){ c.fx=seg===ALLOW_PATH[0]?900:1180; c.fy=seg===ALLOW_PATH[0]?560:600; } }
+    const [tx,ty]=seg[2](); const u=eio(prog(t,seg[0],seg[1]-seg[0])); c.x=lerp(c.fx,tx,u); c.y=lerp(c.fy,ty,u); }
+}
+function click(){ W.clicks.push(W.t); }
+
+/* ==========================================================
+   14. 界面（对话、输入框、浮层）：由 t 直接算出（只在演示里用）
+   ========================================================== */
+const ROWS=[
+  {s:10.7,e:13.0,ic:"spark",live:["理解需求","看看 CommentItem 的结构","想想点赞动画怎么做"],done:'思考了 2 秒 <span style="color:var(--t3)">›</span>'},
+  {s:13.0,e:13.7,ic:"search",live:["读取 <code>CommentItem.tsx</code>","读取 <code>api/like.ts</code>"],done:"读了 3 个文件"},
+  {s:13.7,e:14.4,ic:"edit",live:["新建 <code>LikeButton.tsx</code>"],done:'编辑 <code>LikeButton.tsx</code> <span class="add">+24</span> <span class="del">−1</span>'},
+  {s:14.4,e:15.8,ic:"term",live:["运行 <code>npm test</code>"],done:'运行 <code>npm test</code> <span class="del">1 项失败</span>'},
+  {s:16.6,e:17.2,ic:"edit",live:["修正点赞计数的初始值"],done:'编辑 <code>LikeButton.tsx</code> <span class="add">+2</span> <span class="del">−1</span>'},
+  {s:17.2,e:20.0,ic:"term",live:["等待你的允许 · <code>npm install canvas-confetti</code>"],live2:["安装 <code>canvas-confetti</code>"],done:'安装 <code>canvas-confetti</code>'},
+  {s:20.0,e:20.6,ic:"term",live:["运行 <code>npm test</code>"],done:'运行 <code>npm test</code> <span class="add">18 项通过</span>'},
+];
+const THOUGHT=["想给每条评论加个点赞按钮，点一下要有反馈。","先看 CommentItem 是怎么渲染的……","动画用一小簇彩纸就够了，别太吵。","计数先乐观 +1，请求失败再回滚。"];
+const ANSWER='好了。每条评论都有了点赞按钮，点一下会弹出一小簇彩纸，计数立即 +1；测试全部通过。';
+const TEXT="给评论区加个点赞按钮，点一下有个小动画";
+const ICON={spark:'<path d="M208,144a15.78,15.78,0,0,1-10.42,14.94L146,178l-19,51.62a15.92,15.92,0,0,1-29.88,0L78,178l-51.62-19a15.92,15.92,0,0,1,0-29.88L78,110l19-51.62a15.92,15.92,0,0,1,29.88,0L146,110l51.62,19A15.78,15.78,0,0,1,208,144Z"/>',
+  search:'<path d="M229.66,218.34l-50.07-50.06a88.11,88.11,0,1,0-11.31,11.31l50.06,50.07a8,8,0,0,0,11.32-11.32ZM40,112a72,72,0,1,1,72,72A72.08,72.08,0,0,1,40,112Z"/>',
+  edit:'<path d="M227.31,73.37,182.63,28.68a16,16,0,0,0-22.63,0L36.69,152A15.86,15.86,0,0,0,32,163.31V208a16,16,0,0,0,16,16H92.69A15.86,15.86,0,0,0,104,219.31L227.31,96a16,16,0,0,0,0-22.63Z"/>',
+  term:'<path d="M216,40H40A16,16,0,0,0,24,56V200a16,16,0,0,0,16,16H216a16,16,0,0,0,16-16V56A16,16,0,0,0,216,40Zm-91,94.25-40,32a8,8,0,1,1-10-12.5L107.19,128,75,102.25a8,8,0,1,1,10-12.5l40,32a8,8,0,0,1,0,12.5ZM176,168H136a8,8,0,0,1,0-16h40a8,8,0,0,1,0,16Z"/>',
+  arrow:'<path d="M207.39,115.06A8,8,0,0,1,200,120H136v96a8,8,0,0,1-16,0V120H56a8,8,0,0,1-5.66-13.66l72-72a8,8,0,0,1,11.32,0l72,72A8,8,0,0,1,207.39,115.06Z"/>',
+  stop:'<path d="M216,56V200a16,16,0,0,1-16,16H56a16,16,0,0,1-16-16V56A16,16,0,0,1,56,40H200A16,16,0,0,1,216,56Z"/>'};
+const svg=(n,c,s=15,st="")=>`<svg width="${s}" height="${s}" viewBox="0 0 256 256" fill="${c}" style="flex:none;display:block;${st}">${ICON[n]}</svg>`;
+$("thread").innerHTML='<div class="umsg" id="umsg">'+TEXT+'</div>'+ROWS.map((r,i)=>`<div class="act" id="r${i}"><span class="ic" id="ri${i}"></span><span class="atx" id="rt${i}"></span><span class="tm" id="rm${i}"></span></div>`+(i===0?'<div class="thought" id="thought"><div id="thin"></div></div>':"")).join("")+'<div class="answer" id="answer"></div>';
+function renderUI(t){
+  const sent=t>=T.send;
+  $("welcome").style.opacity=1-prog(t,T.send,.3); $("welcome").style.transform=`translateX(-50%) translateY(${-16*eo(prog(t,T.send,.3))}px)`;
+  const us=spr(t-T.send-.05,13,.68); $("umsg").style.display=sent?"block":"none"; $("umsg").style.opacity=prog(t,T.send,.3); $("umsg").style.transform=`translateY(${(1-us)*60}px)`;
+  ROWS.forEach((r,i)=>{ const row=$("r"+i); row.style.display=t>=r.s?"flex":"none"; if(t<r.s) return;
+    row.style.opacity=eo(prog(t,r.s,.3)); row.style.transform=`translateY(${(1-spr(t-r.s,18,.55))*10}px)`;
+    const run=t<r.e, el=$("rt"+i);
+    if(run){ let L=r.live; if(r.live2&&t>=T.allow) L=r.live2; const seg=(r.e-r.s)/L.length; const k=r.live2&&t>=T.allow?0:Math.min(L.length-1,Math.floor((t-r.s)/seg));
+      el.innerHTML=`<span class="shim" style="background-position:${200-W.shim*200}% 0">${L[k]}</span>`; $("rm"+i).textContent=(t-r.s).toFixed(1)+"s"; }
+    else { el.innerHTML=r.done; $("rm"+i).textContent=""; }
+    const br=run?.55+.45*Math.sin(t*7):1; $("ri"+i).innerHTML=svg(r.ic,run?"#ededf0":"#6e6e77",15,`opacity:${br};transform:rotate(${run&&i===0?t*90:0}deg)`); });
+  const s0=ROWS[0].s, e0=ROWS[0].e, open=eo(prog(t,s0+.1,.35)), close=eo(prog(t,e0-.05,.35));
+  $("thought").style.height=(t<s0?0:64*open*(1-close))+"px"; $("thought").style.opacity=open*(1-close);
+  $("thin").innerHTML=THOUGHT.map((l,i)=>{ const p=prog(t,s0+.25+i*.5,.6); return p<=0?"":`<div style="opacity:${eo(p)}">${l.slice(0,Math.ceil(l.length*Math.min(1,p*1.6)))}</div>`; }).join("");
+  const lines=THOUGHT.filter((_,i)=>t>=s0+.25+i*.5).length; $("thin").style.transform=`translateY(${-Math.max(0,lines-3)*20}px)`;
+  const ap=prog(t,T.done,1.2); $("answer").textContent=ap>0?ANSWER.slice(0,Math.floor(ap*ANSWER.length)):"";
+  // 输入框
+  const ph=$("ph"); let txt="", typed=false;
+  if(t>=T.slash[0]&&t<T.slash[1]){ txt="/"; typed=true; }
+  else if(t>=T.type[0]&&t<T.send){ txt=TEXT.slice(0,Math.floor(prog(t,T.type[0],T.type[1]-T.type[0])*TEXT.length)); typed=true; }
+  const busy=sent&&t<T.done;
+  const nud=(W.t-W.batAt<.18)?2:0;
+  ph.className="ph"+(typed?" typed":"");
+  ph.innerHTML=typed? `${txt}<span id="caret" style="opacity:${(t*2.2)%1<.6?1:0};transform:translateX(${nud}px)"></span>` : (busy?"Kite 正在干活… 可以随时补充要求":sent?"提出后续要求…":"描述你想做的事，@ 引用文件，/ 调用命令");
+  $("send").innerHTML=svg(busy?"stop":"arrow","#111",16);
+  $("crumb").textContent=sent?"评论点赞按钮":"新对话";
+  $("tok").textContent=busy?(84+Math.round(Math.sin(t*3)*12)).toFixed(1):"—";
+  floatEl("slash",T.slash[0],T.slash[1],t); floatEl("appr",T.appr+.02,T.allow+.05,t); floatEl("pset",29.32,30.55,t);
+  $("petpill").classList.toggle("on",t>=29.32&&t<30.55);
+  $("mRed").className=W.set.motion==="reduced"?"on":""; $("mFull").className=W.set.motion==="full"?"on":"";
+  // 标题
+  const c=[...CAPS].reverse().find(c=>t>=c[0]); const ci=CAPS.indexOf(c);
+  $("capt").textContent=c[1]; $("capn").textContent=String(ci+1).padStart(2,"0");
+  const cin=spr(t-c[0],16,.7); $("cap").style.transform=`translateX(-50%) translateY(${(1-cin)*-6}px)`; $("cap").style.opacity=.4+.6*Math.min(1,cin);
+}
+function floatEl(id,a,b,t){ const el=$(id); const sIn=spr(t-a,17,.6), out=prog(t,b,.22); const v=t>=a?Math.min(1,sIn)*(1-out):0;
+  el.style.opacity=v; el.style.visibility=v>.01?"visible":"hidden"; el.style.transform=`translateY(${(1-sIn)*14+out*8}px) scale(${lerp(.94,1,Math.min(1,sIn))-out*.03})`; }
+
+/* ==========================================================
+   15. 昼夜 / 时钟 / 光标 / 涟漪
+   ========================================================== */
+function renderChrome(){
+  const n=W.night;
+  $("nightTint").style.opacity=n*.9;
+  ["a1","a2"].forEach(id=>$(id).style.opacity=.5*(1-n*.55)); $("a3").style.opacity=.35*(1-n*.4);
+  $("lampSpill").style.opacity=n;
+  const h=Math.floor(W.hour), m=Math.floor((W.hour-h)*60); $("clkt").textContent=`${String(h).padStart(2,"0")}:${String(m).padStart(2,"0")}`;
+  const x=$("clk").getContext("2d"); x.clearRect(0,0,9,9);
+  if(n<.5) drawGrid(x,["..XXX..",".XXXXX.","XXXXXXX","XXXXXXX","XXXXXXX",".XXXXX.","..XXX.."],1,1,1,{X:"#cfc8b8"}); else drawGrid(x,["..XXX..",".XX....","XX.....","XX.....","XX.....",".XX....","..XXX.."],1,1,1,{X:"#c9cad6"});
+  const g=$("gcur"); g.style.opacity=W.demo?W.cur.vis:0; g.style.transform=`translate(${W.cur.x}px,${W.cur.y}px)`;
+  const rp=$("ripple"); const last=W.clicks.filter(c=>W.t-c<.45).pop(); if(last!=null&&W.demo){ const u=(W.t-last)/.45; rp.style.opacity=(1-u)*.8; rp.style.transform=`translate(${W.cur.x+3}px,${W.cur.y+3}px) scale(${.4+u})`; } else rp.style.opacity=0;
+}
+
+/* ==========================================================
+   16. 入口：setT(t) 给录制用；不带 ?rec 打开就自动播放，演示完转实时
+   ========================================================== */
+function setT(t){
+  if(!W||t<W.t-1e-6){ reset(); }
+  while(W.t+DT/2<t){ if(W.demo){ W.hour=W.t<T.night?15.67:lerp(15.67,23.2,eio(prog(W.t,T.night+.1,1.4))); } step(DT); }
+  render(); if(W.demo) renderUI(W.t); renderChrome();
+}
+window.setT=setT;
+function init(){
+  measure();
+  drawGrid($("logo").getContext("2d"),[...CRAB_TOP.n,...CRAB_MID,...CRAB_LEG.n],0,4,1,{X:"#d97757",S:"#b25d40",H:"#eb9c7d"});
+  drawGrid($("logo").getContext("2d"),CAT.sit,13,4,1,{X:"#8b6cf0",S:"#6b51cc"});
+  ["pico","pico2"].forEach(id=>drawGrid($(id).getContext("2d"),[...CRAB_TOP.n,...CRAB_MID,...CRAB_LEG.n],0,0,1,{X:"#d97757",S:"#b25d40",H:"#eb9c7d"}));
+  drawGrid($("gcur").getContext("2d"),CURSOR,0,0,1,{X:"#0b0b0d",W:"#ededf0"});
+  setT(0);
+}
+init();
+
+/* ---------- 实时模式（不带 ?rec 时） ---------- */
+const REC=location.search.includes("rec");
+if(REC){ document.body.classList.toggle("light",location.search.includes("light")); if(location.search.includes("light")){ PR=PROP_LIGHT; } }
+if(!REC){
+  let live=false, t0=performance.now(), last=performance.now(), drag=null;
+  const dev=$("dev"); dev.style.display="flex";
+  const B=(label,fn)=>{ const b=document.createElement("button"); b.textContent=label; b.onclick=e=>{ e.stopPropagation(); goLive(); fn(b); }; dev.appendChild(b); return b; };
+  B("重播演示",()=>{ live=false; reset(); t0=performance.now(); $("thread").style.display=""; });
+  ["idle","thinking","edit","run","approval","error","done"].forEach(s=>B({idle:"待机",thinking:"思考",edit:"改文件",run:"跑命令",approval:"审批",error:"出错",done:"完成"}[s],()=>{ if(s==="edit"){W.files.a=4;W.files.b=0;} setAgent(s); $("appr").style.visibility=s==="approval"?"visible":"hidden"; $("appr").style.opacity=s==="approval"?1:0; $("appr").style.transform="none"; }));
+  B("昼/夜",()=>{ W.hour=W.night>.5?15.5:23; });
+  ["snow","petal","rain","firefly","leaf"].forEach(s=>B({snow:"雪",petal:"花瓣",rain:"雨",firefly:"萤火",leaf:"落叶"}[s],()=>{ W.set.season=s; W.flakes=[]; }));
+  B("小蟹 0–3",()=>{ W.set.minis=(W.set.minis+1)%4; });
+  B("动效",b=>{ W.set.motion={full:"reduced",reduced:"off",off:"full"}[W.set.motion]; b.textContent="动效:"+{full:"完整",reduced:"减少",off:"静止"}[W.set.motion]; });
+  B("浅色",()=>{ document.body.classList.toggle("light"); PR=document.body.classList.contains("light")?PROP_LIGHT:PROP_DARK; });
+  function goLive(){ if(live) return; live=true; W.demo=false; W.cur.vis=0; ["slash","pset"].forEach(id=>{ $(id).style.visibility="hidden"; }); $("appr").style.visibility="hidden"; W.zones=[]; W.agent="idle"; W.pets.forEach(p=>{ if(p.forced&&p.pose!=="sleep"){p.act=null;p.forced=false;} p.held=false; }); W.agentActs=null; W.hour=new Date().getHours()+new Date().getMinutes()/60; }
+  function loop(now){ const dt=Math.min(.05,(now-last)/1000); last=now;
+    if(!live){ const t=(now-t0)/1000; if(t>T.end+.5) goLive(); else setT(t); }
+    else { W.hourAuto&&(W.hour=new Date().getHours()+new Date().getMinutes()/60); let n=Math.round(dt/DT); for(let i=0;i<n;i++) step(DT); render(); renderChrome(); }
+    requestAnimationFrame(loop); }
+  requestAnimationFrame(loop);
+  const hit=(mx,my)=>{ measure(); const ux=(mx-STAGE_L)/2, uy=(my-STAGE_T)/2; return activePets().filter(p=>Math.abs(ux-p.x)<halfW(p)+2&&uy>GY-p.y-topH(p)-2&&uy<GY-p.y+2).sort((a,b)=>depthOf(b)-depthOf(a))[0]; };
+  let hist=[];
+  addEventListener("mousemove",e=>{ W.cur.x=e.clientX; W.cur.y=e.clientY; W.cur.vis=1; hist.push([performance.now(),e.clientX,e.clientY]); if(hist.length>6) hist.shift(); });
+  addEventListener("mousedown",e=>{ if(e.target.closest("#dev")) return; goLive(); const p=hit(e.clientX,e.clientY); if(!p) return; e.preventDefault(); W.idleT=0;
+    drag={p,x:e.clientX,y:e.clientY,moved:false,t:performance.now()}; });
+  addEventListener("mousemove",e=>{ if(!drag) return; if(!drag.moved&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)>4){ drag.moved=true; const p=drag.p; if(p.ride){p.ride.rider=null;p.ride=null;} if(p.rider){ p.rider.ride=null; p.rider.air=true; p.rider=null; } p.air=false; p.held=true; p.act=null; p.forced=true; } });
+  addEventListener("mouseup",e=>{ if(!drag) return; const p=drag.p;
+    if(drag.moved){ p.held=false; const a=hist[0],b=hist[hist.length-1]; const dt=Math.max(.016,(b[0]-a[0])/1000); jump(p,clamp(-(b[2]-a[2])/dt/2,-50,260),clamp((b[1]-a[1])/dt/2,-260,260)); p.act=A.seq(A.land(),look(1)); }
+    else{ // 点击：各有反应；同一只连点 3 下会晕
+      p.clicks=(p.clicks||[]).filter(c=>W.t-c<1.2); p.clicks.push(W.t);
+      if(p.clicks.length>=3){ p.act=A.do(1.2,(q,e)=>{ q.pose=rest(q); q.eyeClosed=true; q.shakeX=Math.round(Math.sin(e*14)); },"dizzy"); }
+      else if(p.kind==="cat") p.act=A.do(1,(q,e,dt,me)=>{ q.pose="sit"; q.eyeClosed=true; q.tailMode="upR"; if(!me.h){me.h=1;part("heart",q.x,GY-q.y-22,0,-16,1.1);q.sqT=W.t;q.sqA=.5;} },"purr");
+      else if(p.kind==="crab") p.act=A.seq(A.hop(70),A.do(.6,(q,e)=>{ q.pose=Math.floor(e*10)%2?"L":"R"; }));
+      else p.act=A.seq(A.hop(90),A.call(q=>part("spark",q.x,GY-q.y-14,0,0,.3)));
+      p.forced=true; }
+    drag=null; });
+  // 实时模式下 agent 状态的接管函数
+  W.agentActs=null;
+}
+</script>
+</body>
+</html>

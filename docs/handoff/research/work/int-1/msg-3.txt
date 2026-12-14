@@ -1,0 +1,9 @@
+int-1 第 3 轮：合入 safe-1（远端 ca28e87 = 本地 623323a：OS 级沙箱 Job Object/bwrap/Seatbelt、Codex Windows 受限令牌沙箱 + 长路径、worldWritable 提示）与 real-1（远端 3557da5 = 本地 187d1df：只读停滞提醒、中日韩/英文 token 估算、思考标题“理解需求”）
+
+- shell.ts：hooks-1 的原文落盘/语义精简/失败签名 + safe-1 的 attachJob/sandboxCommand 都留。中断/超时：先 job.terminate()（Windows 同步杀 Job 里所有进程含孤儿孙进程），再 killProcessTree 等 taskkill /t 兜底；3 秒还不 close 就关管道、关 Job、用已有输出收尾。OS 沙箱只读提示按全文判（精简可能滤掉那行）
+- exec-session.ts：自动合并，killTree 已是先 Job 后 killProcessTree；finish 关 Job
+- codex-connect / codex-kernel：连接同时带 verifyStateDir（hooks-1 验证门）与 isolation（safe-1）
+- tools 依赖 koffi + typescript；electron 打包文件同时带 typescript 与 koffi/@koromix
+- real-1：compact.ts import 两边都要；process.test 两个新测试都留
+- 换行：safe-1 把 app.tsx/state.ts/shell.ts/exec-session.ts 改成 LF，冲突文件按 LF 归一三方合并
+- 本地：typecheck 12/12；npm test 分块 tools 96(6 skip: 5 个 Windows 专测 + 1 浏览器)、core 219、server 65、其余 packages 121、cli 80、desktop+electron 147、evals 22；evals mock 27/27

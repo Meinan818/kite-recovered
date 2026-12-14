@@ -1,0 +1,71 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:900px;height:520px;overflow:hidden;font-family:"Segoe UI","WenQuanYi Zen Hei",sans-serif;color:#ececf1;
+background:radial-gradient(circle at 10% 0%,#2d2560 0,transparent 50%),radial-gradient(circle at 100% 100%,#0e4a5a 0,transparent 55%),#0c0c13}
+.comp{position:absolute;left:110px;right:110px;bottom:60px;border-radius:18px;border:1px solid rgba(255,255,255,.13);background:rgba(255,255,255,.04);padding:14px 14px 10px 18px}
+.ph{font-size:15px;color:#6f6f7d;height:40px}
+.row{display:flex;align-items:center;gap:8px;font-size:13.5px;color:#a4a4b3}
+.sel{padding:6px 10px;border-radius:9px;display:flex;align-items:center;gap:6px}
+.sel.on{background:rgba(255,255,255,.08);color:#fff}
+.bars{display:inline-flex;gap:2px;align-items:flex-end;height:12px}
+.bars i{width:3px;border-radius:2px;background:#55556a}
+.send{margin-left:auto;width:34px;height:34px;border-radius:50%;background:#f2f2f7;color:#111;display:flex;align-items:center;justify-content:center;font-weight:700}
+.pop{position:absolute;left:300px;bottom:178px;width:360px;border-radius:16px;background:rgba(28,28,40,.92);border:1px solid rgba(255,255,255,.12);
+box-shadow:0 24px 60px rgba(0,0,0,.55);padding:18px 20px 16px;transform-origin:30% 100%}
+.top{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:18px}
+.top b{font-size:14px;font-weight:600}
+.lvl{font-size:13px;color:#d9d2ff;display:flex;gap:8px;align-items:baseline}
+.lvl span{display:inline-block}
+.track{position:relative;height:8px;border-radius:99px;background:rgba(255,255,255,.08)}
+.fill{position:absolute;left:0;top:0;bottom:0;border-radius:99px;background:linear-gradient(90deg,#7fe3f0,#b9a7ff 70%,#e6a7ff)}
+.tick{position:absolute;top:50%;width:4px;height:4px;margin:-2px 0 0 -2px;border-radius:50%;background:rgba(255,255,255,.35)}
+.knob{position:absolute;top:50%;width:22px;height:22px;margin:-11px 0 0 -11px;border-radius:50%;background:#fff;box-shadow:0 2px 10px rgba(0,0,0,.4)}
+.halo{position:absolute;top:50%;width:60px;height:60px;margin:-30px 0 0 -30px;border-radius:50%;background:radial-gradient(circle,rgba(185,167,255,.55),transparent 65%)}
+.spark{position:absolute;width:3px;height:3px;border-radius:50%;background:#e9e4ff}
+.labels{display:flex;justify-content:space-between;margin-top:14px;font-size:12px;color:#6f6f7d}
+.labels span{width:40px;text-align:center}
+.labels span:first-child{text-align:left}.labels span:last-child{text-align:right}
+.desc{margin-top:14px;font-size:12.5px;color:#8b8b99;height:18px;position:relative}
+.desc div{position:absolute;left:0;top:0}
+</style></head><body>
+<div class="pop" id="pop">
+ <div class="top"><b>思考强度</b><div class="lvl" id="lvl"></div></div>
+ <div class="track" id="track"><div class="fill" id="fill"></div><div class="halo" id="halo"></div><div class="knob" id="knob"></div></div>
+ <div class="labels"><span>低</span><span>中</span><span>高</span><span>极高</span></div>
+ <div class="desc" id="desc"></div>
+</div>
+<div class="comp"><div class="ph">提出后续要求…</div>
+ <div class="row"><span class="sel">＋</span><span class="sel">DeepSeek V4 Pro ⌄</span><span class="sel" id="chip"><span class="bars" id="cb"></span><span id="cl"></span></span><span class="send">↑</span></div></div>
+<script>
+const L=['低','中','高','极高'],D=['回答最快，适合简单改动','速度和质量平衡','想得更周全，适合大多数任务','最深入，适合棘手的 bug 和重构'];
+const W=320; // track width = 360-40
+const ease=t=>t<.5?4*t*t*t:1-Math.pow(-2*t+2,3)/2;
+const back=t=>{const c=1.70158,c3=c+1;return 1+c3*Math.pow(t-1,3)+c*Math.pow(t-1,2)};
+const track=document.getElementById('track');
+for(let i=0;i<4;i++){const d=document.createElement('div');d.className='tick';d.style.left=(i/3*100)+'%';track.appendChild(d)}
+const sparks=[];for(let i=0;i<14;i++){const s=document.createElement('div');s.className='spark';track.appendChild(s);sparks.push(s)}
+// timeline keys: [time, level]
+const keys=[[0,2],[1.3,2],[1.9,1],[2.6,1],[3.3,3],[4.4,3],[4.9,2]];
+function lvlAt(t){for(let i=0;i<keys.length-1;i++){const[a,la]=keys[i],[b,lb]=keys[i+1];if(t<=b){const p=(t-a)/(b-a);return la+(lb-la)*ease(Math.min(1,Math.max(0,p)))}}return keys.at(-1)[1]}
+window.setT=function(t){
+ // popover open 0.2-0.6, close 5.3-5.6
+ let o=t<0.2?0:t<0.6?back((t-.2)/.4):t<5.3?1:t<5.6?1-ease((t-5.3)/.3):0;
+ const pop=document.getElementById('pop');pop.style.opacity=Math.min(1,Math.max(0,o));pop.style.transform=`translateY(${(1-o)*10}px) scale(${.94+.06*o})`;
+ document.getElementById('chip').className='sel'+(o>0.05?' on':'');
+ const v=lvlAt(t),x=v/3*W;
+ document.getElementById('knob').style.left=x+'px';
+ const k=document.getElementById('knob');const moving=Math.abs(lvlAt(t+0.03)-v)>0.01;k.style.transform=`scale(${moving?1.18:1})`;
+ document.getElementById('fill').style.width=(x+0)+'px';
+ const h=document.getElementById('halo');h.style.left=x+'px';h.style.opacity=.25+.75*(v/3);h.style.transform=`scale(${.7+.5*v/3+.08*Math.sin(t*6)})`;
+ sparks.forEach((s,i)=>{const n=Math.round(v/3*14);const ph=t*1.6+i*0.37;const r=(ph%1);
+  s.style.opacity=i<n?(1-r)*0.9:0;s.style.left=(Math.random()*0+ (i*23%Math.max(1,x)))+'px';s.style.top=(4-r*26+ (i%3)*2)+'px'});
+ const li=Math.round(v);
+ document.getElementById('lvl').innerHTML=`<span>${L[li]}</span>`;
+ document.getElementById('desc').innerHTML=`<div>${D[li]}</div>`;
+ const frac=v-Math.floor(v);
+ document.getElementById('cl').textContent='思考 · '+L[li];
+ document.getElementById('cb').innerHTML=[0,1,2,3].map(i=>`<i style="height:${4+i*2.6}px;background:${i<=li?'#b9a7ff':'#45455a'}"></i>`).join('');
+ document.querySelectorAll('.labels span').forEach((s,i)=>{s.style.color=i===li?'#fff':'#6f6f7d'});
+};
+setT(1);
+</script></body></html>

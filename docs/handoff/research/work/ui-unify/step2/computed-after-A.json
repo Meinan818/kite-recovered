@@ -1,0 +1,128 @@
+{
+ "general": {
+  ".kset-nv": {
+   "font": "13.5px/20px",
+   "color": "rgb(238, 238, 241)",
+   "bg": "rgba(0, 0, 0, 0)",
+   "radius": "8px",
+   "h": 34,
+   "w": 219,
+   "x": 10,
+   "y": 94
+  },
+  ".kset-nv.on": {
+   "font": "13.5px/20px",
+   "color": "rgb(238, 238, 241)",
+   "bg": "rgba(0, 0, 0, 0)",
+   "radius": "8px",
+   "h": 34,
+   "w": 219,
+   "x": 10,
+   "y": 94
+  },
+  ".kset-row": {
+   "font": "13.5px/20px",
+   "color": "rgb(238, 238, 241)",
+   "bg": "rgba(0, 0, 0, 0)",
+   "radius": "12px",
+   "h": 92,
+   "w": 718,
+   "x": 474,
+   "y": 117
+  },
+  ".kset-row.one": null,
+  ".kset-title": {
+   "font": "13.5px/20px",
+   "color": "rgb(238, 238, 241)",
+   "bg": "rgba(0, 0, 0, 0)",
+   "radius": "0px",
+   "h": 20,
+   "w": 662,
+   "x": 490,
+   "y": 131
+  },
+  ".kset-desc": {
+   "font": "12.5px/19px",
+   "color": "rgb(143, 143, 154)",
+   "bg": "rgba(0, 0, 0, 0)",
+   "radius": "0px",
+   "h": 19,
+   "w": 662,
+   "x": 490,
+   "y": 153
+  },
+  ".kset-gt": {
+   "font": "11.5px/16px",
+   "color": "rgb(143, 143, 154)",
+   "bg": "rgba(0, 0, 0, 0)",
+   "radius": "0px",
+   "h": 16,
+   "w": 712,
+   "x": 477,
+   "y": 92
+  },
+  ".kset-body h1": {
+   "font": "20px/28px",
+   "color": "rgb(238, 238, 241)",
+   "bg": "rgba(0, 0, 0, 0)",
+   "radius": "0px",
+   "h": 28,
+   "w": 720,
+   "x": 473,
+   "y": 40
+  },
+  ".kseg": {
+   "font": "13.5px/20px",
+   "color": "rgb(238, 238, 241)",
+   "bg": "rgb(11, 11, 12)",
+   "radius": "8px",
+   "h": 30,
+   "w": 166,
+   "x": 1010,
+   "y": 279
+  },
+  ".ktog": {
+   "font": "13.5px/20px",
+   "color": "rgb(238, 238, 241)",
+   "bg": "rgb(238, 238, 241)",
+   "radius": "12px",
+   "h": 24,
+   "w": 40,
+   "x": 1136,
+   "y": 423
+  },
+  ".kbtn": null,
+  ".kset-search": {
+   "font": "13.5px/20px",
+   "color": "rgb(143, 143, 154)",
+   "bg": "rgb(11, 11, 12)",
+   "radius": "8px",
+   "h": 32,
+   "w": 219,
+   "x": 10,
+   "y": 50
+  },
+  ".kset-back": {
+   "font": "13.5px/20px",
+   "color": "rgb(184, 184, 194)",
+   "bg": "rgba(0, 0, 0, 0)",
+   "radius": "8px",
+   "h": 30,
+   "w": 219,
+   "x": 10,
+   "y": 8
+  },
+  ".kset-card": {
+   "font": "13.5px/20px",
+   "color": "rgb(238, 238, 241)",
+   "bg": "rgb(20, 20, 22)",
+   "radius": "12px",
+   "h": 94,
+   "w": 720,
+   "x": 473,
+   "y": 116
+  }
+ },
+ "settings_still_open_after_menu_esc": true,
+ "settings_closed_after_esc": true
+}

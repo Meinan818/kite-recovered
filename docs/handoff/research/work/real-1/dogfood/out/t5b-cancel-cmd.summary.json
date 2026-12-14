@@ -1,0 +1,33 @@
+{
+  "name": "t5b-cancel-cmd",
+  "model": "nvidia/nemotron-3-ultra-550b-a55b:free",
+  "prompt": "运行命令 sleep 60 && echo done（必须真的跑这条命令，不要改写），等它结束后告诉我输出。",
+  "steps": [
+    "✓ 思考了 2 秒 (1591ms)",
+    "✗ 运行 sleep 60 && echo done · 已中断 (7631ms)",
+    "✓ 思考了 1 秒 (509ms)"
+  ],
+  "notices": [],
+  "answerChars": 10,
+  "thoughtChars": 352,
+  "titles": 5,
+  "approvals": 0,
+  "turnReason": "done",
+  "turnError": "",
+  "ms": 11916,
+  "firstAnswerMs": 11467,
+  "usageEvents": 2,
+  "lastUsage": {
+    "in": 6249,
+    "out": 60,
+    "ctx": 6309,
+    "lim": 128000
+  },
+  "maxThoughtDeltaChars": 31,
+  "interruptAt": 10009,
+  "firstTurn": {
+    "reason": "interrupted",
+    "ms": 10014,
+    "interruptAt": 10009
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "name": "r-codex-quota",
+  "model": "nvidia/nemotron-3-ultra-550b-a55b:free",
+  "engine": "codex",
+  "errors": [
+    "Quota exceeded. Check your plan and billing details."
+  ],
+  "items": [
+    "userMessage"
+  ],
+  "answer": "",
+  "status": "failed",
+  "turnError": {
+    "message": "Quota exceeded. Check your plan and billing details.",
+    "codexErrorInfo": "usageLimitExceeded",
+    "additionalDetails": null,
+    "misalignment": null
+  },
+  "ms": 265,
+  "firstItemMs": 205,
+  "notifications": 11,
+  "logTail": [
+    "[bridge] 监听 http://127.0.0.1:43745/v1/responses（system=keep）",
+    "[codex-host] 启动 /workspace/projects/c17b1c4f-04ec-4a24-9320-2fe7e0f2a3b0/work/merge/repo/kite/node_modules/@openai/codex-linux-arm64/vendor/aarch64-unknown-linux-musl/bin/codex app-server（来源 node_modules，CODEX_HOME=/tmp/kite-codex-dog-W21a3q/codex-home）",
+    "[codex] WARNING: proceeding, even though we could not create PATH aliases: Cannot create Codex helper binaries because CODEX_HOME resolves to \"/tmp/kite-codex-dog-W21a3q/codex-home\" under the system temporary directory \"/tmp\". Set CODEX_HOME to an existing writable directory outside the system temporary directory.",
+    "[codex] \u001b[2m2026-12-12T20:06:12.703843Z\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_app_server\u001b[0m\u001b[2m:\u001b[0m Codex could not find bubblewrap on PATH. Install bubblewrap with your OS package manager. See the sandbox prerequisites: https://developers.openai.com/codex/concepts/sandboxing#prerequisites. Codex will use the bundled bubblewrap in the meantime.",
+    "[codex-host] 已连接 kite/0.177.3 (Debian 13.0.0; aarch64) linux (kite; 0.0.1)",
+    "[bridge] resp_ab108b45271445c0a6069cb0c53e6930 model=nvidia/nemotron-3-ultra-550b-a55b:free→nvidia/nemotron-3-ultra-550b-a55b:free msgs=4 tools=4 effort=high",
+    "[bridge] resp_ab108b45271445c0a6069cb0c53e6930 上游出错 insufficient_quota: 这个模型的额度或每日次数已用完（服务返回 429：Rate limit exceeded: free-models-per-day.），等额度重置、充值，或换一个模型/服务再试"
+  ]
+}

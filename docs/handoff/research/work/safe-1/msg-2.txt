@@ -1,0 +1,8 @@
+safe-1 第二批：配置预置规则两个引擎都生效 + Codex 会话事件日志 + 子 agent 回合回放不误报 + 危险清单降误报（宁严勿松）
+
+- safe-1：危险清单对“字符串里只是出现命令原文”降误报（宁严勿松）——整条命令每段都是不执行参数的命令（echo/printf/grep/rg/findstr/Select-String/cat/tee/git commit|log|diff…）时，单引号文字和不含 $ 反引号 反斜杠的双引号文字当数据；有命令替换/反引号/heredoc/转义引号/变量赋值前缀/管道给 sh·xargs·psql·iex/rg --pre 等一律照旧严判；灾难命令原文只在数据引号里（grep 'rm -rf /' notes.md）从直接拒降成危险（任何档位仍要点头）；两个引擎同用；+3 测试（含 20 个绕过用例）
+- safe-1：含子 agent 的回合回放不再误报分歧——记日志时 spawn_agent / wait_agent 的结果记成 tool 记录，回放按记录代答（不真派子 agent，工具定义沿用真的、步骤标题一致）；子 agent 转来的事件（agent.*、带 agentId 的转发审批）两边都不比；旧日志缺记录如实报 subagent 分歧；approval.request 加 agentId 字段；+2 测试
+- safe-1：Codex 引擎会话也写事件日志——同格式同目录（~/.kite/events，KITE_EVENT_LOG=0 关），session 头 engine=codex，记回合/审批/事件 + app-server 原始通知与审批请求（流式增量不记），恢复的会话回合序号接着编；kite replay 列回合标明 Codex，新增 --turn N --show 只看当时事件，Codex 会话回放明说不能重跑；kite serve/桌面接通；+3 测试
+- safe-1：配置 commandRules 接通——config.json 的命令前缀规则带进四处内核创建点（exec/终端/kite serve/桌面）与 Codex 引擎；Codex 会话预置规则、deny 直接拒并说明、明写 ask 完全自动档也问（自研引擎同口径）；deny/ask 写进 CODEX_HOME/rules/kite.rules（forbidden/prompt，真 codex execpolicy check 校验过），allow 不写（codex 的 allow 是沙箱外免问，更宽）；+4 测试
+
+测试 packages 404 / apps 218 / evals 12 全过，typecheck 12 个工程全过。

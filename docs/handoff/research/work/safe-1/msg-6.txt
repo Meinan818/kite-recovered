@@ -1,0 +1,4 @@
+safe-1：Codex 引擎接住 Windows 沙箱的“所有人可写目录”警告（windows/worldWritableWarning，不带 threadId 按连接广播）
+
+- codex-kernel：这条通知单独处理——给用这条连接的会话各发一条 notice，并追加进连接的 isolation.hint（之后开的会话也看得到），isolation.active 不变（仍有沙箱，只是多了提醒）；failedScan 时提示没扫描完
+- 测试：isolation.test +1（假 rpc 发通知，断言提示文案、hint、active）

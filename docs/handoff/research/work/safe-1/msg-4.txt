@@ -1,0 +1,14 @@
+safe-1：真隔离第一步——Codex 引擎在 Windows 上默认开 OS 沙箱；自研引擎加进程级限制（Windows Job Object / Linux bwrap / macOS Seatbelt），两个引擎都在状态里如实报隔离情况
+
+Codex 引擎
+- 生成的 config.toml 在 Windows 上写 [windows] sandbox = "unelevated"（受限令牌 + 工作区 ACL，不弹 UAC；codex 0.177.3 的 windows_sandbox_config.rs / windows_sandbox_processor.rs：unelevated 的 readiness 直接 ready）。以前没写这段 = codex 在 Windows 上 SandboxType::None，不隔离。full-access 档不写；可配 elevated / off
+- 新 codex-host/src/isolation.ts：判断这次启动实际有没有隔离——Windows 受限令牌；Linux 按 codex 自己的顺序找 bwrap（PATH → codex-resources/bwrap）并试跑一次，缺了/起不来给中文安装与排查提示（以前 codex 直接 panic，用户只看到一句英文报错）；macOS 查 sandbox-exec
+- 集成测试 codex-host/test/sandbox.test.ts：真 codex app-server 的 command/exec（不调模型），工作区可写档写工作区内成功、写工作区外被拦、对照组完全访问档能写；Windows 上另验 config 与 windowsSandbox/readiness=ready。环境不支持时记录原因跳过（KITE_REQUIRE_CODEX_SANDBOX=1 改成失败）
+
+自研引擎
+- 新 tools/src/proc-isolation.ts：Windows 用 Job Object（koffi 调 kernel32，KILL_ON_JOB_CLOSE、不许 breakaway）——run_command / exec 会话一起来就放进 Job，超时/中断/停止时 TerminateJobObject 连孤儿孙进程一起杀；run_command 主进程退出后 1 秒还有后台残留攥着管道就清掉（以前 start /b 之类会让工具调用挂到孙进程自己退出）。koffi 不可用时退回原来的 taskkill
+- Linux 有可用 bwrap 时、macOS 用 sandbox-exec：工作区可写档把命令包进沙箱（根只读，工作区 / worktree 的主 .git / /tmp / $TMPDIR 可写，独立 PID 命名空间 + --die-with-parent）；用户刚批准的越界操作这一次不包；撞上写保护时工具结果注明是沙箱拦的。KITE_OS_SANDBOX=0 关
+- 状态：协议加 IsolationInfo，session.updated / sandbox.updated 带 isolation；两个引擎都报，完全访问档写“无沙箱”，Windows 自研引擎只有 Job Object 时写“无沙箱（只有 Job Object 管住进程树）”不冒充；Codex 报没有隔离时提示一次；CLI /sandbox 显示
+- 依赖：koffi 3.5.0（MIT，预编译），桌面版 asarUnpack；NOTICE 加条目
+
+测试：+5 文件（codex-host isolation/sandbox、tools proc-isolation〔Windows 上真跑 Job Object：孤儿孙进程被杀、关句柄即杀、run_command 不挂、exec_stop〕、server isolation、cli isolation）

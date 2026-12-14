@@ -1,0 +1,36 @@
+{
+ "api_sessions_ms": 66.8,
+ "sessions": 121,
+ "cpu1x_runs": [
+  {
+   "open_ms_from_nav": 499.3,
+   "history_to_paint_ms": 93.3
+  },
+  {
+   "open_ms_from_nav": 219.9,
+   "history_to_paint_ms": 44.9
+  },
+  {
+   "open_ms_from_nav": 198.8,
+   "history_to_paint_ms": 43.8
+  },
+  {
+   "open_ms_from_nav": 196.3,
+   "history_to_paint_ms": 44.3
+  },
+  {
+   "open_ms_from_nav": 227.5,
+   "history_to_paint_ms": 47.5
+  }
+ ],
+ "cpu4x_runs": [
+  {
+   "open_ms_from_nav": 675.6,
+   "history_to_paint_ms": 150.6
+  },
+  {
+   "open_ms_from_nav": 751.9,
+   "history_to_paint_ms": 181.9
+  }
+ ]
+}

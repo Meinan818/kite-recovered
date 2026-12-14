@@ -1,0 +1,6 @@
+int-1 集成：real-1 957de28（本地 f31c633，含 Gemini）+ hooks-1 f1b1460（本地 4614b18）
+
+- 合并 hooks-1（钩子 / 编辑门 / Codex 验证门 / 命令输出精简 / killProcessTree / 只读工具并行）到 real-1 当前远端 HEAD。
+- 冲突 1 处：packages/core/src/agent.ts 工具循环。按两边意图合：保留 hooks-1 的并行批次（parallelBatches + runToolCall(turnId, sink)）与“退出码 0 但有失败签名按失败记证据”，同时保留 real-1 的本回合改动记账（touched，回合中途出错附“已改动 N 个文件”）。
+- 端到端测试：apps/cli/test/int-e2e.test.ts（kite exec 入口 × Gemini 原生 / OpenAI 兼容假模型：钩子真触发、PostToolUse 上下文进下一轮、编辑门诊断在 edit_file 结果里、thoughtSignature 回传）；packages/server/test/int-e2e-codex-gate.test.ts + fixtures/fake-codex-gate.mjs（Codex 验证门配置写入 CODEX_HOME 并被信任、Stop 钩子真跑拦下未验证收尾）。
+- ci.yml 触发分支加 int-1；cli app.test 演示等待 15s→45s（与 safe-1 d283852 同一份文件，避免重负载/Windows 偶发超时）。

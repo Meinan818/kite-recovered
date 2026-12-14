@@ -1,0 +1,29 @@
+{
+ "which": "before",
+ "rate": 4.0,
+ "win_ms": 3000,
+ "idle_welcome": {
+  "fps": 59.7,
+  "p95_ms": 16.8,
+  "max_ms": 33.3,
+  "main_busy_pct": 10.2
+ },
+ "access_menu_toggle_every_300ms": {
+  "fps": 59.3,
+  "p95_ms": 16.7,
+  "max_ms": 49.9,
+  "main_busy_pct": 25.7
+ },
+ "session_menu_toggle_every_300ms": {
+  "fps": 60.0,
+  "p95_ms": 16.8,
+  "max_ms": 16.8,
+  "main_busy_pct": 11.5
+ },
+ "idle_after_menus": {
+  "fps": 60.0,
+  "p95_ms": 16.8,
+  "max_ms": 16.8,
+  "main_busy_pct": 6.0
+ }
+}

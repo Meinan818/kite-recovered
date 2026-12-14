@@ -1,0 +1,5 @@
+# 交接资料要全部入库：抵消根 .gitignore 的 work/、**/out/、*.log 规则
+!research/work/
+!research/work/**
+!**/out/
+!**/out/**
