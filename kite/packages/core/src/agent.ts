@@ -780,6 +780,8 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal, 
     cwd: s.cwd, signal, sessionId: s.id, readCache: s.readCache,
     // 用户刚批准的工作区外写入：只对这一次调用、这几个路径放行
     ...(sandbox.outside?.length ? { approvedOutside: new Set(sandbox.outside) } : {}),
+    // OS 沙箱（Linux bwrap / macOS Seatbelt）：工作区可写档包一层；这次是用户刚批准的越界操作（沙箱检查要求确认）就不包
+    osSandbox: s.sandboxMode === "workspace-write" && !sandbox.forceAsk ? "workspace-write" : "off",
     onOutput: (chunk) => emit({ type: "terminal.output", stepId, chunk }),
       onBrowserFrame: (url, imageBase64) => emit({ type: "browser.frame", url, imageBase64 }),
   });

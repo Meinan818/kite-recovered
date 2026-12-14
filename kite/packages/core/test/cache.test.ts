@@ -212,7 +212,7 @@ test("压缩只在回合边界；Advisor 延迟/放行落 ledger；压缩模型�
 });
 
 test("没配压缩模型时同主模型（改主模型后压缩跟新主模型）", async () => {
-  const long = "y".repeat(4000);
+  const long = "y".repeat(16000);
   const t = await setup([
     [text("一"), usage(1000, 10, 0), done()],
     [text("二"), usage(2000, 10, 0), done()],

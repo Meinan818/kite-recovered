@@ -12,6 +12,7 @@
  * 并发会话数上限、单会话最长存活、未读缓冲上限（超了丢最旧并注明）。
  */
 import { spawn, type ChildProcess } from "node:child_process";
+import { attachJob, sandboxCommand, type ProcJob } from "../proc-isolation.ts";
 import type { Tool, ToolContext, ToolResult } from "../types.ts";
 import { resolveInside } from "../paths.ts";
 import { shellFor } from "./shell.ts";
@@ -33,7 +34,7 @@ export interface ExecSessionInfo {
 }
 
 interface Session extends ExecSessionInfo {
-  child?: ChildProcess; ptyProc?: PtyProcess; owner?: string;
+  child?: ChildProcess; ptyProc?: PtyProcess; owner?: string; job?: ProcJob;
   unread: string; dropped: number;
   waiters: (() => void)[]; lifetime?: ReturnType<typeof setTimeout>;
 }
@@ -44,11 +45,12 @@ export class ExecSessionManager {
   private opts: { maxSessions?: number; maxBuffer?: number; maxLifetimeMs?: number; pty?: boolean };
   constructor(opts: { maxSessions?: number; maxBuffer?: number; maxLifetimeMs?: number; pty?: boolean } = {}) { this.opts = opts; }
 
-  start(command: string, cwd: string, owner?: string, onOutput?: (s: string) => void, size?: { cols?: number; rows?: number }): ExecSessionInfo {
+  start(command: string, cwd: string, owner?: string, onOutput?: (s: string) => void, size?: { cols?: number; rows?: number }, sandbox?: { root: string; mode: "workspace-write" | "off" }): ExecSessionInfo {
     const running = [...this.sessions.values()].filter((s) => s.status === "running").length;
     const max = this.opts.maxSessions ?? MAX_EXEC_SESSIONS;
     if (running >= max) throw new Error(`exec 会话已达上限 ${max} 个，先 exec_stop 掉不用的`);
-    const { cmd, args, windowsVerbatimArguments } = shellFor(command);
+    const sh = shellFor(command), windowsVerbatimArguments = sh.windowsVerbatimArguments;
+    const wrap = (pty: boolean) => sandbox ? sandboxCommand(sh.cmd, sh.args, { root: sandbox.root, cwd, mode: sandbox.mode, pty }) : sh;
     const push = (chunk: string) => {
       onOutput?.(chunk);
       s.unread += chunk;
@@ -66,6 +68,7 @@ export class ExecSessionManager {
         try {
           // node-pty 在 Windows 上把第二参数当“已转义的 CommandLine”字符串；
           // 传数组会丢掉 /c 后面的命令（实测直接退出）。Unix 仍用 argv 数组。
+          const { cmd, args } = wrap(true);
           const ptyArgs = process.platform === "win32" ? args.join(" ") : args;
           ptyProc = pty.spawn(cmd, ptyArgs, {
             name: "xterm-color", cols: size?.cols ?? 120, rows: size?.rows ?? 30,
@@ -79,6 +82,7 @@ export class ExecSessionManager {
       }
     }
     if (!ptyProc) {
+      const { cmd, args } = wrap(false);
       child = spawn(cmd, args, {
         cwd, env: process.env, detached: process.platform !== "win32",
         windowsVerbatimArguments: !!windowsVerbatimArguments, stdio: ["pipe", "pipe", "pipe"],
@@ -88,6 +92,9 @@ export class ExecSessionManager {
       id: `exec-${++this.seq}`, command, cwd, status: "running", exitCode: null,
       startedAt: Date.now(), child, ptyProc, owner, unread: "", dropped: 0, waiters: [], pty: !!ptyProc,
     };
+    // Windows：放进 Job Object，停会话时连孤儿孙进程一起杀（见 proc-isolation.ts）
+    const job = attachJob(ptyProc?.pid ?? child?.pid);
+    if (job) s.job = job;
     if (ptyProc) {
       ptyProc.onData((data) => { const text = stripAnsi(data); if (text) push(text); });
       ptyProc.onExit(({ exitCode }) => this.finish(s, s.status === "running" ? "exited" : s.status, exitCode));
@@ -110,9 +117,11 @@ export class ExecSessionManager {
     if (s.status !== "running" && s.exitCode !== null) return;
     s.status = status; s.exitCode = code;
     if (s.lifetime) clearTimeout(s.lifetime);
+    s.job?.close(); // KILL_ON_JOB_CLOSE：主进程走了，留在 Job 里的后台残留一起清掉
     s.waiters.splice(0).forEach((w) => w());
   }
   private killTree(s: Session) {
+    s.job?.terminate();
     try {
       const pid = s.ptyProc?.pid ?? s.child?.pid;
       if (s.ptyProc) try { s.ptyProc.kill(); } catch { /* 已死 */ }
@@ -199,7 +208,7 @@ export const execStart: Tool<{ command: string; cwd?: string; cols?: number; row
   async run(a, ctx: ToolContext): Promise<ToolResult> {
     if (typeof a.command !== "string" || !a.command.trim()) throw new Error("缺少 command 参数");
     const cwd = resolveInside(ctx.cwd, a.cwd ?? ".");
-    const info = execSessions.start(a.command, cwd, ctx.sessionId, ctx.onOutput, { cols: a.cols, rows: a.rows });
+    const info = execSessions.start(a.command, cwd, ctx.sessionId, ctx.onOutput, { cols: a.cols, rows: a.rows }, { root: ctx.cwd, mode: ctx.osSandbox ?? "off" });
     const backend = info.pty ? "真 PTY" : "PTY 不可用，已回退管道（全屏交互程序不支持）";
     return { content: `已启动会话 ${info.id}（${statusLine(info)}；终端：${backend}）。用 exec_poll {"id":"${info.id}"} 看输出。`, summary: `后台启动 ${shortCommand(a.command)} · ${info.id}` };
   },

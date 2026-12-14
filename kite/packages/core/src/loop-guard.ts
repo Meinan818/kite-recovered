@@ -21,6 +21,10 @@ export const LOOP_WINDOW = 8;
 export const LOOP_REPEAT = 3;
 /** 这些工具同参数连发是正常等待，不计入、也不打断统计 */
 const WAIT_TOOLS = new Set(["exec_poll", "wait_agent"]);
+/** 纯只读工具：连续很多次都只读不动，可能在原地“调研”不收束 */
+const READONLY_TOOLS = new Set(["read_file", "list_dir", "search", "find_files", "web_fetch"]);
+/** 连续只读到这个次数，温和提醒一次（只提醒不停，调研类任务本来就多读） */
+export const READONLY_STALL = 12;
 
 export type LoopVerdict =
   | { kind: "ok" }
@@ -50,6 +54,8 @@ export class LoopGuard {
   private window: { fp: string; name: string }[] = [];
   private warned = false;
   private lastPlanDone = 0;
+  private readStreak = 0;
+  private readWarned = false;
 
   record(name: string, args: unknown, info: LoopCallInfo): LoopVerdict {
     if (WAIT_TOOLS.has(name)) return { kind: "ok" };
@@ -59,13 +65,27 @@ export class LoopGuard {
       // 硬进度信标：真有进展，一票否决
       this.window = [];
       this.warned = false;
+      this.readStreak = 0;
+      this.readWarned = false;
       return { kind: "ok" };
     }
+    if (READONLY_TOOLS.has(name)) this.readStreak++;
+    else { this.readStreak = 0; this.readWarned = false; }
     this.window.push({ fp: fingerprint(name, args), name });
     if (this.window.length > LOOP_WINDOW) this.window.shift();
 
     const why = this.detect();
-    if (!why) return { kind: "ok" };
+    if (!why) {
+      if (this.readStreak >= READONLY_STALL && !this.readWarned) {
+        this.readWarned = true;
+        return {
+          kind: "warn",
+          text: `（系统提示：你已经连续 ${this.readStreak} 次只读文件/搜索，没有改动也没有运行验证。` +
+            `先核实手上的结论是否站得住，够用了就收束：给出答案，或者动手改/跑一下验证；确实还缺信息，就说明还缺什么。）`,
+        };
+      }
+      return { kind: "ok" };
+    }
     if (!this.warned) {
       this.warned = true;
       this.window = [];

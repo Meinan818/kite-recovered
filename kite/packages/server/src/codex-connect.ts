@@ -28,7 +28,7 @@ interface CodexHostModule {
     env?: NodeJS.ProcessEnv;
     log?: (line: string) => void;
     verifyGate?: boolean;
-  }): Promise<{ client: CodexRpc; codex: { bin: string; source: string }; init: { userAgent?: string }; verifyStateDir?: string; close(): Promise<void> }>;
+  }): Promise<{ client: CodexRpc; codex: { bin: string; source: string }; init: { userAgent?: string }; verifyStateDir?: string; isolation?: { active: boolean; kind: string; label: string; hint?: string }; close(): Promise<void> }>;
   locateCodex(o: CodexLocateOptions): { bin: string; source: CodexSourceId };
   CODEX_SOURCE_LABEL: Record<CodexSourceId, string>;
   CODEX_VERSION: string;
@@ -118,6 +118,7 @@ export function codexConnector(o: CodexConnectOptions): CodexConnect {
     return {
       rpc: host.client, close: () => host.close(), label: `${host.codex.bin}（${host.init.userAgent ?? "codex"}）`,
       ...(host.verifyStateDir ? { verifyStateDir: host.verifyStateDir } : {}),
+      ...(host.isolation ? { isolation: host.isolation } : {}),
     };
   };
 }

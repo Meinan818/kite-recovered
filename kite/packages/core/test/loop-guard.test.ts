@@ -147,3 +147,20 @@ test("跨轮文本复读：每轮都在写同一段话（工具参数各不相�
   const fin2 = u.events.find((e) => e.type === "turn.finished") as any;
   assert.equal(fin2.reason, "done");
 });
+
+import { READONLY_STALL } from "../src/loop-guard.ts";
+test("连续只读够多次：提醒一次、不停；中间跑命令或改文件会重新数", () => {
+  const g = new LoopGuard();
+  let warns = 0;
+  for (let i = 0; i < READONLY_STALL + 5; i++) {
+    const v = g.record("read_file", { path: `f${i}` }, { changed: false, planDone: 0 });
+    assert.notEqual(v.kind, "stop");
+    if (v.kind === "warn") warns++;
+  }
+  assert.equal(warns, 1);
+  // 跑一次命令后清零，再读不到阈值不提醒
+  g.record("run_command", { cmd: "npm test" }, { changed: false, planDone: 0 });
+  for (let i = 0; i < READONLY_STALL - 1; i++) {
+    assert.equal(g.record("search", { q: `x${i}` }, { changed: false, planDone: 0 }).kind, "ok");
+  }
+});

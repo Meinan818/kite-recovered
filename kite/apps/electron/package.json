@@ -30,7 +30,9 @@
     "asarUnpack": [
       "node_modules/playwright-core/**",
       "node_modules/@lydell/**",
-      "node_modules/typescript/**"
+      "node_modules/typescript/**",
+      "node_modules/koffi/**",
+      "node_modules/@koromix/**"
     ],
     "extraResources": [
       {

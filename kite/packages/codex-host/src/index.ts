@@ -16,3 +16,4 @@ export { writeCodexHome, toCatalogEntry, defaultCodexHome, defaultInstructionsPa
 export { CodexAppServerClient, JsonRpcError, acceptReply, declineReply, type ServerRequestHandler, type ApprovalReplies, type ClientMethod, type ParamsOf, type ResultOf, type NotificationMethod, type NotificationOf } from "./client.ts";
 export { startCodexHost, withNoProxy, buildCodexEnv, type CodexHost, type CodexHostOptions } from "./host.ts";
 export type * as protocol from "./protocol/index";
+export { codexIsolation, defaultWindowsSandbox, windowsSandboxToml, findBwrapForCodex, probeBwrap, whichOnPath, type CodexIsolation, type CodexIsolationKind, type WindowsSandboxSetting, type IsolationProbeOptions } from "./isolation.ts";

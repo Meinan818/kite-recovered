@@ -17,6 +17,7 @@ import { CodexAppServerClient } from "./client.ts";
 import { writeCodexHome, type CodexHomeResult, type KiteModelSpec } from "./home.ts";
 import { installVerifyGate, trustKiteHooks } from "./verify-gate.ts";
 import { locateCodex, type CodexLocation, type LocateOptions } from "./locate.ts";
+import { codexIsolation, type CodexIsolation, type WindowsSandboxSetting } from "./isolation.ts";
 import type { InitializeResponse } from "./protocol/InitializeResponse";
 
 export interface CodexHostOptions {
@@ -33,6 +34,8 @@ export interface CodexHostOptions {
   models: KiteModelSpec[];
   approvalPolicy?: "untrusted" | "on-request" | "never";
   sandboxMode?: "read-only" | "workspace-write" | "danger-full-access";
+  /** Windows 上 codex 的 OS 沙箱档（默认 unelevated，见 isolation.ts） */
+  windowsSandbox?: WindowsSandboxSetting;
   /** 配置里的命令前缀规则，写进 CODEX_HOME/rules/kite.rules（见 home.ts） */
   rules?: { prefix: string[]; decision: "allow" | "ask" | "deny" }[];
   /** 定位 codex 二进制的选项（生产期传 resourcesDir） */
@@ -54,6 +57,8 @@ export interface CodexHost {
   home: CodexHomeResult;
   codex: CodexLocation;
   init: InitializeResponse;
+  /** 这次启动实际的 OS 隔离情况（状态栏如实显示；Linux 缺 bwrap 时带中文补救提示）。测试用的假 app-server（.mjs 脚本）不报 */
+  isolation?: CodexIsolation;
   process: ChildProcessWithoutNullStreams;
   /** 开了验证门且钩子已信任时：回合证据写到这里（<threadId>.json） */
   verifyStateDir?: string;
@@ -107,6 +112,7 @@ export async function startCodexHost(opts: CodexHostOptions): Promise<CodexHost>
       models: opts.models,
       ...(opts.approvalPolicy ? { approvalPolicy: opts.approvalPolicy } : {}),
       ...(opts.sandboxMode ? { sandboxMode: opts.sandboxMode } : {}),
+      ...(opts.windowsSandbox ? { windowsSandbox: opts.windowsSandbox } : {}),
       ...(opts.rules ? { rules: opts.rules } : {}),
     });
     const gate = opts.verifyGate ? installVerifyGate(home.dir) : undefined;
@@ -115,6 +121,8 @@ export async function startCodexHost(opts: CodexHostOptions): Promise<CodexHost>
     log?.(`[codex-host] 启动 ${codex.bin} ${codex.args.join(" ")}（来源 ${codex.source}，CODEX_HOME=${home.dir}）`);
     // 测试用的假 app-server 是 .mjs 脚本：Windows 不能直接执行脚本，交给 node 跑（真 codex 是原生可执行文件，走 else）
     const script = /\.(mjs|cjs|js)$/i.test(codex.bin);
+    const isolation = script ? undefined : codexIsolation({ sandboxMode: opts.sandboxMode ?? "workspace-write", codexBin: codex.bin, env, ...(opts.windowsSandbox ? { windowsSandbox: opts.windowsSandbox } : {}) });
+    if (isolation) log?.(`[codex-host] 隔离：${isolation.label}${isolation.hint ? `——${isolation.hint}` : ""}`);
     const proc = script
       ? spawn(process.execPath, [codex.bin, ...codex.args], { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
       : spawn(codex.bin, codex.args, { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
@@ -149,6 +157,7 @@ export async function startCodexHost(opts: CodexHostOptions): Promise<CodexHost>
       home,
       codex,
       init,
+      ...(isolation ? { isolation } : {}),
       process: proc,
       ...(verifyStateDir ? { verifyStateDir } : {}),
       close: async () => {

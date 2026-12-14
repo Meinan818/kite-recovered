@@ -7,7 +7,7 @@ import { Box, Text, useApp, useInput, useStdout } from "ink";
 import type { KernelLike, SessionSnapshot, SessionStore } from "@kite/core";
 import type { CheckpointInfo, Command, Effort, KiteEvent, ModelRef, PermissionMode } from "@kite/protocol";
 import { parseSlash, suggest, COMMANDS } from "./slash.ts";
-import { reduce, initialState, addUserMessage, addNotice, clearEntries, restoreEntries, resolveApproval, formatUsage, type UiState } from "./state.ts";
+import { reduce, initialState, addUserMessage, addNotice, clearEntries, restoreEntries, resolveApproval, formatUsage, isolationLine, type UiState } from "./state.ts";
 import { expandMentions, suggestFiles, completeMention } from "./mentions.ts";
 import { drawScreen, toAnsiLines, makeChalk, phaseOf, type RecentSession, type ScreenModel } from "./screen/index.ts";
 import { gatherProject, type ProjectInfo } from "./project.ts";
@@ -302,7 +302,7 @@ export function App(props: AppProps) {
         cmd({ type: "sandbox.set", sessionId: sid, mode: r.mode });
         say(`沙箱：${SANDBOX_LABEL[r.mode]}（${r.mode}）${r.mode === "read-only" ? "，写/执行会被后端拦下" : r.mode === "full-access" ? "，不再拦越界操作（灾难命令仍拒）" : "，工作区内可写、越界命令要审批"}`);
         break;
-      case "sandbox-status": say(`当前沙箱：${SANDBOX_LABEL[state.sandbox]}（${state.sandbox}）。切换：/sandbox read-only|workspace-write|full-access`); break;
+      case "sandbox-status": say(`当前沙箱：${SANDBOX_LABEL[state.sandbox]}（${state.sandbox}）。${isolationLine(state.isolation)}切换：/sandbox read-only|workspace-write|full-access`); break;
       case "skills":
         void (async () => {
           skillsRef.current ??= await discoverSkillsSafe(cwdRef.current);

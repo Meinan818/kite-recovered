@@ -5,6 +5,7 @@ import { OutputDecoder, shortCommand } from "../decode.ts";
 import { applyCommandFilter, hasFailureSignature } from "../command-filters.ts";
 import { persistRawOutput } from "../output-store.ts";
 import { killProcessTree } from "../kill-tree.ts";
+import { attachJob, sandboxCommand } from "../proc-isolation.ts";
 
 /** 原文在内存里最多攒这么多字（够大的测试日志；再多只留头尾，落盘的原文也注明） */
 const RAW_KEEP = 8 * 1024 * 1024;
@@ -72,10 +73,14 @@ export const runCommand: Tool<{ command: string; cwd?: string; timeout_sec?: num
     if (typeof a.command !== "string" || !a.command.trim()) throw new Error("缺少 command 参数");
     const cwd = resolveInside(ctx.cwd, a.cwd ?? ".");
     const timeoutMs = Math.min(Math.max(a.timeout_sec ?? 120, 1), 1200) * 1000;
-    const { cmd, args, windowsVerbatimArguments } = shellFor(a.command);
+    const sh = shellFor(a.command);
+    // 工作区可写档：Linux/macOS 上能用 bwrap/Seatbelt 就包一层（工作区外只读），见 proc-isolation.ts
+    const { cmd, args, kind: sandboxKind } = sandboxCommand(sh.cmd, sh.args, { root: ctx.cwd, cwd, mode: ctx.osSandbox ?? "off" });
     return new Promise((resolve) => {
       // detached：Unix 下让它自成进程组，超时能连子进程一起杀
-      const child = spawn(cmd, args, { cwd, env: process.env, detached: process.platform !== "win32", windowsVerbatimArguments: !!windowsVerbatimArguments, stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn(cmd, args, { cwd, env: process.env, detached: process.platform !== "win32", windowsVerbatimArguments: !!sh.windowsVerbatimArguments, stdio: ["ignore", "pipe", "pipe"] });
+      // Windows：立刻放进 Job Object（同一 tick，抢在它生孙进程之前）；杀的时候连“孤儿”孙进程一起杀
+      const job = attachJob(child.pid);
       let head = "", tail = "", total = 0, raw = "", rawOverflow = false;
       let reason: "" | "timeout" | "abort" = "";
       // Windows 中文输出常是 GBK：按字节攒行再解，UTF-8 失败回退 gb18030，不出菱形问号
@@ -99,8 +104,10 @@ export const runCommand: Tool<{ command: string; cwd?: string; timeout_sec?: num
       // 杀整棵树并等 taskkill 真退出；之后 3 秒还等不到 close（Windows 上有漏网的孙进程攥着管道），
       // 就不等了：关掉管道、用已有输出收尾，免得这次工具调用永远挂住
       const kill = () => {
+        // 先结束 Job（Windows：同步杀掉 Job 里所有进程，含已脱离父子关系的孙进程），再 taskkill /t 兜底（Job 没建成、或有进程不在 Job 里）
+        job?.terminate();
         void killProcessTree(child.pid).then(() => {
-          setTimeout(() => { if (finished) return; child.stdout?.destroy(); child.stderr?.destroy(); void finish(null); }, 3000).unref();
+          setTimeout(() => { if (finished) return; child.stdout?.destroy(); child.stderr?.destroy(); job?.close(); void finish(null); }, 3000).unref();
         });
       };
       const timer = setTimeout(() => { reason = "timeout"; kill(); }, timeoutMs);
@@ -125,16 +132,21 @@ export const runCommand: Tool<{ command: string; cwd?: string; timeout_sec?: num
         const needRaw = (filtered !== null && filtered.length < full.length) || total > MAX_COMMAND_OUTPUT;
         const rawPath = needRaw ? await persistRawOutput(full, a.command) : undefined;
         const m = modelOutputFor(a.command, full, exit, out, rawPath);
+        // 撞上 OS 沙箱的写保护：告诉模型是沙箱拦的，别反复换写法重试（看全文，精简过滤可能把这行滤掉）
+        const sbxNote = sandboxKind !== "none" && code !== 0 && /Read-only file system|Operation not permitted/i.test(full)
+          ? "\n[OS 沙箱：工作区外是只读的。确实要写工作区外，请在命令里写明目标路径（会先请用户批准，批准后这一次不进沙箱）]" : "";
         resolve({
-          content: `[退出码 ${code}]\n${m.text}`,
+          content: `[退出码 ${code}]\n${m.text}${sbxNote}`,
           isError: code !== 0,
           exitCode: code ?? undefined,
           ...(m.failureSignature ? { failureSignature: true } : {}),
           summary: `运行 ${cmd} · 退出码 ${code}${m.failureSignature ? "（输出里有失败）" : ""}`,
         });
       };
-      child.on("error", (e) => void finish(null, e));
-      child.on("close", (code) => void finish(code));
+      child.on("error", (e) => { job?.close(); void finish(null, e); });
+      // 主进程退出了但管道迟迟不关 = 有后台孙进程攥着输出（Windows 上 start /b 之类）：1 秒后清掉 Job 里的残留，免得工具调用挂住
+      child.on("exit", () => { if (job) setTimeout(() => job.terminate(), 1000).unref(); });
+      child.on("close", (code) => { job?.close(); void finish(code); });
     });
   },
 };

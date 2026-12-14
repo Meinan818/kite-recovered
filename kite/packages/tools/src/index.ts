@@ -22,3 +22,4 @@ export { modelOutputFor } from "./builtin/shell.ts";
 export { syntaxReport, checkFileSyntax, checkJson, checkTsSyntax, checkPySyntax, stripJsonc, checkerFor, pythonCandidates, type SyntaxIssue } from "./syntax-check.ts";
 export { resolveInside, resolveWritable, outsideWorkspace } from "./paths.ts";
 export { killProcessTree, type KillTreeResult } from "./kill-tree.ts";
+export { attachJob, createJob, jobObjectSupport, osSandboxSupport, sandboxCommand, bwrapArgs, seatbeltProfile, writableRoots, linkedGitDir, kiteIsolation, type ProcJob, type OsSandboxKind, type SandboxSpawnOptions, type KiteIsolationInfo } from "./proc-isolation.ts";

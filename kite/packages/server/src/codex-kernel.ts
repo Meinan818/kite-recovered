@@ -18,10 +18,10 @@
  * 这里只按结构用 request / onAnyNotification / setServerRequestHandler / on("close")。
  */
 import { randomUUID } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join as joinPath, resolve as resolvePath } from "node:path";
 import { historyTurnsOf, titleOf, cleanSessionTitle, latestThoughtTitle, EvidenceTracker, ExternalEventRecorder, pruneEventLogs, type Listener, type SessionSnapshot } from "@kite/core";
-import { migrateModelId, normalizeEffort, normalizeSandboxMode, type Command, type Effort, type FileChange, type KiteEvent, type ModelRef, type PermissionMode, type SandboxMode, type StepKind } from "@kite/protocol";
+import { migrateModelId, normalizeEffort, normalizeSandboxMode, type Command, type Effort, type FileChange, type KiteEvent, type ModelRef, type PermissionMode, type SandboxMode, type StepKind, type IsolationInfo } from "@kite/protocol";
 import type { ChatMessage } from "@kite/providers";
 import { evaluateCommand, suggestRules, addRules, matchDangerous, describeRule, type CommandRule } from "@kite/tools";
 
@@ -46,6 +46,8 @@ export interface CodexConnection {
    * Codex 的 Stop 钩子读它决定要不要再干一轮。没有就不写（验证门不生效）。
    */
   verifyStateDir?: string;
+  /** 这个 codex 进程实际的 OS 隔离（codex-host 的 isolation：Windows 受限令牌 / bwrap / Seatbelt / 无） */
+  isolation?: IsolationInfo;
 }
 
 /** 按模型服务拿一条 codex 连接（一个模型服务一个 app-server 进程 + 桥） */
@@ -71,6 +73,8 @@ interface CSession {
   threadId?: string;
   resumeThreadId?: string;
   conn?: CodexConnection;
+  /** 已经提示过“这台机器 Codex 没有 OS 沙箱” */
+  isolationWarned?: boolean;
   running?: Promise<void>;
   done?: () => void;
   turnId?: string;
@@ -214,7 +218,7 @@ export class CodexKernel {
   }
 
   private wire(key: string, c: CodexConnection) {
-    c.rpc.onAnyNotification((n) => this.onNotification(n.method, n.params));
+    c.rpc.onAnyNotification((n) => n.method === "windows/worldWritableWarning" ? this.worldWritable(c, n.params) : this.onNotification(n.method, n.params));
     c.rpc.setServerRequestHandler((req) => this.onServerRequest(req));
     c.rpc.on("close", (err: Error) => {
       this.conns.delete(key);
@@ -255,7 +259,7 @@ export class CodexKernel {
       case "session.setModel": s.model = migrateRef(cmd.model); this.emitSettings(s); return;
       case "session.setEffort": s.effort = normalizeEffort(cmd.effort); this.emitSettings(s); return;
       case "session.setPermission": s.permission = cmd.mode; this.emitSettings(s); return;
-      case "sandbox.set": s.sandboxMode = normalizeSandboxMode(cmd.mode); this.emit(s, { type: "sandbox.updated", mode: s.sandboxMode }); this.emitSettings(s); return;
+      case "sandbox.set": { s.sandboxMode = normalizeSandboxMode(cmd.mode); const isolation = isolationOf(s); this.emit(s, { type: "sandbox.updated", mode: s.sandboxMode, ...(isolation ? { isolation } : {}) }); this.emitSettings(s); this.warnIsolation(s); return; }
       // 界面每回合结束会自动要检查点清单：Codex 会话没有 Kite 检查点，静默回空表，不刷提示
       case "checkpoint.list": this.emit(s, { type: "checkpoints.updated", checkpoints: [] }); return;
       default:
@@ -268,13 +272,14 @@ export class CodexKernel {
     model = migrateRef(model);
     const conn = await this.connection(model);
     const permission: PermissionMode = "ask", sandboxMode: SandboxMode = "workspace-write";
-    const r = await conn.rpc.request("thread/start", { cwd, model: model.model, approvalPolicy: approvalPolicyOf(permission), sandbox: sandboxOf(sandboxMode) });
+    const r = await conn.rpc.request("thread/start", { cwd: codexCwd(cwd), model: model.model, approvalPolicy: approvalPolicyOf(permission), sandbox: sandboxOf(sandboxMode) });
     const threadId: string | undefined = r?.thread?.id;
     if (!threadId) throw new Error("codex thread/start 没返回线程 id");
     const s = this.newSession(randomUUID(), cwd, model, effort);
     s.conn = conn; s.threadId = threadId; this.byThread.set(threadId, s);
     this.sessions.set(s.id, s);
     this.emitSettings(s);
+    this.warnIsolation(s);
     return { sessionId: s.id };
   }
 
@@ -289,7 +294,7 @@ export class CodexKernel {
   private async ensureThread(s: CSession): Promise<{ conn: CodexConnection; threadId: string }> {
     if (s.conn && s.threadId) return { conn: s.conn, threadId: s.threadId };
     const conn = await this.connection(s.model);
-    const common = { cwd: s.cwd, model: s.model.model, approvalPolicy: approvalPolicyOf(s.permission), sandbox: sandboxOf(s.sandboxMode) };
+    const common = { cwd: codexCwd(s.cwd), model: s.model.model, approvalPolicy: approvalPolicyOf(s.permission), sandbox: sandboxOf(s.sandboxMode) };
     let threadId: string | undefined;
     if (s.resumeThreadId) {
       try { threadId = (await conn.rpc.request("thread/resume", { threadId: s.resumeThreadId, ...common }))?.thread?.id; }
@@ -299,7 +304,10 @@ export class CodexKernel {
     }
     threadId ??= (await conn.rpc.request("thread/start", common))?.thread?.id;
     if (!threadId) throw new Error("codex 没返回线程 id");
+    const hadIsolation = !!isolationOf(s);
     s.conn = conn; s.threadId = threadId; s.resumeThreadId = undefined; this.byThread.set(threadId, s);
+    if (!hadIsolation && conn.isolation) this.emitSettings(s); // 恢复的会话第一次连上 codex：补报隔离状态
+    this.warnIsolation(s);
     return { conn, threadId };
   }
 
@@ -335,6 +343,24 @@ export class CodexKernel {
     if (!s.codexTurnId || !s.threadId || !s.conn) { s.interruptWanted = true; return; }
     void s.conn.rpc.request("turn/interrupt", { threadId: s.threadId, turnId: s.codexTurnId })
       .catch(() => { if (s.running) this.finishTurn(s, "interrupted"); });
+  }
+
+  /**
+   * codex 的 Windows 沙箱发现有“所有人可写”的目录（受限令牌挡不住往那里写）：不带 threadId，按连接广播。
+   * 记进这条连接的 isolation.hint（之后开的会话也看得到），并给当前用这条连接的会话各提示一次。
+   */
+  private worldWritable(c: CodexConnection, p: any) {
+    const paths: string[] = Array.isArray(p?.samplePaths) ? p.samplePaths.map(String).slice(0, 5) : [];
+    const more = Number(p?.extraCount) > 0 ? ` 等另外 ${Number(p.extraCount)} 处` : "";
+    const text = p?.failedScan
+      ? "Codex 的 Windows 沙箱没能扫描完“所有人可写”的目录，沙箱对这些目录可能挡不住写入。"
+      : `这些目录所有人都能写，Codex 的 Windows 沙箱挡不住往里写：${paths.join("、")}${more}。建议收紧它们的权限（右键 → 属性 → 安全）。`;
+    if (c.isolation) c.isolation = { ...c.isolation, hint: [c.isolation.hint, text].filter(Boolean).join(" ") };
+    for (const s of this.sessions.values()) {
+      if (s.conn !== c) continue;
+      this.emit(s, { type: "notice", level: "info", text });
+      this.emitSettings(s);
+    }
   }
 
   private sessionOf(p: any): CSession | undefined {
@@ -629,7 +655,16 @@ export class CodexKernel {
   }
 
   private emitSettings(s: CSession) {
-    this.emit(s, { type: "session.updated", cwd: s.cwd, model: s.model, effort: s.effort, permission: s.permission, mode: "normal", sandboxMode: s.sandboxMode, engine: "codex", ...(s.title ? { title: s.title } : {}) });
+    const isolation = isolationOf(s);
+    this.emit(s, { type: "session.updated", cwd: s.cwd, model: s.model, effort: s.effort, permission: s.permission, mode: "normal", sandboxMode: s.sandboxMode, engine: "codex", ...(isolation ? { isolation } : {}), ...(s.title ? { title: s.title } : {}) });
+  }
+
+  /** 连上 codex 后：隔离不可用（Linux 缺 bwrap 等）且不是完全访问档，明说一次，别让命令莫名失败 */
+  private warnIsolation(s: CSession) {
+    const iso = s.conn?.isolation;
+    if (!iso || iso.active || s.sandboxMode === "full-access" || s.isolationWarned) return;
+    s.isolationWarned = true;
+    this.emit(s, { type: "notice", level: /bubblewrap/.test(iso.label) ? "error" : "info", text: `Codex 引擎${iso.label}。${iso.hint ?? ""}`.trim() });
   }
 
   private emit(s: CSession, d: Draft) {
@@ -639,6 +674,22 @@ export class CodexKernel {
     for (const l of this.listeners) if (!l.sessionId || l.sessionId === s.id) l.fn(e);
     if (this.eventLogDir && this.sessions.has(s.id)) this.recorderOf(s)?.event(e);
   }
+}
+
+/**
+ * 发给 codex 的工作目录用真实长路径：Windows 受限令牌沙箱（unelevated）会把“按配置算的可写根”和“按真实路径算的可写根”
+ * 对一遍，8.3 短名（C:\Users\RUNNER~1\…，用户名超过 8 个字符时 %TEMP% 就是这样）和长名对不上，codex 0.177.3 直接拒绝执行
+ * （"cannot enforce split writable root sets directly; refusing to run unsandboxed"，codex-rs/sandboxing/src/windows.rs）。
+ * realpathSync.native 在 Windows 上会展开短名；目录不存在等就原样给。
+ */
+export function codexCwd(cwd: string): string {
+  try { return realpathSync.native(cwd); } catch { return cwd; }
+}
+
+/** 会话当前档位下的隔离：完全访问档就是没有；其它档用 codex 进程报的（还没连上就不报） */
+function isolationOf(s: CSession): IsolationInfo | undefined {
+  if (s.sandboxMode === "full-access") return { active: false, kind: "none", label: "无沙箱（完全访问档）" };
+  return s.conn?.isolation;
 }
 
 const settingsOf = (s: CSession) => ({ model: { ...s.model }, effort: s.effort, permission: s.permission, sandboxMode: s.sandboxMode, mode: "normal" as const });
