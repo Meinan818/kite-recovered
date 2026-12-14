@@ -148,12 +148,23 @@ export function createJob(): ProcJob | undefined {
 }
 
 /**
+ * spawn 之前先把 Job 建好（Windows；别的平台返回 undefined），spawn 后交给 attachJob(pid, pre)。
+ * 为什么：第一次用 Job 时要加载 koffi + kernel32（Windows CI 上上百毫秒）。放在 spawn 之后做，
+ * cmd 早已把子进程起好了——那些子进程不在 Job 里，杀的时候 Job 只杀了 cmd，子孙成了孤儿，
+ * taskkill /t 也顺着父子关系找不到它们（int-1 Windows CI run 49392233156，kill-tree.test 孙进程没死）。
+ * 预先建好后，spawn 之后只剩 OpenProcess + AssignProcessToJobObject 两个系统调用。
+ */
+export function prepareJob(): ProcJob | undefined {
+  return process.platform === "win32" ? createJob() : undefined;
+}
+
+/**
  * 命令刚 spawn 出来就调：Windows 上建 Job 并把它放进去（同一个 tick 里做，抢在它生孙进程之前）。
  * 不是 Windows、koffi 不可用、进程已经没了：返回 undefined，调用方照旧用 taskkill / 进程组。
  */
-export function attachJob(pid: number | undefined): ProcJob | undefined {
-  if (process.platform !== "win32" || !pid) return undefined;
-  const job = createJob();
+export function attachJob(pid: number | undefined, pre?: ProcJob): ProcJob | undefined {
+  if (process.platform !== "win32" || !pid) { pre?.close(); return undefined; }
+  const job = pre ?? createJob();
   if (!job) return undefined;
   if (!job.assign(pid)) { job.close(); return undefined; }
   return job;

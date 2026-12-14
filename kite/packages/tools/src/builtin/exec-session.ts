@@ -12,7 +12,7 @@
  * 并发会话数上限、单会话最长存活、未读缓冲上限（超了丢最旧并注明）。
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { attachJob, sandboxCommand, type ProcJob } from "../proc-isolation.ts";
+import { attachJob, prepareJob, sandboxCommand, type ProcJob } from "../proc-isolation.ts";
 import type { Tool, ToolContext, ToolResult } from "../types.ts";
 import { resolveInside } from "../paths.ts";
 import { shellFor } from "./shell.ts";
@@ -61,6 +61,7 @@ export class ExecSessionManager {
 
     let ptyProc: PtyProcess | undefined;
     let child: ChildProcess | undefined;
+    let pre: ProcJob | undefined;
     let backendError = "";
     if (this.opts.pty !== false) {
       const pty = loadPty();
@@ -70,6 +71,7 @@ export class ExecSessionManager {
           // 传数组会丢掉 /c 后面的命令（实测直接退出）。Unix 仍用 argv 数组。
           const { cmd, args } = wrap(true);
           const ptyArgs = process.platform === "win32" ? args.join(" ") : args;
+          pre = prepareJob(); // spawn 之前建好 Job（见 proc-isolation.ts prepareJob）
           ptyProc = pty.spawn(cmd, ptyArgs, {
             name: "xterm-color", cols: size?.cols ?? 120, rows: size?.rows ?? 30,
             cwd, env: { ...process.env, TERM: "xterm-256color" },
@@ -83,6 +85,8 @@ export class ExecSessionManager {
     }
     if (!ptyProc) {
       const { cmd, args } = wrap(false);
+      pre?.close();
+      pre = prepareJob(); // spawn 之前建好 Job（见 proc-isolation.ts prepareJob）
       child = spawn(cmd, args, {
         cwd, env: process.env, detached: process.platform !== "win32",
         windowsVerbatimArguments: !!windowsVerbatimArguments, stdio: ["pipe", "pipe", "pipe"],
@@ -93,7 +97,7 @@ export class ExecSessionManager {
       startedAt: Date.now(), child, ptyProc, owner, unread: "", dropped: 0, waiters: [], pty: !!ptyProc,
     };
     // Windows：放进 Job Object，停会话时连孤儿孙进程一起杀（见 proc-isolation.ts）
-    const job = attachJob(ptyProc?.pid ?? child?.pid);
+    const job = attachJob(ptyProc?.pid ?? child?.pid, pre);
     if (job) s.job = job;
     if (ptyProc) {
       ptyProc.onData((data) => { const text = stripAnsi(data); if (text) push(text); });

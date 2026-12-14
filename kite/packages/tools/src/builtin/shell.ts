@@ -5,7 +5,7 @@ import { OutputDecoder, shortCommand } from "../decode.ts";
 import { applyCommandFilter, hasFailureSignature } from "../command-filters.ts";
 import { persistRawOutput } from "../output-store.ts";
 import { killProcessTree } from "../kill-tree.ts";
-import { attachJob, sandboxCommand } from "../proc-isolation.ts";
+import { attachJob, prepareJob, sandboxCommand } from "../proc-isolation.ts";
 
 /** 原文在内存里最多攒这么多字（够大的测试日志；再多只留头尾，落盘的原文也注明） */
 const RAW_KEEP = 8 * 1024 * 1024;
@@ -78,9 +78,11 @@ export const runCommand: Tool<{ command: string; cwd?: string; timeout_sec?: num
     const { cmd, args, kind: sandboxKind } = sandboxCommand(sh.cmd, sh.args, { root: ctx.cwd, cwd, mode: ctx.osSandbox ?? "off" });
     return new Promise((resolve) => {
       // detached：Unix 下让它自成进程组，超时能连子进程一起杀
+      // Windows：Job 在 spawn 之前建好（首次要加载 koffi，放在 spawn 后会让 cmd 先把子进程起出 Job 之外），
+      // spawn 后同一 tick 立刻放进去；杀的时候连“孤儿”孙进程一起杀
+      const pre = prepareJob();
       const child = spawn(cmd, args, { cwd, env: process.env, detached: process.platform !== "win32", windowsVerbatimArguments: !!sh.windowsVerbatimArguments, stdio: ["ignore", "pipe", "pipe"] });
-      // Windows：立刻放进 Job Object（同一 tick，抢在它生孙进程之前）；杀的时候连“孤儿”孙进程一起杀
-      const job = attachJob(child.pid);
+      const job = attachJob(child.pid, pre);
       let head = "", tail = "", total = 0, raw = "", rawOverflow = false;
       let reason: "" | "timeout" | "abort" = "";
       // Windows 中文输出常是 GBK：按字节攒行再解，UTF-8 失败回退 gb18030，不出菱形问号
