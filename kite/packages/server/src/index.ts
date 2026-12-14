@@ -127,6 +127,8 @@ export function createServer(opts: ServerOptions): http.Server {
    */
   // 同一会话正在恢复中：后到的请求（打开接口刚回、事件流紧跟着连上）等同一次恢复，不读两遍盘
   const restoring = new Map<string, Promise<{ restored: boolean } | null>>();
+  /** 本服务从存盘恢复进内核的会话：它们的事件日志以 session.history 开头，界面重开时可以先给首屏页（事件流随后用同一口径替换，不会重复） */
+  const restoredHere = new Set<string>();
   const ensureSession = async (id: string): Promise<{ restored: boolean } | null> => {
     if (!SESSION_ID_OK.test(id)) return null;
     const pending = restoring.get(id);
@@ -136,6 +138,7 @@ export function createServer(opts: ServerOptions): http.Server {
       const snap = opts.store ? await opts.store.load(id) : undefined;
       if (!snap || snap.id !== id) return null;
       const r = kernel.restore(snap, { owned: true }); // 刚读出来的快照只给内核用，不必深拷贝
+      if (!r.existed) restoredHere.add(id);
       return { restored: !r.existed };
     })();
     restoring.set(id, p);
@@ -148,9 +151,15 @@ export function createServer(opts: ServerOptions): http.Server {
    */
   /** 打开接口先回了首屏、完整恢复还在后台跑时，对这个会话的其他操作（发命令、改名、删除、存盘快照）先等它做完 */
   const settled = async (id: unknown): Promise<void> => { const p = typeof id === "string" ? restoring.get(id) : undefined; if (p) await p.catch(() => {}); };
-  const openSession = async (id: string): Promise<{ restored: boolean; history?: { turns: { user?: string; answer: string }[]; before: number } } | null> => {
+  const openSession = async (id: string): Promise<{ restored: boolean; idle?: boolean; history?: { turns: { user?: string; answer: string }[]; before: number } } | null> => {
     if (!SESSION_ID_OK.test(id)) return null;
-    if (!restoring.has(id) && kernel.liveSessions().some((s) => s.id === id)) return { restored: false };
+    const live = restoring.has(id) ? undefined : kernel.liveSessions().find((s) => s.id === id);
+    if (live) {
+      // 活着、没在跑、由本服务从存盘恢复的会话（共享服务里开过、界面重开）也带最近一页：首屏不用等事件流连上。
+      // 在跑的不带（回放里有进行中的回合）；本内核里新建的不带（它的事件日志没有 session.history，回放的回合事件会和首屏重复）
+      const page = !live.running && restoredHere.has(id) ? kernel.historyPage?.(id) : undefined;
+      return page ? { restored: false, idle: true, history: { turns: page.turns, before: page.before } } : { restored: false };
+    }
     if (!restoring.has(id) && opts.store) {
       const tail = await opts.store.readTail(id, HISTORY_PAGE).catch(() => undefined);
       if (tail) {
@@ -211,7 +220,7 @@ export function createServer(opts: ServerOptions): http.Server {
         const opened = await openSession(id);
         if (!opened) return json(404, { error: `没有这个会话：${id}（内核里没有，存盘里也找不到）` });
         // history：刚恢复的会话带最近一页回合，前端不等事件流连上就先画（活着的会话不带，以事件流为准）
-        return json(200, { sessionId: id, restored: opened.restored, ...(opened.history ? { history: opened.history } : {}) });
+        return json(200, { sessionId: id, restored: opened.restored, ...(opened.idle ? { idle: true } : {}), ...(opened.history ? { history: opened.history } : {}) });
       }
       // 回放历史分页：前端往上翻到顶时拉更早的回合（before = 已有最早回合的下标；limit ≤ 200）
       if (req.method === "GET" && url.pathname === "/api/history") {

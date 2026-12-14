@@ -5,7 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { reduce, initial, type State } from "../src/store.ts";
-import { peekEarlyPreview, previewOf, takeEarlyOpen, type EarlyOpen } from "../src/early.ts";
+import { peekEarlyPreview, previewOf, takeEarlyOpen, waitEarlyOpen, type EarlyOpen } from "../src/early.ts";
 import type { KiteEvent } from "@kite/protocol";
 
 const page = (from: number, n: number) => Array.from({ length: n }, (_, i) => ({ user: `问 ${from + i}`, answer: `答 ${from + i}` }));
@@ -76,7 +76,8 @@ test("抢跑打开请求：会话 id 对得上才给、只给一次；结果回�
   assert.equal(takeEarlyOpen(w, "abc"), undefined, "只用一次");
   assert.equal(peekEarlyPreview(w, "abc"), undefined, "用过就不再 peek");
   assert.equal(takeEarlyOpen({}, "abc"), undefined);
-  assert.equal(previewOf({ restored: false, history: { turns: page(0, 1), before: 0 } }), undefined, "活着的会话不用首屏");
+  assert.equal(previewOf({ restored: false, history: { turns: page(0, 1), before: 0 } }), undefined, "正在跑的活会话不用首屏");
+  assert.equal(previewOf({ restored: false, idle: true, history: { turns: page(0, 1), before: 3 } })?.before, 3, "活着没在跑的会话也先画首屏（界面重开、共享服务里会话还在）");
   assert.equal(previewOf({ restored: true }), undefined, "旧内核不带");
   assert.equal(previewOf({ restored: true, history: { turns: [], before: 0 } }), undefined);
   assert.deepEqual(previewOf({ restored: true, history: { turns: page(0, 1), before: -3 } }), { turns: page(0, 1), before: 0 });
@@ -95,4 +96,23 @@ test("回合尾一行随会话存盘：回放回合带 summary 就有 turn.summa
   }
   const top = reduce(reduce(initial, { type: "event", e: hist(page(40, 2), 40), t: 100 }), { type: "history.older", turns: [{ user: "早", answer: "早答", summary: sum }], before: 39, t: 101 });
   assert.deepEqual(top.turns[0]!.summary, sum, "往上翻拉回来的也带");
+});
+
+test("首帧等抢跑：没有抢跑/已回来立刻放行；在路上等它回来；超时也放行（不会一直白屏）", async () => {
+  const t0 = Date.now();
+  await waitEarlyOpen({}, 1000);
+  const done: EarlyOpen = { id: "a", p: Promise.resolve({ ok: true, status: 200, j: {} }), v: { ok: true, status: 200, j: {} } };
+  await waitEarlyOpen({ __kiteOpen: done }, 1000);
+  assert.ok(Date.now() - t0 < 200, "不该等");
+  let resolve!: (v: { ok: boolean; status: number; j: object }) => void;
+  const flying: EarlyOpen = { id: "b", p: new Promise((r) => { resolve = r; }) };
+  let passed = false;
+  const w = waitEarlyOpen({ __kiteOpen: flying }, 5000).then(() => { passed = true; });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(passed, false, "请求还在路上先不渲染");
+  resolve({ ok: true, status: 200, j: {} }); await w;
+  assert.equal(passed, true);
+  const never: EarlyOpen = { id: "c", p: new Promise(() => {}) };
+  const t1 = Date.now(); await waitEarlyOpen({ __kiteOpen: never }, 60);
+  assert.ok(Date.now() - t1 < 1000, "超时放行");
 });

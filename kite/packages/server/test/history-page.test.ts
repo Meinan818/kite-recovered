@@ -64,6 +64,21 @@ test("打开存盘长会话：打开接口直接带最近一页（尾部读盘�
   } finally { done(); }
 });
 
+test("界面重开一个还活着、没在跑的会话：打开接口照样带最近一页（idle），不用等事件流", async () => {
+  const { kernel, base, done } = await boot(90);
+  try {
+    await (await open(base, "big")).json();
+    await kernel.idle("big");
+    for (let i = 0; i < 50 && !kernel.liveSessions().some((s) => s.id === "big"); i++) await new Promise((r) => setTimeout(r, 20));
+    const j = await (await open(base, "big")).json() as { restored: boolean; idle?: boolean; history?: Page };
+    assert.equal(j.restored, false, "第二次是活会话，不再恢复");
+    assert.equal(j.idle, true);
+    assert.equal(j.history!.turns.length, HISTORY_PAGE);
+    assert.equal(j.history!.turns.at(-1)!.user, "问题 89");
+    assert.equal(kernel.liveSessions().length, 1);
+  } finally { done(); }
+});
+
 test("打开接口回来后紧接着发命令 / 改名：等那次后台恢复完成再处理，旧历史不丢", async () => {
   const { kernel, base, done } = await boot(120);
   try {
@@ -78,15 +93,17 @@ test("打开接口回来后紧接着发命令 / 改名：等那次后台恢复�
   } finally { done(); }
 });
 
-test("会话已在内核里活着：打开接口不带首屏（以事件流为准，免得和回放的回合事件重复）", async () => {
-  const { base, done } = await boot(10);
+test("本内核里新建的活会话：打开接口不带首屏（它的事件日志没有 session.history，回放的回合事件会和首屏重复）", async () => {
+  const { kernel, base, done } = await boot(10);
   try {
     await (await open(base, "big")).json();
     await fetch(`${base}/api/history?sessionId=big`); // 确保恢复完成
-    const j = await (await open(base, "big")).json() as { restored: boolean; history?: Page };
-    assert.equal(j.restored, false);
-    assert.equal(j.history, undefined);
     const p = await (await fetch(`${base}/api/history?sessionId=big`)).json() as Page;
     assert.deepEqual([p.before, p.turns.length, p.total], [0, 10, 10], "不带 before = 最新一页");
+    const r = await kernel.handle({ type: "session.create", cwd: process.cwd(), model: { provider: "fake", model: "m" }, effort: "low" });
+    const fresh = await (await open(base, r!.sessionId!)).json() as { restored: boolean; idle?: boolean; history?: Page };
+    assert.equal(fresh.restored, false);
+    assert.equal(fresh.history, undefined);
+    assert.equal(fresh.idle, undefined);
   } finally { done(); }
 });

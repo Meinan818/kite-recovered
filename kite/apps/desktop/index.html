@@ -1,5 +1,7 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><title>Kite</title></head>
-<body><div id="root"></div>
-<!-- 打开指定会话时抢跑（src/early.ts）：主包还在下载/执行，打开请求先发出去，首屏回合回来得更早 -->
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><title>Kite</title>
+<!-- 打开指定会话时抢跑（src/early.ts）：主包还在下载/执行，打开请求先发出去，首屏回合回来得更早。
+     必须放在 head 最前面：构建时 Vite 往 head 末尾插样式表，写在 body 里的内联脚本要等 120KB 样式表下载解析完才执行（4x 降速晚 ~150ms） -->
 <script>(function(){try{var q=new URLSearchParams(location.search),id=q.get("session");if(!id||q.has("demo"))return;var b=q.get("server")||"http://127.0.0.1:4317",t=q.get("token"),e={id:id};e.p=fetch(b+"/api/session/open"+(t?"?token="+encodeURIComponent(t):""),{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({sessionId:id})}).then(function(r){return r.json().catch(function(){return{}}).then(function(j){return e.v={ok:r.ok,status:r.status,j:j}})});e.p.catch(function(){});window.__kiteOpen=e}catch(x){}})();</script>
+</head>
+<body><div id="root"></div>
 <script type="module" src="/src/main.tsx"></script></body></html>
