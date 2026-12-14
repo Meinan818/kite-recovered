@@ -63,3 +63,16 @@ test("上下文超限错误识别：多家说法；非 400 类/无关错误不�
   assert.ok(!isContextOverflowError(e(400, "invalid api key")));
   assert.ok(!isContextOverflowError(new Error("maximum context length")));
 });
+
+test("精简时可存档原文：说明行带位置；存档抛错则退回普通提示", () => {
+  const m = conv();
+  const saved: string[] = [];
+  const r = pruneStaleToolResults(m, { archive: (t) => { saved.push(t); return `/tmp/out-${saved.length}.txt`; } });
+  assert.ok(r.pruned > 0);
+  assert.equal(saved.length, r.pruned);
+  const hit = r.messages.find((x) => x.role === "tool" && x.content.includes("完整原文已存：/tmp/out-1.txt"));
+  assert.ok(hit);
+  const bad = pruneStaleToolResults(m, { archive: () => { throw new Error("disk full"); } });
+  assert.equal(bad.pruned, r.pruned);
+  assert.ok(bad.messages.some((x) => x.role === "tool" && x.content.includes("需要细节请重新读取或重跑")));
+});

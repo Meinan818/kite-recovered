@@ -4,6 +4,7 @@
  * 日后接 HTTP/SSE，只是在这层外面包一个服务器。
  */
 import { randomUUID } from "node:crypto";
+import { makePruneArchiver } from "./prune-archive.ts";
 import type { ChatMessage, ImagePart, Provider } from "@kite/providers";
 import { readImages } from "./images.ts";
 import { closeExecSessions, createDefaultRegistry, type ToolRegistry } from "@kite/tools";
@@ -49,6 +50,8 @@ export interface KernelOptions {
   cacheLedgerDir?: string;
   /** 检查点存储目录（每会话一个子目录）；不给用 ~/.kite/checkpoints（KITE_HOME 可改） */
   checkpointDir?: string;
+  /** false 关闭“精简旧输出前存原文”（默认开：存到 <工作区>/.kite/archive/<会话>/，read_file 可取回） */
+  archivePruned?: boolean;
   /** 检查点上限覆盖（文件数/总大小/单文件/保留个数），不给用默认值 */
   checkpointLimits?: Partial<CheckpointLimits>;
   /** false 关闭每回合自动检查点（倒带也随之不可用）；默认开 */
@@ -725,6 +728,7 @@ export class Kernel implements KernelLike {
       ...(this.opts.maxRounds ? { maxRounds: this.opts.maxRounds } : {}),
       emit: (d) => this.emit(s, d), newId: (p) => `${p}_${randomUUID().slice(0, 8)}`,
       ...(compactProvider && cm ? { compactProvider, compactModel: migrateRef(cm).model } : {}),
+      ...(this.opts.archivePruned !== false ? { archivePrunedOutput: makePruneArchiver(s.cwd, s.id) } : {}),
       ...(this.opts.cacheLedgerDir ? {
         onCacheLedger: (entry) => appendCacheLedger(this.opts.cacheLedgerDir!, entry),
       } : {}),

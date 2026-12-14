@@ -59,6 +59,11 @@ export interface TurnDeps {
   compactModel?: string;
   /** 缓存 ledger 落盘回调（内核注入；不给只记会话内存） */
   onCacheLedger?: (entry: CacheLedgerEntry) => void;
+  /**
+   * 精简旧工具输出前的原文存档（内核注入：写到会话目录并返回路径）；
+   * 不给就不存档，说明行只提示“重新读取”。抛错当没存。
+   */
+  archivePrunedOutput?: (fullText: string) => string | undefined;
   newId(prefix: string): string;
 }
 
@@ -634,7 +639,7 @@ function mergeAppendixAtBoundary(deps: TurnDeps): void {
  */
 function pruneInTurn(deps: TurnDeps, hard: boolean): boolean {
   const { session: s, emit } = deps;
-  const r = pruneStaleToolResults(s.messages, hard ? PRUNE_HARD : {});
+  const r = pruneStaleToolResults(s.messages, { ...(hard ? PRUNE_HARD : {}), archive: deps.archivePrunedOutput });
   if (!r.pruned) return false;
   s.messages = r.messages;
   s.readCache.clear();
