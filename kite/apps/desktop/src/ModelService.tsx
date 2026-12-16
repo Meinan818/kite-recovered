@@ -1,11 +1,13 @@
 /**
  * 设置 → 模型与引擎 → DeepSeek API key（最短路径；2026-12-12 起是整页设置里的一行，原来的小弹窗已并进去）：填 DeepSeek API key → 保存 → 模型列表立刻刷新。不需要用户 setx 环境变量。
  * - 桌面版（Electron）：key 交给主进程用 safeStorage 加密存本机（~/.kite/secrets.json），主进程换新配置重启内核并重载界面。
- * - 网页版（kite serve）：POST /api/config/apikey，内核写进 ~/.kite/config.json（0600）并热更新模型清单，界面原地重连。
+ * - 网页版（kite serve）：POST /api/config/apikey，内核把 key 存进系统密钥库（Windows DPAPI / macOS 钥匙串 / Linux 钥匙圈；
+ *   都没有才单独存 ~/.kite/keystore.json），config.json 只记 apiKeyEnv，并热更新模型清单，界面原地重连。说明文字以内核报的为准。
  * 更多服务（OpenAI / Anthropic / 中转站、改默认模型）在同一分区的“模型服务”（桌面版，Setup.tsx 的 ProviderManager）。
  */
 import { useState } from "react";
 import { Btn } from "./controls.tsx";
+import { quickKeyNote } from "./settingsModel.ts";
 
 export interface QuickKeyProps {
   /** 网页版：内核地址与令牌（Electron 下走 IPC，不用） */
@@ -13,6 +15,8 @@ export interface QuickKeyProps {
   token?: string | undefined;
   /** 网页版内核是否开放“存 key”接口 */
   canSaveKey: boolean;
+  /** 网页版：内核报的 key 存法说明（不给就用通用说法） */
+  keyStorage?: string | undefined;
   /** 现在一个可用模型都没有（第一次用） */
   empty: boolean;
   /** 网页版保存成功后：重新拉模型、建会话 */
@@ -25,6 +29,7 @@ export function QuickKey(p: QuickKeyProps) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [ok, setOk] = useState("");
+  const [note, setNote] = useState<string | undefined>(undefined);
   const electron = !!window.kite?.setup;
 
   const save = async () => {
@@ -44,10 +49,11 @@ export function QuickKey(p: QuickKeyProps) {
       }
       const tq = p.token ? `?token=${encodeURIComponent(p.token)}` : "";
       const r = await fetch(`${p.base}/api/config/apikey${tq}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ provider: "deepseek", key: k }) });
-      const j = await r.json().catch(() => ({})) as { ok?: boolean; error?: string; models?: unknown[] };
+      const j = await r.json().catch(() => ({})) as { ok?: boolean; error?: string; models?: unknown[]; note?: string };
       if (r.status === 404) { setErr("这个内核不支持在界面里保存 key：请更新 Kite，或用桌面版。"); return; }
       if (!r.ok || !j.ok) { setErr(j.error ?? `保存失败（内核返回 ${r.status}）`); return; }
       setKey("");
+      if (typeof j.note === "string") setNote(j.note);
       setOk(`已保存，现在有 ${j.models?.length ?? 0} 个可用模型。`);
       p.onSaved();
     } catch (e) {
@@ -65,7 +71,7 @@ export function QuickKey(p: QuickKeyProps) {
         <Btn pri disabled={busy} onClick={() => void save()}>{busy ? "保存中…" : "保存"}</Btn>
       </div>
       <div className="kset-note">
-        {electron ? "用系统加密（Windows DPAPI）保存在本机，不写进明文配置。" : (p.canSaveKey ? "保存到本机 ~/.kite/config.json（仅当前用户可读）。" : "这个内核没开放在界面里存 key。")}
+        {electron ? "用系统加密（Windows DPAPI）保存在本机，不写进明文配置。" : (p.canSaveKey ? quickKeyNote(note ?? p.keyStorage) : "这个内核没开放在界面里存 key。")}
         {" "}在 <a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noreferrer">platform.deepseek.com</a> 创建 key。
       </div>
       {err && <div className="kset-msg err">{err}</div>}

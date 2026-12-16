@@ -25,6 +25,11 @@ export interface PruneOptions {
   headChars?: number;
   /** 精简后保留的尾部字数（默认 400） */
   tailChars?: number;
+  /**
+   * 原文存档钩子：精简前把完整原文交出去（比如写到磁盘），返回一个可取回的位置说明（如文件路径）。
+   * 返回后说明行会写“完整原文已存：<位置>，可用 read_file 取回”；抛错或返回空就当没存。
+   */
+  archive?: (fullText: string) => string | undefined;
 }
 
 export interface PruneResult {
@@ -36,13 +41,14 @@ export interface PruneResult {
 }
 
 /** 温和档：用量过紧急线时用 */
-export const PRUNE_SOFT: Required<PruneOptions> = { keepRecent: 12, minChars: 2000, headChars: 800, tailChars: 400 };
+export const PRUNE_SOFT: Required<Omit<PruneOptions, "archive">> = { keepRecent: 12, minChars: 2000, headChars: 800, tailChars: 400 };
 /** 狠档：服务端已报上下文超限后用——只留最近 4 条原文，旧输出只剩 300 字头 + 150 字尾 */
-export const PRUNE_HARD: Required<PruneOptions> = { keepRecent: 4, minChars: 600, headChars: 300, tailChars: 150 };
+export const PRUNE_HARD: Required<Omit<PruneOptions, "archive">> = { keepRecent: 4, minChars: 600, headChars: 300, tailChars: 150 };
 
 /** 返回新数组（不改入参）；没有可精简的返回原数组引用 + pruned=0 */
 export function pruneStaleToolResults(messages: ChatMessage[], opts: PruneOptions = {}): PruneResult {
   const o = { ...PRUNE_SOFT, ...opts };
+  const archive = opts.archive;
   const boundary = Math.max(0, messages.length - o.keepRecent);
   let pruned = 0, savedChars = 0;
   const out = messages.map((m, i) => {
@@ -52,7 +58,10 @@ export function pruneStaleToolResults(messages: ChatMessage[], opts: PruneOption
     const head = text.slice(0, o.headChars), tail = text.slice(-o.tailChars);
     const dropped = text.length - head.length - tail.length;
     if (dropped <= 200) return m; // 省不了几个字就不动，免得白白改前缀
-    const next = `${head}\n${PRUNED_MARK}：中间省略 ${dropped} 字（原长 ${text.length} 字）。需要细节请重新读取或重跑〕\n${tail}`;
+    let where: string | undefined;
+    try { where = archive?.(text) || undefined; } catch { where = undefined; }
+    const hint = where ? `完整原文已存：${where}，可用 read_file 取回` : "需要细节请重新读取或重跑";
+    const next = `${head}\n${PRUNED_MARK}：中间省略 ${dropped} 字（原长 ${text.length} 字）。${hint}〕\n${tail}`;
     pruned++; savedChars += text.length - next.length;
     return { ...m, content: next };
   });

@@ -3,7 +3,7 @@
  * 做法同 Codex / OpenCode 的前端：事件只追加，界面状态由 reducer 推出，重连补发也安全（按 seq 去重）。
  * 每个动作可带 t（界面时钟，秒）：动画全部“由时间算样子”，所以要记下每件事发生的时刻。
  */
-import { normalizeEffort, normalizeSessionMode, normalizeSandboxMode, type KiteEvent, StepKind, Effort, PermissionMode, ModelRef, FileChange, PlanItem, SessionMode, UsageTotals, SandboxMode } from "@kite/protocol";
+import { normalizeTurnSummary, normalizeContextBreakdown, type TurnSummary, type ContextBreakdown, normalizeEffort, normalizeSessionMode, normalizeSandboxMode, type KiteEvent, StepKind, Effort, PermissionMode, ModelRef, FileChange, PlanItem, SessionMode, UsageTotals, SandboxMode } from "@kite/protocol";
 import { normalizeGoal, normalizeQueued, type GoalInfo, type SkillInfo } from "./extras.ts";
 
 /** 带时刻的一段（标题、思考原文、终端输出、回答片段都按段出现） */
@@ -43,6 +43,8 @@ export interface Turn {
   images?: string[];
   /** turn.finished 的 error 原文（界面要显示，不许丢） */
   error?: string;
+  /** turn.finished 带的回合尾一行（读/改/验证/用时）；旧内核不带、回放的老回合没有 */
+  summary?: TurnSummary;
   /** 用户刚发出、内核还没确认开回合的乐观回合；被内核拒绝时据此标记出错，不残留假回合 */
   pending?: boolean;
 }
@@ -50,6 +52,8 @@ export interface Turn {
 export interface Approval { id: string; description: string; command?: string; diff?: string; /** 危险操作（内核标的）：卡片标红 */ danger?: boolean; /** 命令“总是允许”会记成的规则（人话） */ remember?: string; at: number }
 export interface State {
   lastSeq: number; cwd: string;
+  /** 内核最近一次回的上下文分段（session.context → context.breakdown）；at = 收到的时刻 */
+  context?: { breakdown: ContextBreakdown; at: number };
   /** 会话标题（内核 session.updated/forked 带；分叉会话带分叉标注，旧内核不带则缺席） */
   title?: string; model?: ModelRef; modelAt: number; effort: Effort; permission: PermissionMode;
   /** 跑这个会话的引擎（session.updated 带；缺席 = kite）：审阅面板据此提示 Codex 不支持的操作 */
@@ -65,6 +69,10 @@ export interface State {
   /** 已发现的技能（桌面端经 Electron IPC 取；网页版为空） */
   skills: SkillInfo[];
   turns: Turn[]; busy: boolean;
+  /** 旧会话分页回放：turns 前面还有几个回合没拉（内核只发最近一页，往上翻到顶再拉 GET /api/history）；0 = 已是全部 */
+  historyBefore: number;
+  /** turns 是打开接口先给的首屏（还没等到事件流的 session.history）；事件流到了以它为准 */
+  historyPreview?: boolean;
   /** 内核正在跑的回合 id：步骤事件不带 turnId，靠它归属，避免忙时新发的乐观回合把旧事件串走 */
   activeTurnId?: string;
   /** 等用户拍板的审批 */
@@ -80,7 +88,7 @@ export interface State {
     /** 内核逐轮累计（底栏用量面板用）；旧内核不发就没有 */
     totals?: UsageTotals; turnTotals?: UsageTotals };
 }
-export const initial: State = { lastSeq: 0, cwd: "", modelAt: -9, effort: "high", permission: "full-auto", mode: "normal", planProposed: false, sandbox: "workspace-write", queued: [], skills: [], turns: [], busy: false, alwaysAllow: [], changes: [], changesAt: 0, terminal: "", termLines: [] };
+export const initial: State = { lastSeq: 0, cwd: "", modelAt: -9, effort: "high", permission: "full-auto", mode: "normal", planProposed: false, sandbox: "workspace-write", queued: [], skills: [], turns: [], busy: false, historyBefore: 0, alwaysAllow: [], changes: [], changesAt: 0, terminal: "", termLines: [] };
 
 const fmtTok = (n: number) => n.toLocaleString("en-US");
 const fmtUsd = (n: number) => `$${n < 0.01 ? n.toFixed(4) : n.toFixed(2)}`;
@@ -106,7 +114,26 @@ export type Action =
   /** 用户在审批面板上做了选择（乐观更新：先收起面板，指令同时发给内核） */
   | { type: "approval.reply"; allow: boolean; always?: boolean; t?: number }
   /** 技能清单取回来了（Electron IPC，非内核事件） */
-  | { type: "skills"; skills: SkillInfo[] };
+  | { type: "skills"; skills: SkillInfo[] }
+  /** 打开旧会话：打开接口顺带回的最近一页回合，事件流连上前先画（before = 更早还有几个） */
+  | { type: "history.preview"; turns: HistoryTurn[]; before: number; t?: number }
+  /** 往上翻到顶：拉回来的更早一页（before = 这一页第一个回合的下标），接在最前面 */
+  | { type: "history.older"; turns: HistoryTurn[]; before: number; t?: number };
+
+/** summary：回合尾一行，随会话存盘（旧会话/旧内核没有） */
+export type HistoryTurn = { user?: string; answer: string; summary?: unknown };
+
+/** 回放回合 → 已结束回合。id 用全量下标（restored-<下标>）：首屏、事件流、往上翻拉回来的同一回合 id 一致，React 不重挂 */
+function restoredTurns(list: HistoryTurn[], base: number, at: number): Turn[] {
+  return list.map((x, i) => ({
+    ...newTurn(`restored-${base + i}`, at, x.user), answer: x.answer,
+    answerParts: x.answer ? [{ text: x.answer, at }] : [],
+    answerAt: x.answer ? at : undefined, finished: true, finishedAt: at, reason: "done" as const,
+    // 回合尾一行跟着存盘回来：重开旧会话每个回合也有“读 · 改 · 验证 · 用时”（坏数据丢掉不报错）
+    ...(normalizeTurnSummary(x.summary) ? { summary: normalizeTurnSummary(x.summary) } : {}),
+  }));
+}
+const okBefore = (n: unknown): number => (typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.floor(n) : 0);
 
 const lastTurn = (s: State) => s.turns[s.turns.length - 1];
 function patchTurn(s: State, f: (t: Turn) => Turn): State {
@@ -160,6 +187,18 @@ export function reduce(s: State, a: Action): State {
   const t = ("t" in a ? a.t : undefined) ?? 0;
   if (a.type === "user") return { ...s, turns: [...s.turns, { ...newTurn("u" + s.turns.length, t, a.text), pending: true, ...(a.images?.length ? { images: a.images } : {}) }] };
   if (a.type === "skills") return { ...s, skills: a.skills };
+  if (a.type === "history.preview") {
+    // 只在还是空白时灌（别的路先到了就不动）；时刻放在过去，不重演欢迎页滑入动画
+    if (s.turns.length) return s;
+    return { ...s, turns: restoredTurns(a.turns, okBefore(a.before), t - 10), historyBefore: okBefore(a.before), historyPreview: true };
+  }
+  if (a.type === "history.older") {
+    // 只接正好衔接在最前面的那一页（重复点、翻页回来晚了、换了会话都丢掉）
+    const before = okBefore(a.before);
+    if (!a.turns.length || before + a.turns.length !== s.historyBefore) return s;
+    const at = s.turns[0]?.userAt ?? t - 10;
+    return { ...s, turns: [...restoredTurns(a.turns, before, at), ...s.turns], historyBefore: before };
+  }
   if (a.type === "approval.reply") {
     if (!s.approval) return s;
     const ap = s.approval, always = !!a.always && a.allow;
@@ -187,13 +226,17 @@ export function reduce(s: State, a: Action): State {
     case "session.history": {
       // 恢复旧会话的历史回放：只在还没有回合时灌（重连补发靠 seq 去重，这里再防重复恢复翻倍）。
       // 时刻放在过去：打开旧会话直接是对话态，不重演欢迎页输入框滑入动画。
+      // 内核只发最近一页（before = 更早还有几个，旧内核不带 = 全量）。打开接口先给过首屏的：以事件流为准，
+      // 一样（通常如此）就只记下 before，不重建回合；不一样整段换成事件流的。
+      const before = okBefore(raw.before);
+      if (s.historyPreview) {
+        const old = s.turns.filter((x) => x.id.startsWith("restored-")), mine = s.turns.filter((x) => !x.id.startsWith("restored-"));
+        const same = s.historyBefore === before && old.length === e.turns.length && old.every((x, i) => x.user === e.turns[i]!.user && x.answer === e.turns[i]!.answer);
+        if (same) return { ...s, historyPreview: false };
+        return { ...s, turns: [...restoredTurns(e.turns, before, s.turns[0]?.userAt ?? t - 10), ...mine], historyBefore: before, historyPreview: false };
+      }
       if (s.turns.length) return s;
-      const at = t - 10;
-      return { ...s, turns: e.turns.map((x, i) => ({
-        ...newTurn(`restored-${i}`, at, x.user), answer: x.answer,
-        answerParts: x.answer ? [{ text: x.answer, at }] : [],
-        answerAt: x.answer ? at : undefined, finished: true, finishedAt: at, reason: "done" as const,
-      })) };
+      return { ...s, turns: restoredTurns(e.turns, before, t - 10), historyBefore: before };
     }
     case "plan.proposed": return { ...s, planProposed: true };
 
@@ -250,12 +293,18 @@ export function reduce(s: State, a: Action): State {
     case "usage": return { ...s, usage: { tps: e.tokensPerSecond, cache: e.cacheHitRate, used: e.contextUsed, limit: e.contextLimit,
       ...(e.totals ? { totals: e.totals } : s.usage?.totals ? { totals: s.usage.totals } : {}),
       ...(e.turnTotals ? { turnTotals: e.turnTotals } : s.usage?.turnTotals ? { turnTotals: s.usage.turnTotals } : {}) } };
+    case "context.breakdown": {
+      const b = normalizeContextBreakdown(e.breakdown);
+      return b ? { ...s, context: { breakdown: b, at: t } } : s;
+    }
     case "turn.finished": {
       const ap = s.approval;
       const isActive = !s.activeTurnId || s.activeTurnId === e.turnId;
+      const sum = normalizeTurnSummary(e.summary);
       // 按 turnId 收尾指定回合；未完成步骤一并关闭（转环/秒表停），error 原文保留
       const s2 = patchTurnById(s, e.turnId, (x) => ({
         ...x, pending: false, finished: true, finishedAt: t, reason: e.reason, ...(e.error ? { error: e.error } : {}),
+        ...(sum ? { summary: sum } : {}),
         steps: x.steps.map((st) => (st.done ? st : { ...st, done: true, ok: false, finishedAt: t, durationMs: st.durationMs ?? Math.max(0, Math.round((t - st.startedAt) * 1000)), summary: st.summary ?? (e.reason === "interrupted" ? "已停止" : "未完成") })),
       }));
       return { ...s2, busy: isActive ? false : s.busy, activeTurnId: isActive ? undefined : s.activeTurnId, approval: isActive ? undefined : s.approval, approvalDone: isActive && ap ? { ...ap, allow: false, always: false, doneAt: t } : s.approvalDone };

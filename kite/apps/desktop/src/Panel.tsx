@@ -16,6 +16,7 @@ import { CRAB } from "@kite/assets";
 import { CRAB_MAP, THEME } from "./theme.ts";
 import type { IconName } from "./icons.ts";
 import { ReviewView, type ReviewProps } from "./Review.tsx";
+import { EmptyArt, PIXEL_EMPTY } from "./empty.tsx";
 
 export type TabIx = 0 | 1 | 2 | 3 | 4 | 5;
 const TABS: [IconName, string][] = [["folder", "文件"], ["globe", "浏览器"], ["diff", "审阅"], ["term", "终端"], ["plus", "首页"], ["branch", "并行"]];
@@ -66,7 +67,7 @@ function FileViewer({ fileView, changes, onCloseFile }: Pick<PanelProps, "fileVi
   return (
     <div className="tree">
       <div className="vhd">
-        <button className="b sm" onClick={onCloseFile}>← 文件树</button>
+        <button className="b sm" onClick={onCloseFile}><Icon name="arrowLeft" size={12} color="currentColor" />文件树</button>
         <span className="t1" title={fv.path}>{basename(fv.path)}</span>
         {change && <span className="m a" title="本会话改过这个文件">M</span>}
         <span className="grow" />
@@ -126,21 +127,43 @@ function HomeView({ tree, changes, onOpenFile, onTab }: Pick<PanelProps, "tree" 
   const hits = q.trim() ? files.filter((p) => p.toLowerCase().includes(q.trim().toLowerCase())).slice(0, 60) : [];
   return (
     <div className="phome">
-      <div className="phsearch"><Icon name="search" size={15} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索文件" spellCheck={false} /></div>
+      <div className="phsearch"><Icon name="search" size={16} color="currentColor" /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索文件" spellCheck={false} /></div>
       {q.trim() ? (
         <div className="phtree">
-          {hits.map((p) => <button key={p} className="phfile" onClick={() => onOpenFile?.(p)} title={p}><Icon name="file" size={12} /><span>{basename(p)}</span><em>{p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : ""}</em></button>)}
+          {hits.map((p) => <button key={p} className="phfile" onClick={() => onOpenFile?.(p)} title={p}><Icon name="file" size={16} color="currentColor" /><span>{basename(p)}</span><em>{p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : ""}</em></button>)}
           {!hits.length && <div className="mute" style={{ padding: "10px 4px", fontSize: 12 }}>没有匹配的文件</div>}
         </div>
       ) : (
         <>
           <div className="phhead">打开</div>
-          <div className="phcards">
-            <button onClick={() => onTab(3)}><Icon name="term" size={16} /><span>终端</span><em>在这里跑命令</em></button>
-            <button onClick={() => onTab(0)}><Icon name="folder" size={16} /><span>文件</span><em>{files.length} 个文件</em></button>
-            <button onClick={() => onTab(2)}><Icon name="diff" size={16} /><span>改动</span><em>{changes.length ? `${changes.length} 个文件` : "暂无改动"}</em></button>
-            <button onClick={() => onTab(5)}><Icon name="branch" size={16} /><span>并行</span><em>git worktree 任务</em></button>
+          <div className="phrows">
+            <button onClick={() => onTab(3)}><Icon name="term" size={16} color="currentColor" /><span>终端</span><em>在这里跑命令</em></button>
+            <button onClick={() => onTab(0)}><Icon name="folder" size={16} color="currentColor" /><span>文件</span><em>{files.length} 个文件</em></button>
+            <button onClick={() => onTab(2)}><Icon name="diff" size={16} color="currentColor" /><span>改动</span><em>{changes.length ? `${changes.length} 个文件` : "暂无改动"}</em></button>
+            <button onClick={() => onTab(5)}><Icon name="branch" size={16} color="currentColor" /><span>并行</span><em>git worktree 任务</em></button>
           </div>
+          {/* 空处补真内容：有改动列改动的文件，没有就列项目里的前几个文件（点开即看） */}
+          {(() => {
+            const changed = changes.map((c) => c.path);
+            const list = (changed.length ? changed : files).slice(0, 8);
+            if (!list.length) return null;
+            return (
+              <>
+                <div className="phhead">{changed.length ? "这次改到的文件" : "项目文件"}</div>
+                <div className="phtree">
+                  {list.map((p, i) => {
+                    const c = changes.find((x) => x.path === p);
+                    return (
+                      <button key={p} className="phfile kenter" style={{ animationDelay: `${Math.min(i, 5) * 20}ms` }} onClick={() => onOpenFile?.(p)} title={p}>
+                        <Icon name="file" size={16} color="currentColor" /><span>{basename(p)}</span>
+                        {c ? <em className="phcnt"><b className="add">+{c.added}</b> <b className="del">−{c.removed}</b></em> : <em>{p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : ""}</em>}
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            );
+          })()}
         </>
       )}
     </div>
@@ -176,12 +199,12 @@ function WorktreeView({ cwd, demo }: Pick<PanelProps, "cwd" | "demo">) {
     } catch (e) { setMsg({ text: `失败：${e instanceof Error ? e.message : e}`, err: true }); }
     finally { setBusy(false); }
   };
-  if (demo) return <div className="phome"><div className="mute">演示模式不操作真实 worktree。</div></div>;
+  if (demo) return <Empty icon="branch" title="演示模式不建 worktree" sub="连上内核后，在这里开并行任务：每个任务一个独立工作区，主工作区不会被改" />;
   return (
     <div className="phome">
       <div className="phsearch"><Icon name="branch" size={15} /><input value={name} onChange={(e) => setName(e.target.value)} placeholder="新并行任务名字（例如 fix-login）" spellCheck={false} /></div>
       <div style={{ display: "flex", gap: 8 }}>
-        <button className="fx petpill on" disabled={busy || !name.trim()} onClick={() => void call("/api/worktree/new", { name: name.trim() }).then(() => setName(""))}>＋ 新建 worktree</button>
+        <button className="fx petpill on" disabled={busy || !name.trim()} onClick={() => void call("/api/worktree/new", { name: name.trim() }).then(() => setName(""))}><Icon name="plus" size={12} color="currentColor" />新建 worktree</button>
         <button className="fx petpill" onClick={() => void load()} disabled={busy}>刷新</button>
       </div>
       {msg && <div className="mute" style={{ fontSize: 12, color: msg.err ? THEME.del : THEME.t2 }}>{msg.text}</div>}
@@ -202,7 +225,7 @@ function WorktreeView({ cwd, demo }: Pick<PanelProps, "cwd" | "demo">) {
 }
 
 function Empty({ icon, title, sub }: { icon: IconName; title: string; sub: string }) {
-  return <div className="empty"><span className="eic"><Icon name={icon} size={18} color={THEME.icon} /></span><b>{title}</b><span>{sub}</span></div>;
+  return <div className={"empty" + (PIXEL_EMPTY ? " pix" : "")}><EmptyArt icon={icon} /><b>{title}</b><span>{sub}</span></div>;
 }
 
 function BrowserView({ browser, browsing, t, demo }: Pick<PanelProps, "browser" | "browsing" | "t" | "demo">) {
@@ -303,7 +326,7 @@ function TermView({ term, running, termDone, t, userTerm, onRunCommand, onStopCo
             {userTerm.running
               ? <><span className="st run"><i className="kpulse" />运行中</span>
                   <button className="b sm" onClick={onStopCommand}><Icon name="stop" size={11} />停止</button></>
-              : <span className={"st " + (userTerm.exitCode === 0 ? "ok" : "bad")}>{userTerm.exitCode === 0 ? "✓ 退出码 0" : `✗ 退出码 ${userTerm.exitCode ?? "?"}`}</span>}
+              : <span className={"st " + (userTerm.exitCode === 0 ? "ok" : "bad")}>{userTerm.exitCode === 0 ? <><Icon name="checkCircle" size={12} color="currentColor" />退出码 0</> : <><Icon name="warning" size={12} color="currentColor" />退出码 {userTerm.exitCode ?? "?"}</>}</span>}
           </div>
           <div className="term userterm" ref={uref}>
             {userTerm.output ? userTerm.output.replace(/\n$/, "").split("\n").map((l, i) => <TermLine key={i} text={l} />) : <span className="mute">（暂无输出）</span>}

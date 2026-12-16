@@ -1,9 +1,9 @@
 /**
  * /resume 历史会话选择器的数据与文案（纯函数，可单测）。
- * 列表来自 SessionStore.list()（最近保存的在前）；选中后由 app.tsx 恢复并切换。
+ * 列表来自 SessionStore.listMeta()（只读摘要，不读完整历史；最近保存的在前）；选中后由 app.tsx 恢复并切换。
  * 回合数与 fork 同口径（合成注入不算回合，见 core fork.ts）。
  */
-import { turnStartIndexes, type SessionSnapshot } from "@kite/core";
+import { turnStartIndexes, type SessionMeta, type SessionSnapshot } from "@kite/core";
 
 export interface ResumeEntry {
   id: string;
@@ -14,10 +14,10 @@ export interface ResumeEntry {
   forkedFrom?: { sessionId: string; turnIndex?: number };
 }
 
-export function resumeEntries(snaps: SessionSnapshot[]): ResumeEntry[] {
+export function resumeEntries(snaps: (SessionSnapshot | SessionMeta)[]): ResumeEntry[] {
   return snaps.map((s) => ({
     id: s.id, title: s.title, cwd: s.cwd, savedAt: s.savedAt,
-    turns: turnStartIndexes(s.messages).length,
+    turns: "messages" in s ? turnStartIndexes(s.messages).length : s.turns,
     ...(s.forkedFrom ? { forkedFrom: s.forkedFrom } : {}),
   }));
 }

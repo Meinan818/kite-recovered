@@ -9,14 +9,17 @@ import type { IconName } from "./icons.ts";
 export const KITE_VERSION = "0.0.1";
 
 export type SectionId = "general" | "models" | "access" | "appearance" | "keys" | "about";
-export const SECTIONS: { id: SectionId; label: string; icon: IconName }[] = [
-  { id: "general", label: "通用", icon: "sliders" },
-  { id: "models", label: "模型与引擎", icon: "model" },
-  { id: "access", label: "权限", icon: "shield" },
-  { id: "appearance", label: "外观与桌宠", icon: "palette" },
-  { id: "keys", label: "快捷键", icon: "keyboard" },
-  { id: "about", label: "关于", icon: "info" },
+export const SECTIONS: { id: SectionId; label: string; icon: IconName; lede: string }[] = [
+  { id: "general", label: "通用", icon: "sliders", lede: "项目文件夹和输入习惯。改了立刻生效，不用点保存。" },
+  { id: "models", label: "模型与引擎", icon: "model", lede: "Kite 用哪个模型、走哪套内核干活。换引擎从下一个新会话起生效。" },
+  { id: "access", label: "权限", icon: "shield", lede: "Kite 改文件、跑命令前要不要先问你。输入框底栏也能随时切。" },
+  { id: "appearance", label: "外观与桌宠", icon: "palette", lede: "深浅色、季节感氛围，和趴在输入框上的那几只小家伙。" },
+  { id: "keys", label: "快捷键", icon: "keyboard", lede: "常用操作都有键。在这里搜按键名也能找到。" },
+  { id: "about", label: "关于", icon: "info", lede: "版本、开源许可和数据放在哪。" },
 ];
+/** 搜索没结果时给的建议词（点一下就搜） */
+export const SEARCH_SUGGEST = ["模型", "权限", "雪", "桌宠", "快捷键"] as const;
+export const sectionLede = (id: SectionId) => SECTIONS.find((x) => x.id === id)?.lede ?? "";
 export const sectionLabel = (id: SectionId) => SECTIONS.find((x) => x.id === id)?.label ?? id;
 export const isSection = (v: unknown): v is SectionId => SECTIONS.some((x) => x.id === v);
 
@@ -126,6 +129,29 @@ export function parseUiPrefs(raw: string | null): UiPrefs {
 }
 export const serializeUiPrefs = (p: UiPrefs) => JSON.stringify(p);
 
+/**
+ * 默认模型存哪（feat-1：默认模型从配置读、改了也写回配置）：
+ * - desktop：Electron IPC 改 ~/.kite/config.json 的 default（终端版读同一份），改完内核服务自动重载；
+ * - server：网页版连的 kite serve 开了 POST /api/config/default，同样写 config.json；
+ * - local：都没有（旧内核）时才退回只记在这台电脑的界面偏好里。
+ */
+export type DefaultModelTarget = "desktop" | "server" | "local";
+export function defaultModelTarget(o: { desktop: boolean; canSetDefault: boolean }): DefaultModelTarget {
+  return o.desktop ? "desktop" : o.canSetDefault ? "server" : "local";
+}
+/** 设置页里显示的默认模型：界面里的旧偏好（只在没法写配置时才会有）优先，否则配置里的 default */
+export function shownDefaultModel(ui: UiPrefs, cfg: ModelRef | undefined, target: DefaultModelTarget): ModelRef | undefined {
+  return target === "local" ? ui.defaultModel ?? cfg : cfg ?? ui.defaultModel;
+}
+/** 写进配置后，界面里那份旧偏好就该清掉（否则新建会话时它还压着配置的 default） */
+export function dropUiDefault(ui: UiPrefs): UiPrefs {
+  const { defaultModel: _d, ...rest } = ui;
+  void _d;
+  return rest;
+}
+export const defaultModelNote = (t: DefaultModelTarget) =>
+  t === "local" ? "只记在这台电脑的界面里（这个内核不支持改配置）" : "写进 ~/.kite/config.json 的 default，终端版也用它";
+
 /** 服务端 GET /api/engine 的回答：codex 是否起得来（unknown = 还没试过） */
 export interface EngineStatusView {
   preferred?: Engine; codex: "unknown" | "ready" | "unavailable"; reason?: string;
@@ -187,4 +213,9 @@ export function approvalKeyOwner(k: { key: string; ctrlKey?: boolean; metaKey?: 
 /** 审批卡停靠在输入框上方：卡片可见度与上移距离（打开 bouncy 弹簧 0→1；收起 1→0）。输入框本身永远可见 */
 export function approvalDock(card: number, cardH: number, gap = 8): { cardY: number; lift: number } {
   return { cardY: (1 - card) * 8, lift: (cardH + gap) * Math.max(0, Math.min(1, card)) };
+}
+
+/** 网页版存 key 的说明：内核报了就照登；老内核没报（它会写进 config.json）就如实说 */
+export function quickKeyNote(fromKernel: string | undefined): string {
+  return fromKernel?.trim() || "保存到这台电脑上的 Kite 配置里（仅当前用户可读）。";
 }

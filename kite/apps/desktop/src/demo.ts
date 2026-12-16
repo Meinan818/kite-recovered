@@ -114,12 +114,16 @@ export function demoScript(): DemoRun {
   at(5.55, { type: "step.finished", stepId: "s2", summary: "打开浏览器 `localhost:5173`，复现了闪退", ok: true, durationMs: 1500 });
   plan(5.6, ["done", "in_progress", "pending"]);
   // 5. 编辑
+  // 和真内核一样一步改一个文件（每步带 stepChange），审阅“本轮”和思考链才能把两个文件都列出来
+  const F1 = { path: "src/auth/remember.ts", added: 6, removed: 1, diff: DIFF }, F2 = { path: "test/remember.test.ts", added: 5, removed: 0, diff: DIFF2 };
   at(5.65, { type: "step.started", stepId: "s3", kind: "edit" });
   at(5.65, { type: "step.title", stepId: "s3", title: "改写 `loadRemembered()`" });
-  at(5.9, { type: "changes.updated", files: [{ path: "src/auth/remember.ts", added: 6, removed: 1, diff: DIFF }] });
-  at(6.15, { type: "step.title", stepId: "s3", title: "补测试 `remember.test.ts`" });
-  at(6.35, { type: "changes.updated", files: [{ path: "src/auth/remember.ts", added: 6, removed: 1, diff: DIFF }, { path: "test/remember.test.ts", added: 5, removed: 0, diff: DIFF2 }] });
-  at(6.55, { type: "step.finished", stepId: "s3", summary: "编辑 `remember.ts` 和 1 个测试", ok: true, durationMs: 900, stats: { added: 11, removed: 1 } });
+  at(5.9, { type: "changes.updated", files: [F1], stepId: "s3", stepChange: F1 });
+  at(6.05, { type: "step.finished", stepId: "s3", summary: "编辑 `remember.ts`", ok: true, durationMs: 400, stats: { added: 6, removed: 1 } });
+  at(6.15, { type: "step.started", stepId: "s3b", kind: "edit" });
+  at(6.15, { type: "step.title", stepId: "s3b", title: "补测试 `remember.test.ts`" });
+  at(6.35, { type: "changes.updated", files: [F1, F2], stepId: "s3b", stepChange: F2 });
+  at(6.55, { type: "step.finished", stepId: "s3b", summary: "编辑 `remember.test.ts`", ok: true, durationMs: 400, stats: { added: 5, removed: 0 } });
   plan(6.6, ["done", "done", "in_progress"]);
   // 6. 跑测试：先请求审批
   at(6.65, { type: "step.started", stepId: "s4", kind: "run" });
@@ -136,13 +140,13 @@ export function demoScript(): DemoRun {
   for (let i = 0; i < ANSWER.length; i++) { if (ANSWER[i] === "`" && i + 1 < ANSWER.length) { parts.push(ANSWER.slice(i, i + 2)); i++; } else parts.push(ANSWER[i]!); }
   parts.forEach((x, i) => A(1.6 + ((i + 1) / parts.length) * 2.0, { type: "answer.delta", turnId: "t1", text: x }));
   A(3.75, { type: "usage", tokensPerSecond: 109.7, cacheHitRate: 0.86, contextUsed: 8960, contextLimit: 128000 });
-  A(3.8, { type: "turn.finished", turnId: "t1", reason: "done" });
+  A(3.8, { type: "turn.finished", turnId: "t1", reason: "done", summary: { reads: 3, edits: 2, verification: "verified", verifyCommand: "npm test", durationMs: 10_400 } });
   // —— 拒绝之后 ——
   const D = (t: number, e: Ev) => denied.push({ at: t, e });
   D(0.05, { type: "step.finished", stepId: "s4", summary: "没有运行 `npm test`（你拒绝了）", ok: false, durationMs: 0 });
   const no = "好的，没有运行测试。改动已经保存，你可以稍后自己跑 `npm test` 验证。";
   chunks(no).forEach((x, i, a) => D(0.2 + ((i + 1) / a.length) * 1.0, { type: "answer.delta", turnId: "t1", text: x }));
-  D(1.3, { type: "turn.finished", turnId: "t1", reason: "done" });
+  D(1.3, { type: "turn.finished", turnId: "t1", reason: "done", summary: { reads: 3, edits: 2, verification: "unverified", durationMs: 8_100 } });
   // 用量：干活时每 0.1 秒刷新一次
   for (let k = 0; k <= 68; k++) {
     const t = k * 0.1, abs = t + 3.2;

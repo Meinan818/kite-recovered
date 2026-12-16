@@ -154,3 +154,19 @@ test("子 agent 事件显示成开始/完成两行提示", () => {
   assert.ok(texts.some((t) => t.includes("派出子 agent「摸清登录」")));
   assert.ok(texts.some((t) => t.includes("子 agent「摸清登录」完成（3 秒）：在 auth.ts")));
 });
+
+test("回合尾一行：turn.finished.summary 挂到完成汇总条；坏数据丢掉；画出来是“读 · 改 · 验证 · 用时”，未验证用点缀橙", async () => {
+  const { turnTailSegs } = await import("../src/screen/transcript.ts");
+  const { C } = await import("../src/theme.ts");
+  seq = 0;
+  let s = addUserMessage(initialState("/p"), "改");
+  s = run([{ type: "turn.started", turnId: "t1" }, { type: "turn.finished", turnId: "t1", reason: "done", summary: { reads: 2, edits: 1, verification: "unverified", durationMs: 3000 } }], s);
+  const done = s.entries.find((x) => x.kind === "done") as any;
+  assert.deepEqual(done.summary, { reads: 2, edits: 1, verification: "unverified", durationMs: 3000 });
+  const segs = turnTailSegs(done.summary);
+  assert.equal(segs.map((x) => x[0]).join("").trim(), "读 2  ·  改 1  ·  ! 未验证  ·  3.0s");
+  assert.equal(segs.find((x) => x[0] === "未验证")![1].fg, C.ac);
+  let s2 = addUserMessage(initialState("/p"), "改");
+  s2 = run([{ type: "turn.started", turnId: "t2" }, { type: "turn.finished", turnId: "t2", reason: "done", summary: { reads: "x" } }], s2);
+  assert.equal((s2.entries.find((x) => x.kind === "done") as any).summary, undefined);
+});

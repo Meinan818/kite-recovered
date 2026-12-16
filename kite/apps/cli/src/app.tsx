@@ -5,9 +5,11 @@
 import React, { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { Box, Text, useApp, useInput, useStdout } from "ink";
 import type { KernelLike, SessionSnapshot, SessionStore } from "@kite/core";
+import { agentsMdFiles } from "@kite/core";
+import { formatStatus } from "./status.ts";
 import type { CheckpointInfo, Command, Effort, KiteEvent, ModelRef, PermissionMode } from "@kite/protocol";
 import { parseSlash, suggest, COMMANDS } from "./slash.ts";
-import { reduce, initialState, addUserMessage, addNotice, clearEntries, restoreEntries, resolveApproval, formatUsage, isolationLine, type UiState } from "./state.ts";
+import { reduce, initialState, addUserMessage, addNotice, wantContext, clearEntries, restoreEntries, resolveApproval, formatUsage, isolationLine, type UiState } from "./state.ts";
 import { expandMentions, suggestFiles, completeMention } from "./mentions.ts";
 import { drawScreen, toAnsiLines, makeChalk, phaseOf, type RecentSession, type ScreenModel } from "./screen/index.ts";
 import { gatherProject, type ProjectInfo } from "./project.ts";
@@ -16,6 +18,7 @@ import { decideSend, formatGoal, formatSkills, withSkillsAppendix, SANDBOX_LABEL
 import { discoverSkillsSafe, formatMcpStatus, runWorktree, type McpStatus } from "./mcp.ts";
 import { formatResumeList, pickResume, resumeEntries } from "./sessions.ts";
 import { hooksCommand } from "./hooks-cmd.ts";
+import { commandRisk } from "./danger.ts";
 
 const EFFORTS: Effort[] = ["off", "low", "high", "max"];
 
@@ -49,6 +52,8 @@ export interface AppProps {
   /** 模型上下文窗口（侧栏显示用） */
   contextLimit?: number;
   version?: string;
+  /** 整屏涂 Kite 自己的底色；不给就看环境变量 KITE_BG（=terminal 时不涂） */
+  paintBg?: boolean;
   /** 颜色等级，不给就自动检测 */
   colorLevel?: 0 | 1 | 2 | 3;
   /** 给了就绕过 Ink 的文字排版，按行增量直写这个输出（真终端用，快很多）；不给就交给 Ink 画（测试用） */
@@ -67,12 +72,13 @@ type Action =
   | { type: "event"; e: KiteEvent } | { type: "user"; text: string } | { type: "notice"; text: string; level?: "info" | "error" }
   | { type: "clear" } | { type: "restore"; messages: { role: string; content?: string; toolCalls?: unknown[] }[] } | { type: "approved"; id: string }
   /** 切到另一个会话（/resume、/fork）：状态整表重置再按存盘历史重画，旧会话的步骤/改动不串过来 */
-  | { type: "switch"; snap: SessionSnapshot };
+  | { type: "switch"; snap: SessionSnapshot } | { type: "want-context" };
 const rootReducer = (s: UiState, a: Action): UiState => {
   if (a.type === "switch") {
     const base = restoreEntries(initialState(a.snap.cwd), a.snap.messages);
     return { ...base, sessionId: a.snap.id, title: a.snap.title, model: a.snap.model, effort: a.snap.effort, permission: a.snap.permission, mode: a.snap.mode ?? "normal", sandbox: a.snap.sandboxMode ?? "workspace-write" };
   }
+  if (a.type === "want-context") return wantContext(s);
   return a.type === "event" ? reduce(s, a.e) : a.type === "approved" ? resolveApproval(s, a.id) : a.type === "user" ? addUserMessage(s, a.text) : a.type === "clear" ? clearEntries(s) : a.type === "restore" ? restoreEntries(s, a.messages) : addNotice(s, a.text, a.level);
 };
 
@@ -124,6 +130,8 @@ export function App(props: AppProps) {
   /** 本会话建的 worktree 路径（/worktree merge|discard 不带参数时用它） */
   const worktreeRef = useRef<string | undefined>(undefined);
   const chalk = useMemo(() => makeChalk(props.colorLevel), [props.colorLevel]);
+  // 整屏涂自己的底色（不依赖终端配色，浅色/蓝底主题也看得清）；KITE_BG=terminal 用回终端底色
+  const paintBg = props.paintBg ?? process.env.KITE_BG !== "terminal";
   // 连按方向键时界面还没来得及刷新，所以档位用 ref 同步记着，避免按两下只动一格
   const effortRef = useRef<Effort>(props.effort);
   effortRef.current = state.effort;
@@ -136,7 +144,7 @@ export function App(props: AppProps) {
   useEffect(() => {
     refreshProject();
     if (!props.recent && props.store) {
-      void props.store.list(props.cwd).then((all) => setRecent(all.slice(0, 4).map((s) => ({ title: s.title, at: s.savedAt, turns: s.messages.filter((m) => m.role === "user").length })))).catch(() => {});
+      void props.store.listMeta(props.cwd).then((all) => setRecent(all.slice(0, 4).map((s) => ({ title: s.title, at: s.savedAt, turns: s.userMessages })))).catch(() => {});
     }
   }, []);
 
@@ -149,7 +157,8 @@ export function App(props: AppProps) {
       if (e.type === "checkpoints.updated") checkpointsRef.current = e.checkpoints;
       // 回合结束刷新检查点清单（本回合开始建的那个要能立刻 /rewind）
       if (e.type === "turn.finished") void kernel.handle({ type: "checkpoint.list", sessionId: e.sessionId });
-      if (e.type === "approval.request") setApprovalSel(0);
+      // 危险命令默认选中“拒绝”（回车不会手滑放行）；其余默认“允许这一次”
+      if (e.type === "approval.request") setApprovalSel(commandRisk(e.command, cwdRef.current)?.level === "danger" ? 2 : 0);
       if (e.type === "turn.finished") refreshProject();
       // 回合结束：等内核真正收尾（历史写完）再存盘；存盘失败不打断使用，只提示一次
       if (e.type === "turn.finished" && props.store && props.autosave !== false) {
@@ -217,7 +226,7 @@ export function App(props: AppProps) {
     say(note);
     void kernel.handle({ type: "checkpoint.list", sessionId: snap.id });
     refreshProject();
-    if (props.store) void props.store.list(snap.cwd).then((all) => setRecent(all.slice(0, 4).map((x) => ({ title: x.title, at: x.savedAt, turns: x.messages.filter((m) => m.role === "user").length })))).catch(() => {});
+    if (props.store) void props.store.listMeta(snap.cwd).then((all) => setRecent(all.slice(0, 4).map((x) => ({ title: x.title, at: x.savedAt, turns: x.userMessages })))).catch(() => {});
   };
   /** /fork：分叉当前会话并切过去；原会话保留，文件不回滚 */
   const doFork = async (sid: string, turn?: number) => {
@@ -231,7 +240,7 @@ export function App(props: AppProps) {
   /** /resume：无参数列历史会话；有参数按序号/id 前缀切换 */
   const doResume = async (target?: string) => {
     if (!props.store) { say("演示模式没有历史会话存盘", "error"); return; }
-    const entries = resumeEntries(await props.store.list());
+    const entries = resumeEntries(await props.store.listMeta());
     if (!target) { say(formatResumeList(entries, sessionRef.current)); return; }
     if (state.busy) { say("当前回合还在进行，等它结束或 esc 中断后再切换会话", "error"); return; }
     const hit = pickResume(entries, target);
@@ -247,7 +256,7 @@ export function App(props: AppProps) {
     const r = parseSlash(text, models);
     switch (r.type) {
       case "not-slash": return false;
-      case "help": say(COMMANDS.map((c) => `${c.name.padEnd(12)}${c.desc}`).join("\n") + "\n忙时回车=改向 · Alt+回车或 /queue=排队 · esc 打断 · ctrl+b 侧栏 · ctrl+t 计划 · ctrl+o 详情 · PgUp/PgDn 翻看历史"); break;
+      case "help": say(COMMANDS.map((c) => `${c.name}\t${c.desc}`).join("\n") + "\n按键\t忙时回车=改向 · Alt+回车或 /queue=排队 · esc 打断 · ctrl+b 侧栏 · ctrl+t 计划 · ctrl+o 详情 · PgUp/PgDn 翻看历史"); break;
       case "list-models": say(models.map((m) => `${m.provider === state.model?.provider && m.model === state.model.model ? "● " : "  "}${m.provider}/${m.model}`).join("\n")); break;
       case "set-model": cmd({ type: "session.setModel", sessionId: sid, model: r.model }); say(`已切换到 ${r.model.provider}/${r.model.model}`); break;
       case "set-effort": effortRef.current = r.effort; cmd({ type: "session.setEffort", sessionId: sid, effort: r.effort }); break;
@@ -262,6 +271,21 @@ export function App(props: AppProps) {
       case "resume": void doResume(r.target); break;
       case "clear": dispatch({ type: "clear" }); break;
       case "usage": say(formatUsage(state)); break;
+      case "status": {
+        let agentsMd: string[] = [];
+        try { agentsMd = agentsMdFiles(state.cwd || props.cwd); } catch { /* 读不了目录就当没有 */ }
+        const mcp = props.mcpStatus ? { connected: props.mcpStatus.filter((m) => m.ok).length, total: props.mcpStatus.length } : undefined;
+        say(formatStatus({ state, modelLabel: props.modelLabel ?? state.model?.model ?? props.model.model, version: props.version ?? "0.0.1",
+          ...(project ? { project } : {}), ...(props.contextLimit ? { contextLimit: props.contextLimit } : {}),
+          skills: skillsRef.current?.length ?? 0, shared: props.autosave === false,
+          agentsMd, ...(mcp ? { mcp } : {}), kernel: props.onLink ? "shared" : "standalone" }));
+        break;
+      }
+      case "context":
+        // 分段由内核算（系统提示用冻结的那份、工具按本会话可用的），回来是 context.breakdown 事件
+        dispatch({ type: "want-context" });
+        cmd({ type: "session.context", sessionId: sid });
+        break;
       case "toggle-diff": setShowDiff((v) => !v); break;
       case "undo": cmd({ type: "changes.revert", sessionId: sid }); break;
       case "compact":
@@ -428,7 +452,7 @@ export function App(props: AppProps) {
   };
   void phaseOf;
   let lines: string[];
-  try { lines = toAnsiLines(drawScreen(model), chalk); }
+  try { lines = toAnsiLines(drawScreen(model), chalk, paintBg); }
   catch (err) {
     // 画面代码出错时不让整个 CLI 崩掉：显示错误，按键照常可用（还能 ctrl+c 退出、esc 打断）
     lines = Array.from({ length: rows }, (_, i) => (i === 1 ? `  界面绘制出错：${err instanceof Error ? err.message : String(err)}（ctrl+b / ctrl+o 切换视图可能恢复，ctrl+c 退出）` : ""));

@@ -115,3 +115,76 @@ test("1 万条消息的会话：回放进状态 + 首屏只渲染最近 12 个�
   // 预算放宽到 300ms（CI / 机器忙时也稳）；本机实测回放 ~5ms、首屏 ~5ms
   assert.ok(tReduce + tRender < 300, `回放 ${tReduce.toFixed(1)}ms + 首屏 ${tRender.toFixed(1)}ms 超预算`);
 });
+
+/* ---------------- feat-1：虚拟滚动（窗口两头都移动，DOM 回合数有上限） ---------------- */
+import { windowOf, olderPage, newerPage, shouldLoadNewer, anchorShift, LATEST_WINDOW, MAX_DOM_TURNS, type TurnWindow } from "../src/perf.ts";
+
+test("虚拟滚动窗口：一直往上翻，DOM 里的回合数不超过上限；再往下翻回到“贴着最新”", () => {
+  const total = 5000;
+  let w: TurnWindow = LATEST_WINDOW;
+  assert.deepEqual(windowOf(total, w), { start: 4988, end: 5000, above: 4988, below: 0 });
+  let maxDom = 0, steps = 0;
+  while (windowOf(total, w).start > 0) {
+    w = olderPage(w, total);
+    const x = windowOf(total, w);
+    maxDom = Math.max(maxDom, x.end - x.start);
+    assert.ok(x.end - x.start <= MAX_DOM_TURNS);
+    if (++steps > 1000) assert.fail("翻不到顶");
+  }
+  assert.equal(maxDom, MAX_DOM_TURNS);
+  assert.deepEqual(windowOf(total, w), { start: 0, end: MAX_DOM_TURNS, above: 0, below: total - MAX_DOM_TURNS });
+  assert.equal(olderPage(w, total), w, "到顶了不动");
+  // 新回合进来（别的终端发起）：窗口末尾是绝对下标，不跟着漂
+  assert.deepEqual(windowOf(total + 1, w), { start: 0, end: MAX_DOM_TURNS, above: 0, below: total + 1 - MAX_DOM_TURNS });
+  steps = 0;
+  while (w.end !== undefined) {
+    w = newerPage(w, total);
+    const x = windowOf(total, w);
+    assert.ok(x.end - x.start <= MAX_DOM_TURNS);
+    if (++steps > 1000) assert.fail("翻不到底");
+  }
+  assert.deepEqual(windowOf(total, w), { start: total - MAX_DOM_TURNS, end: total, above: total - MAX_DOM_TURNS, below: 0 });
+  assert.equal(newerPage(w, total), w, "已经贴着最新不动");
+  // 回合不多：上翻一页就全展开
+  assert.deepEqual(windowOf(20, olderPage(LATEST_WINDOW, 20)), { start: 0, end: 20, above: 0, below: 0 });
+  assert.deepEqual(windowOf(0, LATEST_WINDOW), { start: 0, end: 0, above: 0, below: 0 });
+});
+
+test("加载更新一页的时机 + 按元素钉视口", () => {
+  assert.equal(shouldLoadNewer({ distBottom: 100, below: 30, pending: false }), true);
+  assert.equal(shouldLoadNewer({ distBottom: 100, below: 0, pending: false }), false, "已在最新");
+  assert.equal(shouldLoadNewer({ distBottom: 100, below: 30, pending: true }), false);
+  assert.equal(shouldLoadNewer({ distBottom: 99999, below: 30, pending: false }), false);
+  // 视口第一个回合原来离顶 -40px；上面插进一页后它离顶 1760px → scrollTop 加 1800
+  assert.equal(anchorShift(400, -40, 1760), 2200);
+  // 上面裁掉一页后它离顶 -1840px → scrollTop 减 1800
+  assert.equal(anchorShift(2200, -40, -1840), 400);
+  assert.equal(anchorShift(10, 0, -50), 0);
+});
+
+test("1 万条消息翻到中间：窗口在第 2000 回合附近时只渲染 48 个回合，上下都有折叠按钮，渲染 <300ms", async () => {
+  const React = await import("react");
+  (globalThis as { React?: unknown }).React = React;
+  const { renderToString } = await import("react-dom/server");
+  const { TurnList } = await import("../src/Thread.tsx");
+  const s = reduce(initial, { type: "event", e: historyOf(5000), t: 100 });
+  let w: TurnWindow = LATEST_WINDOW;
+  while (windowOf(5000, w).start > 2000) w = olderPage(w, 5000);
+  const noop = () => {};
+  const ui = { expanded: new Set<string>(), toggle: noop, folds: new Map(), fold: noop };
+  const props = { turns: s.turns, onMore: noop, onNewer: noop, onLatest: noop, changes: [], waiting: false, ui, onRevert: noop, onView: noop, onCommit: noop, onFork: noop, effort: 2 };
+  renderToString(React.createElement(TurnList, { ...props, limit: w.limit, end: w.end }));
+  const t0 = performance.now();
+  const html = renderToString(React.createElement(TurnList, { ...props, limit: w.limit, end: w.end }));
+  const tRender = performance.now() - t0;
+  const x = windowOf(5000, w);
+  assert.equal((html.match(/class="turn"/g) ?? []).length, MAX_DOM_TURNS);
+  assert.match(html, new RegExp(`更早 <!-- -->${x.above}<!-- --> 个回合已折叠`));
+  assert.match(html, new RegExp(`后面还有 <!-- -->${x.below}<!-- --> 个回合`));
+  assert.match(html, /回到最新/);
+  assert.match(html, new RegExp(`第 ${x.start + 1} 个问题`));
+  assert.doesNotMatch(html, /第 5000 个问题/);
+  assert.match(html, /data-tid="restored-\d+"/);
+  console.log(`  翻到中间（第 ${x.start + 1}–${x.end} 回合）渲染 ${tRender.toFixed(1)}ms`);
+  assert.ok(tRender < 300);
+});

@@ -26,6 +26,8 @@ export const COMMANDS: SlashInfo[] = [
   { name: "/fork", desc: "从某回合分叉新会话（原会话不动）：/fork 整段复制 · /fork 2 截到第 2 回合" },
   { name: "/resume", desc: "恢复历史会话：/resume 列出可选 · /resume 序号 切过去接着聊" },
   { name: "/clear", desc: "清空屏幕上的历史（会话不变）" },
+  { name: "/status", desc: "一屏看清当前会话：模型、目录/分支、权限、沙箱、上下文、缓存、速度、改动、AGENTS.md" },
+  { name: "/context", desc: "上下文分段：系统提示/工具定义/AGENTS.md/对话历史/压缩摘要各占多少、还剩多少" },
   { name: "/usage", desc: "查看本回合/本会话用量累计与估算花费" },
   { name: "/diff", desc: "显示/收起本次改动的 diff" },
   { name: "/undo", desc: "撤销本次所有改动" },
@@ -73,6 +75,8 @@ export type SlashResult =
   | { type: "resume"; target?: string }
   | { type: "clear" }
   | { type: "usage" }
+  | { type: "status" }
+  | { type: "context" }
   | { type: "toggle-diff" }
   | { type: "undo" }
   | { type: "checkpoints" }
@@ -106,6 +110,8 @@ export function parseSlash(line: string, models: ModelRef[]): SlashResult {
     case "/resume": return arg ? { type: "resume", target: arg } : { type: "resume" };
     case "/clear": return { type: "clear" };
     case "/usage": return { type: "usage" };
+    case "/status": return { type: "status" };
+    case "/context": return { type: "context" };
     case "/diff": return { type: "toggle-diff" };
     case "/undo": return { type: "undo" };
     case "/checkpoints": case "/checkpoint": return { type: "checkpoints" };

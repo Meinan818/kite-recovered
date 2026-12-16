@@ -105,7 +105,7 @@ if (args.demo) {
 // 会话存盘：演示模式不存，免得假对话混进真历史
 const store = args.demo ? undefined : new SessionStore(join(kiteHome(), "sessions"));
 if (store && args.sessions) {
-  const all = await store.list(cwd);
+  const all = await store.listMeta(cwd);
   console.log(all.length ? all.map((s) => `${s.id}  ${new Date(s.savedAt).toLocaleString("zh-CN")}  ${s.title}`).join("\n") : "这个目录里还没有历史会话");
   process.exit(0);
 }

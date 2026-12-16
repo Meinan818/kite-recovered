@@ -11,6 +11,8 @@ import { Icon } from "./ui.tsx";
 import type { IconName } from "./icons.ts";
 import { SPRING, THEME } from "./theme.ts";
 import { spr } from "./anim.ts";
+import { EmptyArt } from "./empty.tsx";
+
 
 export interface PalItem { id: string; group: "命令" | "会话" | "文件"; title: string; sub?: string; icon: IconName; kbd?: string[]; run: () => void }
 export interface PalState { open: boolean; at: number; closeAt: number; q: string; sel: number; selAt: number; y: Spring }
@@ -50,7 +52,7 @@ export function Palette({ st, t, items, onQuery, onMove, onRun, onClose }: {
   const list = filterItems(items, st.q);
   const sel = Math.min(st.sel, Math.max(0, list.length - 1));
   const ys = layoutRows(list);
-  const H = list.length ? ys[ys.length - 1]! + ROW + 8 : 120;
+  const H = list.length ? ys[ys.length - 1]! + ROW + 8 : 176;
   st.y.to(st.selAt, ys[sel] ?? 0);
   const selY = st.y.at(t, SPRING.snap[0], SPRING.snap[1]);
   let g = "";
@@ -83,7 +85,7 @@ export function Palette({ st, t, items, onQuery, onMove, onRun, onClose }: {
                 {head && <div className="palg" style={{ top: ys[i]! - HEAD + 8, opacity: ri }}>{r.item.group}</div>}
                 <div className={"palrow" + (i === sel ? " on" : "")} style={{ top: ys[i], opacity: ri, transform: `translateY(${(1 - ri) * 6}px)` }}
                   onPointerMove={() => { if (i !== sel) onMove(i); }} onClick={() => onRun(r.item)}>
-                  <span className="pic"><Icon name={r.item.icon} size={14} color={i === sel ? THEME.t1 : THEME.icon} /></span>
+                  <span className="pic"><Icon name={r.item.icon} size={16} color={i === sel ? THEME.t1 : THEME.icon} /></span>
                   <span className="ptitle">{highlight(r.item.title, r.idx.filter((x) => x < r.item.title.length)).map(([s, on], j) => on ? <b key={j}>{s}</b> : <span key={j}>{s}</span>)}</span>
                   {r.item.sub && <span className="psub">{r.item.sub}</span>}
                   <span className="grow" />
@@ -92,9 +94,15 @@ export function Palette({ st, t, items, onQuery, onMove, onRun, onClose }: {
               </div>
             );
           })}
-          {!list.length && <div className="palnone">没有找到「{st.q}」</div>}
+          {!list.length && (
+            <div className="palnone">
+              <EmptyArt className="palnone-art" />
+              <div className="palnone-t">没有找到“{st.q}”</div>
+              <div className="palnone-d">换个关键词，或按 Esc 回去直接问 Kite</div>
+            </div>
+          )}
         </div>
-        <div className="palft"><span className="kbd">↑</span><span className="kbd">↓</span>选择<span className="kbd">↵</span>打开<span className="grow" /><span className="mute">{list.length} 项</span></div>
+        <div className="palft"><span className="pf"><span className="kbd">↑</span><span className="kbd">↓</span>选择</span><span className="pf"><span className="kbd">↵</span>打开</span><span className="pf"><span className="kbd">Esc</span>关闭</span><span className="grow" /><span className="mute">{list.length} 项</span></div>
       </div>
     </div>
   );

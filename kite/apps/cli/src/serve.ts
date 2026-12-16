@@ -10,8 +10,9 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { Kernel, SessionStore, contextLimitForModel } from "@kite/core";
 import { createServer, writeLock, removeLock, discover, lockPath, EngineRouter, codexConnector, normalizeEngine } from "@kite/server";
-import { resolveFromDisk, kiteHome, eventLogOpt, configPath, saveKeyToConfigFile, loadConfigFile, type Resolved } from "./config.ts";
+import { resolveFromDisk, kiteHome, eventLogOpt, configPath, saveKeyToConfigFile, setDefaultInConfigFile, loadConfigFile, type Resolved } from "./config.ts";
 import { demoProvider, demoRegistry } from "./demo.ts";
+import { describeScheme, keyScheme, loadKeysIntoEnv, secretEnvName } from "./keystore.ts";
 import { wireMcp } from "./mcp.ts";
 
 export interface ServeArgs { port: number; host: string; token?: string; demo: boolean; origin?: string; /** 演示模式也登记为共享服务（测试用） */ register?: boolean }
@@ -40,7 +41,10 @@ export async function runServe(argv: string[]): Promise<void> {
     const other = await discover(lockPath(kiteHome()));
     if (other) { console.log(`已有共享后台服务在运行：http://${other.host}:${other.port}（pid ${other.pid}），不再重复启动`); process.exit(0); }
   }
-  let resolved: Resolved | undefined = a.demo ? undefined : resolveFromDisk();
+  // keystore 里的 key 启动时解一次进这份环境变量副本（不进 process.env，免得漏给工具子进程）；之后重读配置都用它，不再起解密子进程
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  if (!a.demo) { try { loadKeysIntoEnv({ home: kiteHome(), env }); } catch { /* 解不开就当没 key */ } }
+  let resolved: Resolved | undefined = a.demo ? undefined : resolveFromDisk(env);
   const providers = resolved ? resolved.providers : { demo: demoProvider() };
   const loopback = a.host === "127.0.0.1" || a.host === "localhost" || a.host === "::1";
   // demo 用的也是真工具，必须有令牌（以前 loopback demo 无令牌，任意网页可借它写文件）
@@ -77,18 +81,29 @@ export async function runServe(argv: string[]): Promise<void> {
   }
   // 界面只列真能用（有 key）的模型；demo 列出假模型。设置页存 key 后热更新：providers 原地替换，内核下一条消息就用新 key
   const demoModels = [{ provider: "demo", model: "demo" }];
+  // key 存法（DPAPI/钥匙串/钥匙圈/单独文件）启动时探测一次，存完以实际用的为准
+  let keyNote = a.demo ? undefined : describeScheme(keyScheme({ home: kiteHome() }));
   const saveApiKey = a.demo ? undefined : (provider: string, key: string) => {
-    saveKeyToConfigFile(configPath(), provider, key);
-    const next = resolveFromDisk();
+    const { scheme } = saveKeyToConfigFile(configPath(), provider, key);
+    keyNote = describeScheme(scheme);
+    env[secretEnvName(provider)] = key.trim();
+    const next = resolveFromDisk(env);
     for (const k of Object.keys(providers)) delete (providers as Record<string, unknown>)[k];
     Object.assign(providers, next.providers);
     resolved = next;
+    return { note: keyNote };
+  };
+  // 设置页改默认模型：写 config.json 的 default（终端版同一份），重读配置让 /api/models 的 default 立刻跟上
+  const setDefaultModel = a.demo ? undefined : (ref: { provider: string; model: string }) => {
+    setDefaultInConfigFile(configPath(), ref, env);
+    resolved = resolveFromDisk(env);
   };
   const server = createServer({
     kernel: router ?? kernel, store,
     models: () => (a.demo ? demoModels : resolved?.usable ?? []),
     defaultModel: () => (a.demo ? demoModels[0] : resolved?.usableDefault),
-    ...(saveApiKey ? { saveApiKey } : {}),
+    ...(saveApiKey ? { saveApiKey, keyStorage: () => keyNote } : {}),
+    ...(setDefaultModel ? { setDefaultModel } : {}),
     ...(token ? { token } : {}), ...(a.origin ? { allowOrigin: a.origin } : {}),
   });
   const listen = (port: number) => new Promise<void>((ok, bad) => { server.once("error", bad); server.listen(port, a.host, () => { server.off("error", bad); ok(); }); });

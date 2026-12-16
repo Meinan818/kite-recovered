@@ -1,6 +1,6 @@
 /**
  * 欢迎页（还没发第一句话时）：上方玻璃底板里是渐变 KITE 像素大字 + 小风筝 + 模型/目录/分支，
- * 右边是近 26 周的提交热力图；下面三块：继续上次 / 这个项目 / 试试这样说。
+ * 右边是近 26 周的提交热力图；下面三栏（不加底板，靠留白分开）：继续上次 / 这个项目 / 试试这样说。
  * 数据全部来自真实的 git、文件树和会话存盘（project.ts、SessionStore），没有就写“没有”。
  */
 import { Grid, textWidth, truncate } from "../grid.ts";
@@ -52,7 +52,7 @@ export function drawWelcome(g: Grid, m: ScreenModel, x0: number, w: number, yBot
   g.puts(lx, ly + 5, [S("你的终端编程搭档", C.t2), S(`   KITE v${m.version}`, C.t4)]);
   g.puts(lx, ly + 7, [S("◆ ", C.ac), S(m.modelLabel, C.t1), S("   思考 ", C.t3), ...effortBars(m.state.effort)]);
   const where = p?.display ?? m.state.cwd;
-  g.puts(lx, ly + 8, [S(truncate(where, 40), C.t3), ...(p?.branch ? [S(`   ⎇ ${p.branch}`, C.t3), ...(p.ahead ? [S(` ↑${p.ahead}`, C.t4)] : [])] : []), S(`   ⏵⏵ ${PERM_LABEL[m.state.permission]}`, C.t3)]);
+  g.puts(lx, ly + 8, [S(truncate(where, 40), C.t3), ...(p?.branch ? [S(`   ${p.branch}`, C.t3), ...(p.ahead ? [S(` ↑${p.ahead}`, C.t4)] : [])] : []), S("   权限 ", C.t4), S(PERM_LABEL[m.state.permission], C.t3)]);
 
   // 右半边：提交热力图（窄终端放不下就不画）
   if (w >= 100) {
@@ -84,8 +84,7 @@ export function drawWelcome(g: Grid, m: ScreenModel, x0: number, w: number, yBot
   const cards = [drawRecent, drawProject, drawTries].slice(0, n);
   cards.forEach((fn, i) => {
     const cx = x0 + i * (cw + gap), ww = i === n - 1 ? w - i * (cw + gap) : cw;
-    g.slab(cx, by, ww, bh, C.slab, mix(C.slab, C.ink, 0.55));
-    g.glow(cx, by, ww, bh, cx + 8, by + 1, 24, 5, "#1f1f26", 0.8);
+    // 不再每块一个玻璃底板：标题 + 内容直接放在底色上，块与块之间靠留白分开（上面字标那块已经有底板了）
     fn(g, m, cx, by, ww, bh);
   });
 }
@@ -106,7 +105,7 @@ function drawRecent(g: Grid, m: ScreenModel, x: number, y: number, w: number, h:
   }
   m.recent.slice(0, Math.max(1, Math.floor((h - 3) / 3))).forEach((r, i) => {
     const yy = y + 4 + i * 3, sel = i === 0;
-    if (sel) { g.fill(x + 1, yy, w - 2, 2, C.slab3); g.put(x + 1, yy, "▍", { fg: C.ac, bg: C.slab3 }); g.put(x + 1, yy + 1, "▍", { fg: C.ac, bg: C.slab3 }); }
+    if (sel) { g.put(x + 1, yy, "▍", { fg: C.ac }); g.put(x + 1, yy + 1, "▍", { fg: C.ac }); }
     const when = relTime(r.at, m.now);
     g.puts(c0, yy, [S(truncate(r.title, w - 8 - textWidth(when)), sel ? C.t1 : C.t2)]);
     g.put(x + w - 3 - textWidth(when), yy, when, { fg: sel ? C.t3 : C.t4 });
@@ -118,7 +117,7 @@ function drawProject(g: Grid, m: ScreenModel, x: number, y: number, w: number, h
   const p = m.project;
   cardTitle(g, x, y, w, "这个项目", p ? truncate(p.name, 18) : "");
   const c1 = x + 3; let yy = y + 4;
-  const maxY = y + h - 1;
+  const maxY = y + h - 2; // 最后一行留给小家伙的头顶
   if (!p) { g.puts(c1, yy, [S("正在读取项目信息…", C.t4)]); return; }
   const top = p.langs[0];
   const stack = p.stack.slice(0, 3);
@@ -133,7 +132,7 @@ function drawProject(g: Grid, m: ScreenModel, x: number, y: number, w: number, h
   const lines = p.lines >= 10000 ? `${(p.lines / 10000).toFixed(1)} 万行` : `${p.lines} 行`;
   const rows: [string, string][][] = [
     [[String(p.files) + (p.partial ? "+" : ""), C.t1], [` 个文件 · ${lines}`, C.t3]],
-    p.isGit ? [[String(p.dirty ?? 0), C.t1], [" 处未提交改动", C.t3], ...(p.branch ? [[`   ⎇ ${p.branch}${p.ahead ? ` ↑${p.ahead}` : ""}`, C.t4] as [string, string]] : [])] : [["不是 git 仓库", C.t3]],
+    p.isGit ? [[String(p.dirty ?? 0), C.t1], [" 处未提交改动", C.t3], ...(p.branch ? [[`   ${p.branch}${p.ahead ? ` ↑${p.ahead}` : ""}`, C.t4] as [string, string]] : [])] : [["不是 git 仓库", C.t3]],
     p.lastCommit ? [["最近提交 ", C.t3], [relTime(p.lastCommit.at, m.now), C.t2], ["  " + p.lastCommit.subject, C.t4]] : [["还没有提交", C.t3]],
     p.notes ? [[p.notes.file, C.t2], [" · ", C.t3], [String(p.notes.lines), C.t1], [" 行项目说明", C.t3]] : [["没有 AGENTS.md", C.t4], [" · 可写下项目约定", C.t4]],
   ];

@@ -9,7 +9,9 @@ import type { Entry, StepEntry, DiffLine, DoneSummary } from "../state.ts";
 import { outputProgress, testsPassed } from "../state.ts";
 import { S, spin, liveTitle, ratio } from "./common.ts";
 import type { ScreenModel } from "./model.ts";
+import { turnSummaryParts, turnSummaryWorthShowing, contextUsedOf, contextEstimated, fmtTokens, pctOf, CONTEXT_PART_LABEL, type TurnSummary, type ContextBreakdown, type ContextPartKey } from "@kite/protocol";
 import { sidebarWidth } from "./model.ts";
+import { commandRisk } from "../danger.ts";
 
 export interface Row {
   segs?: Seg[];
@@ -21,7 +23,7 @@ export interface Row {
   /** 命令输出小窗 */
   term?: "top" | "mid" | "bot";
   diff?: DiffLine;
-  live?: { title: string; age: number; secs: number };
+  live?: { title: string; age: number; secs: number; hint?: string };
 }
 
 const strip = (title: string) => title.replace(/^正在/, "");
@@ -81,8 +83,36 @@ export function buildRows(m: ScreenModel, width: number): Row[] {
         break;
       }
       case "notice": {
-        const lines = wrapSegs([S(e.text, e.level === "error" ? C.del : C.t3)], width - 4);
-        lines.forEach((l, k) => row([S(k ? "  " : e.level === "error" ? "✕ " : "· ", e.level === "error" ? C.del : C.t4), ...l]));
+        if (e.level === "error") {
+          // 报错：一个红 ✕ 打头，第一句（出了什么事）亮字，后面的建议（怎么办）灰字；不再整段红字，长了也好读
+          gap();
+          const cut = e.text.search(/[。！？；]|\.\s/);
+          const headText = cut > 0 && cut < e.text.length - 1 ? e.text.slice(0, cut + 1) : e.text;
+          const rest = headText.length < e.text.length ? e.text.slice(headText.length).trim() : "";
+          wrapSegs([S(headText, C.t1)], width - 4).forEach((l, k) => row([S(k ? "  " : "✕ ", C.del), ...l]));
+          if (rest) wrapSegs([S(rest, C.t3)], width - 6).forEach((l, k) => row([S(k ? "  " : "⎿ ", C.t4), ...l], { indent: 2 }));
+          row();
+          break;
+        }
+        // 键值清单（/status 之类）：一行“键\t值”，键灰、值亮，按显示宽度对齐
+        const kv = e.text.split("\n");
+        if (kv.length > 1 && kv.every((l) => !l || l.includes("\t"))) {
+          gap();
+          const kw = Math.max(...kv.map((l) => textWidth(l.split("\t")[0] ?? ""))) + 3;
+          kv.forEach((l) => {
+            if (!l) { row(); return; }
+            const [k, ...v] = l.split("\t");
+            const val = v.join("\t");
+            const pad = " ".repeat(Math.max(1, kw - textWidth(k!)));
+            const cmdList = k!.startsWith("/"); // /help：命令亮、说明灰；/status：键灰、值亮
+            const vs: Seg[] = val.startsWith("!") ? [S(val.slice(1), C.ac)] : [S(val, cmdList ? C.t3 : C.t1)];
+            wrapSegs(vs, Math.max(10, width - 4 - kw)).forEach((w2, j) => row([S(j ? " ".repeat(kw) : k! + pad, cmdList ? C.t1 : C.t3), ...w2], { indent: 2 }));
+          });
+          row();
+          break;
+        }
+        const lines = wrapSegs([S(e.text, C.t3)], width - 4);
+        lines.forEach((l, k) => row([S(k ? "  " : "· ", C.t4), ...l]));
         break;
       }
       case "plan": {
@@ -109,6 +139,9 @@ export function buildRows(m: ScreenModel, width: number): Row[] {
         break;
       }
       case "done": doneRows(row, e, m, i === lastIdx); break;
+      case "context": gap(); contextRows(row, e.breakdown, width); row(); break;
+      // 恢复的旧回合：回合尾一行（回答后面已空过一行，这里不再补 gap）
+      case "tail": row(turnTailSegs(e.summary)); row(); break;
       case "step": {
         // 探索组：连续的读/搜步骤收成一组
         if (e.stepKind === "read" || e.stepKind === "search") {
@@ -150,16 +183,19 @@ function thinkRows(row: (s?: Seg[], o?: Omit<Row, "segs">) => void, e: StepEntry
   const { now } = m;
   const lines = e.thought.filter((l) => l.trim());
   if (!e.done) {
-    row([], { live: { title: e.title || "正在思考", age: (now - e.titleAt) / 1000, secs: (now - e.startedAt) / 1000 } });
-    const shown = lines.slice(-4);
-    shown.forEach((l, j) => {
-      const age = shown.length - 1 - j; // 越旧越暗
-      const fg = age === 0 ? C.t3 : age === 1 ? mix(C.t3, C.t4, 0.6) : C.t4;
-      row([S("│ ", C.t4), S(truncate(l, width - 8), fg)], { indent: 2 });
-    });
+    // 进行中：一行会变的短标题（内核把每行思考浓缩成的那句）+ 下面淡淡露最近两行原文；ctrl+o 展开看全部原文
+    row([], { live: { title: e.title || "正在思考", age: (now - e.titleAt) / 1000, secs: (now - e.startedAt) / 1000, ...(!m.detail && lines.length > 2 ? { hint: "ctrl+o 原文" } : {}) } });
+    if (m.detail) {
+      lines.forEach((l) => wrapSegs([S(l, C.t3)], width - 6).forEach((w2, k) => row([S(k ? "  " : "│ ", C.t4), ...w2], { indent: 2 })));
+      return;
+    }
+    const shown = lines.slice(-2);
+    shown.forEach((l, j) => row([S("│ ", C.t4), S(truncate(l, width - 8), j === shown.length - 1 ? C.t3 : C.t4)], { indent: 2 }));
     return;
   }
-  const last = lines[lines.length - 1] ?? "";
+  // 收起后的一行：思考过程中最后那个短标题（内核把每行思考浓缩成的那句），没有才退回最后一行原文
+  const t = e.title && !/^(正在思考|连接中断)/.test(e.title) ? e.title : "";
+  const last = t || (lines[lines.length - 1] ?? "");
   const secs = (e.done.durationMs / 1000).toFixed(1);
   if (!m.detail) {
     const head: Seg[] = [S("✻ ", C.t3), S(`思考 ${secs}s`, C.t3)];
@@ -221,7 +257,11 @@ function runRows(row: (s?: Seg[], o?: Omit<Row, "segs">) => void, e: StepEntry, 
   const waiting = !e.done && !!s.approval && !e.out;
   const out = e.out ?? { lines: [], partial: "" };
   const all = [...out.lines, ...(out.partial ? [out.partial] : [])];
-  if (waiting) { row([S("◆", C.ac), S(" 等你确认  ", C.ac), S("运行 ", C.t2), S(cmd, C.t1)]); return; }
+  if (waiting) {
+    const danger = commandRisk(s.approval?.command ?? cmd, s.cwd)?.level === "danger";
+    row([S("◆", C.ac), S(" 等你确认  ", C.ac), ...(danger ? [S("危险  ", C.ac, { b: true })] : []), S("运行 ", C.t2), S(truncate(cmd, Math.max(16, width - 24)), C.t1)]);
+    return;
+  }
   if (!e.done) {
     row([], { live: { title: "运行 " + cmd, age: (now - e.titleAt) / 1000, secs: (now - e.startedAt) / 1000 } });
     const tail = out.lines.filter((l) => l.trim()).slice(m.detail ? -12 : -4);
@@ -283,7 +323,45 @@ function doneRows(row: (s?: Seg[], o?: Omit<Row, "segs">) => void, e: DoneSummar
   }
   row([], { slab: "top", done: a });
   row(segs, { slab: "mid", done: a });
+  if (e.summary && turnSummaryWorthShowing(e.summary)) row(turnTailSegs(e.summary), { slab: "mid", done: a });
   row([], { slab: "bot", done: a });
+}
+
+/** /context 分段：一条按比例着色的格子条 + 每段一行（灰阶分层；快到自动压缩线才用点缀橙） */
+const CTX_COLOR: Record<ContextPartKey, string> = { system: C.t2, tools: "#85858f", agents: "#5c5c66", history: C.t1, summary: "#44444d" };
+export function contextRows(row: (s?: Seg[], o?: Omit<Row, "segs">) => void, b: ContextBreakdown, width: number) {
+  const used = contextUsedOf(b), free = Math.max(0, b.limit - used);
+  const hot = b.limit > 0 && used / b.limit >= 0.8;
+  row([S("●", hot ? C.ac : C.t1), S(" 上下文", C.t1, { b: true }), S(`  ${fmtTokens(used)} / ${fmtTokens(b.limit)}`, hot ? C.ac : C.t2), S(`（${pctOf(used, b.limit)}）`, C.t3), S(b.measured !== undefined ? "  已用取上一次请求的真实值" : "  估算", C.t4)]);
+  const W = Math.max(10, Math.min(56, width - 8));
+  const bar: Seg[] = [];
+  let usedCells = 0;
+  for (const p of b.parts) {
+    const n = b.limit > 0 ? Math.min(W - usedCells, Math.max(p.tokens > 0 ? 1 : 0, Math.round((p.tokens / b.limit) * W))) : 0;
+    if (n > 0) { bar.push(S("█".repeat(n), CTX_COLOR[p.key])); usedCells += n; }
+  }
+  if (W - usedCells > 0) bar.push(S("·".repeat(W - usedCells), C.t5));
+  row(bar, { indent: 2 });
+  const lw = Math.max(...b.parts.map((p) => textWidth(CONTEXT_PART_LABEL[p.key])), 4);
+  const line = (dot: Seg, label: string, tokens: number) =>
+    row([dot, S(" " + label + " ".repeat(Math.max(0, lw - textWidth(label))), C.t2), S(fmtTokens(tokens).padStart(8), C.t1), S(pctOf(tokens, b.limit).padStart(8), C.t3)], { indent: 2 });
+  for (const p of b.parts) line(S("■", CTX_COLOR[p.key]), CONTEXT_PART_LABEL[p.key], p.tokens);
+  line(S("·", C.t4), "剩余", free);
+  const est = contextEstimated(b);
+  if (b.measured !== undefined && Math.abs(b.measured - est) > Math.max(2000, b.measured * 0.25))
+    wrapSegs([S(`分段按字数估算（合计 ${fmtTokens(est)}），和真实值有出入属正常`, C.t4)], width - 6).forEach((l) => row(l, { indent: 2 }));
+  if (b.note) wrapSegs([S(b.note, C.t4)], width - 6).forEach((l) => row(l, { indent: 2 }));
+}
+
+/** 回合尾一行（同桌面措辞）：读 3 · 改 2 · ✓ 已验证 · 12s；未验证/没过用点缀橙，其余灰 */
+export function turnTailSegs(sum: TurnSummary): Seg[] {
+  const segs: Seg[] = [S("   ", C.t3)];
+  turnSummaryParts(sum).forEach((p, i) => {
+    if (i) segs.push(S("  ·  ", C.t4));
+    if (p.key === "verify") segs.push(S(p.tone === "ok" ? "✓ " : "! ", p.tone === "ok" ? C.t2 : C.ac), S(p.text, p.tone === "ok" ? C.t2 : C.ac, p.tone === "ok" ? undefined : { b: true }));
+    else segs.push(S(p.text, C.t3));
+  });
+  return segs;
 }
 
 /** 把行画进对话区（x0..x0+w），从 yBottom 往上贴底；放不下的旧行滚出去（scroll 往回翻） */
@@ -335,7 +413,8 @@ export function renderRows(g: Grid, R: Row[], x0: number, yTop: number, yBottom:
     if (r.live) {
       g.put(x, y, spin(m.t), { fg: C.ac });
       const ex = liveTitle(g, x + 2, y, r.live.title, Math.max(0, r.live.age), m.t, x0 + w - 10);
-      g.put(ex + 2, y, r.live.secs.toFixed(1) + "s", { fg: C.t4 });
+      const sx = g.put(ex + 2, y, r.live.secs.toFixed(1) + "s", { fg: C.t4 });
+      if (r.live.hint) g.put(sx + 3, y, r.live.hint, { fg: C.t4 }, x0 + w);
       continue;
     }
     g.puts(x, y, r.segs ?? [], x0 + w);

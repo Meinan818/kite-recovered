@@ -17,7 +17,8 @@ export class FrameWriter {
     for (let y = 0; y < lines.length; y++) {
       const l = lines[y]!;
       if (this.last[y] === l) continue;
-      buf += `\x1b[${y + 1};1H\x1b[0m${l}\x1b[0m\x1b[K`;
+      // 清行尾放在复位之前：行尾若留了“底色已打开”（涂底模式），就按那个底色清；否则就是默认底色
+      buf += `\x1b[${y + 1};1H\x1b[0m${l}\x1b[K\x1b[0m`;
       n++;
     }
     if (n) this.out.write("\x1b[?2026h\x1b[?25l" + buf + "\x1b[?2026l");

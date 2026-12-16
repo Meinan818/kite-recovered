@@ -150,7 +150,9 @@ export type Command =
    * turnIndex 是回合序号（0 起，用户原话开的回合；合成注入不算），缺席 = 整段复制。
    * 成功时 handle 返回新 sessionId；回合越界/原会话忙时发 error notice 并返回 undefined。
    */
-  | { type: "session.fork"; sessionId: string; turnIndex?: number };
+  | { type: "session.fork"; sessionId: string; turnIndex?: number }
+  /** 上下文分段（/context）：内核回一条 context.breakdown（只读，不改会话） */
+  | { type: "session.context"; sessionId: string };
 
 /** 子 agent 模式：explore 只读探索（读/搜/网页），general 通用（可改文件、跑命令，沿用主会话权限） */
 export type AgentMode = "explore" | "general";
@@ -172,8 +174,9 @@ export type KiteEvent = Base & (
    * 恢复存盘会话时合成的历史回放（只在 restore 时发一次，进事件日志，断线补发照旧）：
    * 每回合只带用户原话 + 最终回答，中间工具过程不重放。前端据此把旧对话摆回屏幕；
    * 不认识它的旧前端忽略即可（CLI 自己按存盘历史重画，也忽略它，不重复）。
+   * 只带最近一页：before = 更早还有几个回合（缺席 = 0，已是全部），前端往上翻再按页拉 GET /api/history。
    */
-  | { type: "session.history"; turns: { user?: string; answer: string }[] }
+  | { type: "session.history"; turns: { user?: string; answer: string; /** 该回合的回合尾一行（随会话存盘；旧会话没有） */ summary?: TurnSummary }[]; before?: number }
   /** 本会话是分叉出来的（只在 fork 时发一次，进事件日志）：来源会话 + 回合序号 + 新标题 */
   | { type: "session.forked"; fromSessionId: string; turnIndex?: number; title: string }
   /** 目标状态变化（设/暂停/恢复/完成/停滞/清除）；清除时 goal 缺席。每开一个续跑回合也会发（rounds 递增） */
@@ -221,7 +224,8 @@ export type KiteEvent = Base & (
       totals?: UsageTotals;
       /** 本回合累计：回合开始清零；子 agent 在回合外完成时按记账时刻归入当时回合 */
       turnTotals?: UsageTotals }
-  | { type: "turn.finished"; turnId: string; reason: "done" | "interrupted" | "error"; error?: string }
+  /** summary：回合尾一行（读几处 · 改几个 · 验证没验证 · 用时），见 turn-summary.ts；旧内核不带 */
+  | { type: "turn.finished"; turnId: string; reason: "done" | "interrupted" | "error"; error?: string; summary?: TurnSummary }
   /**
    * 后台子 agent（发在主会话上）：主 agent 调 spawn_agent 后立即继续，子 agent 在子会话 childSessionId 里跑。
    * 前端可只画一张“子 agent 卡片”，想看细节就另外订阅 childSessionId 的事件流。
@@ -232,6 +236,8 @@ export type KiteEvent = Base & (
   | { type: "agent.finished"; agentId: string; status: Exclude<AgentStatus, "running">; summary: string; durationMs: number }
   /** 检查点清单（新到旧）：checkpoint.list / create / rewind 后发，前端据此画列表 */
   | { type: "checkpoints.updated"; checkpoints: CheckpointInfo[] }
+  /** session.context 的回答：上下文各段占多少（见 context-breakdown.ts） */
+  | { type: "context.breakdown"; breakdown: ContextBreakdown }
   /** 倒带完成：恢复/删除/保留计数 + 历史怎么处理的（截断 / 恢复快照 / 分支不一致重置） */
   | { type: "checkpoint.rewound"; checkpointId: string; safetyCheckpointId?: string; restored: number; deleted: number; kept: number; history: "truncated" | "restored" | "reset" }
 );
@@ -302,3 +308,7 @@ export type KiteEventType = KiteEvent["type"];
  */
 export interface Goal { goalId: string; title: string; status: "active" | "paused" | "done"; sessionIds: string[] }
 export * from "./items.ts";
+export * from "./turn-summary.ts";
+export * from "./context-breakdown.ts";
+import type { ContextBreakdown } from "./context-breakdown.ts";
+import type { TurnSummary } from "./turn-summary.ts";

@@ -5,6 +5,7 @@ export {
   type HookEvent, type HookHandler, type LoadedHook, type HookSet, type HookAggregate, type HookVerdict, type HookRunResult,
 } from "./hooks.ts";
 export { EvidenceTracker, isVerificationCommand, type Verification } from "./evidence.ts";
+export { HISTORY_PAGE, HISTORY_PAGE_MAX, pageOf, historyEvent, recordTurnSummary, turnSummaryOf, type HistoryTurn, type HistoryPage } from "./history.ts";
 export { forkMessages, forkTitleOf, isTurnStartMessage, turnStartIndexes } from "./fork.ts";
 export { runTurn, needsApproval, kindOf, MAX_TOOL_RESULT_CHARS, type TurnDeps, type Draft, type TurnOutcome } from "./agent.ts";
 export {
@@ -18,6 +19,8 @@ export {
   isProtectedPath, writeTargets,
 } from "./sandbox.ts";
 export { ChangeTracker } from "./changes.ts";
+export { TurnFacts, readKeyOf } from "./turn-facts.ts";
+export { contextBreakdown, IMAGE_TOKENS, type ContextInput } from "./context.ts";
 export { CheckpointManager, DEFAULT_CHECKPOINT_LIMITS, type CheckpointLimits, type CheckpointManifest, type RewindOutcome } from "./checkpoint.ts";
 export { newSession, type Session } from "./session.ts";
 export { systemPrompt, describePermission, describeShell, FIXED_PROMPT, permissionDeltaText, renderAppendixDelta, type SystemPromptOptions } from "./prompt.ts";
@@ -32,7 +35,8 @@ export {
   type DeltaKind, type PendingDelta, type Warmth, type AdvisorInput, type AdvisorDecision,
   type FrozenSnapshot, type CacheLedgerEntry,
 } from "./cache.ts";
-export { SessionStore, cleanSessionTitle, titleOf, type SessionSnapshot } from "./store.ts";
+export { SessionStore, cleanSessionTitle, titleOf, metaOf, type SessionSnapshot, type SessionMeta } from "./store.ts";
+export { agentsMdFiles, loadAgentsMd, AGENTS_MD_LIMIT } from "./agents-md.ts";
 export { planTool, normalizePlan, thoughtTitle, latestThoughtTitle, PLAN_TOOL, planBlockReason, enterPlan, leavePlan, rejectPlan, markPlanProposed, inheritPlan } from "./plan.ts";
 export { readImages, isImagePath, MAX_IMAGE_BYTES } from "./images.ts";
 export { agentTools, childPrompt, describeAgent, SPAWN_AGENT, WAIT_AGENT, MAX_RUNNING_AGENTS, type AgentRecord, type AgentHost } from "./subagents.ts";

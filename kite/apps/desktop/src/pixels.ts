@@ -179,3 +179,8 @@ export function drawVial(x: CanvasRenderingContext2D, W0: number, H0: number, t:
   x.fillStyle = gl; x.fillRect(0, lvl - 8, W0, 16);
 }
 
+
+/** 空状态插画：一只 4 倍像素的大螃蟹（52×32，画布 52×36 留 4px 底边），设置搜索无结果、命令面板无结果等处用 */
+export function drawCrabArt(x: CanvasRenderingContext2D): void {
+  drawGrid(x, g(CRAB, "idle"), 0, 0, 4, CRAB_MAP);
+}

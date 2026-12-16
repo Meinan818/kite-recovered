@@ -5,7 +5,7 @@
  * v2 新增：计划（plan）、命令实时输出（out）、输出速度流水（flow，画速度图用）、
  * 本回合工具调用计数（turn）、回合完成汇总条（done 条目）、带行号的 diff。
  */
-import { normalizeEffort, normalizeSessionMode, normalizeSandboxMode, type KiteEvent, StepKind, FileChange, ModelRef, Effort, PermissionMode, PlanItem, SessionMode, UsageTotals, SandboxMode } from "@kite/protocol";
+import { normalizeEffort, normalizeTurnSummary, turnSummaryWorthShowing, normalizeContextBreakdown, type TurnSummary, type ContextBreakdown, normalizeSessionMode, normalizeSandboxMode, type KiteEvent, StepKind, FileChange, ModelRef, Effort, PermissionMode, PlanItem, SessionMode, UsageTotals, SandboxMode } from "@kite/protocol";
 import { normalizeGoal, normalizeQueued, type GoalInfo } from "./extras.ts";
 import { isTurnStartMessage } from "@kite/core";
 
@@ -50,6 +50,8 @@ export interface DoneSummary {
   /** 从命令输出里认出的“N 项测试通过” */
   tests?: number;
   tools: number;
+  /** 内核带的回合尾一行（读/改/验证/用时）；旧内核不带 */
+  summary?: TurnSummary;
 }
 
 export type Entry =
@@ -59,12 +61,18 @@ export type Entry =
   | { kind: "notice"; level: "info" | "error"; text: string }
   /** 计划第一次出现的位置：对话流里整块列一次，之后只在侧栏推进 */
   | { kind: "plan" }
+  /** /context：上下文各段占多少（内核 context.breakdown） */
+  | { kind: "context"; breakdown: ContextBreakdown }
+  /** 恢复的旧回合：存盘带回来的回合尾一行（读/改/验证/用时），跟在该回合回答后面 */
+  | { kind: "tail"; summary: TurnSummary }
   | DoneSummary;
 
 export interface ToolCounts { read: number; search: number; edit: number; run: number }
 
 export interface UiState {
   sessionId?: string;
+  /** 发过 /context、等内核回 context.breakdown（共享内核里别的界面要的分段不刷到这里） */
+  contextWanted?: boolean;
   /** 后台子 agent 的标题（agentId → 标题），完成提示用 */
   agentTitles?: Record<string, string>;
   cwd: string;
@@ -95,6 +103,8 @@ export interface UiState {
   lastSeq: number;
   /** 本回合结束的时刻（小家伙“跳起庆祝”动画用） */
   finishedAt?: number;
+  /** 上一回合怎么结束的（状态行：全部完成 / 出错停下 / 已中断） */
+  lastEnd?: "done" | "interrupted" | "error";
   /** 当前计划 */
   plan: PlanItem[];
   /** 流式输出流水：每段思考/回答文字估成 token 数，按时刻记下（速度图 = 单位时间的 token） */
@@ -253,18 +263,29 @@ export function sessionTitle(text: string): string {
 }
 
 /** 界面自己要说的话（斜杠命令的结果、帮助），不经过内核 */
+/** /context 发出：等内核回分段 */
+export const wantContext = (s: UiState): UiState => ({ ...s, contextWanted: true });
+
 export function addNotice(s: UiState, text: string, level: "info" | "error" = "info"): UiState {
   return { ...s, entries: [...s.entries, { kind: "notice", level, text }] };
 }
 
 /** 恢复上次会话：把存盘历史里的“用户的话”和“最终回答”摆回屏幕（中间的工具过程不重放） */
-export function restoreEntries(s: UiState, messages: { role: string; content?: string; toolCalls?: unknown[] }[]): UiState {
+export function restoreEntries(s: UiState, messages: { role: string; content?: string; toolCalls?: unknown[]; turnSummary?: unknown }[]): UiState {
   const entries: Entry[] = [];
+  // 回合尾一行存在回合开头那条用户原话上（core recordTurnSummary），等这一回合的回答都摆完再放
+  let tail: TurnSummary | undefined;
+  const flush = () => { if (tail && turnSummaryWorthShowing(tail)) entries.push({ kind: "tail", summary: tail }); tail = undefined; };
   messages.forEach((m, i) => {
     // 合成注入（system-reminder/改向/摘要）不是用户原话，不上屏（与 fork/history 回放同口径）
-    if (m.role === "user" && m.content && isTurnStartMessage(m as never)) entries.push({ kind: "user", text: m.content });
+    if (m.role === "user" && m.content && isTurnStartMessage(m as never)) {
+      flush();
+      entries.push({ kind: "user", text: m.content });
+      tail = normalizeTurnSummary(m.turnSummary);
+    }
     else if (m.role === "assistant" && m.content && !m.toolCalls?.length) entries.push({ kind: "answer", turnId: `restored-${i}`, text: m.content });
   });
+  flush();
   const n = messages.filter((m) => isTurnStartMessage(m as never)).length;
   entries.push({ kind: "notice", level: "info", text: `已恢复上次会话（${n} 轮对话），接着聊吧` });
   const firstUser = messages.find((m) => m.role === "user" && m.content && isTurnStartMessage(m as never));
@@ -431,6 +452,7 @@ export function reduce(s: UiState, e: KiteEvent): UiState {
       // 回合结束：任何还没收尾的步骤一律收掉（被中断/出错时），并清掉未决审批
       const entries: Entry[] = s.entries.map((x) => (x.kind === "step" && !x.done ? { ...x, done: { summary: e.reason === "interrupted" ? "已中断" : "未完成", ok: false, durationMs: e.at - x.startedAt } } : x));
       if (e.reason === "error" && e.error) entries.push({ kind: "notice", level: "error", text: e.error });
+      const sum = normalizeTurnSummary(e.summary);
       if (e.reason === "done" && s.turn) {
         // 完成汇总条：用时、改动、从命令输出认出的测试数、工具调用次数
         let tests: number | undefined;
@@ -440,9 +462,15 @@ export function reduce(s: UiState, e: KiteEvent): UiState {
           kind: "done", ok: true, durationMs: e.at - s.turn.startedAt, files: s.changes.length,
           added: s.changes.reduce((n, c) => n + c.added, 0), removed: s.changes.reduce((n, c) => n + c.removed, 0),
           ...(tests !== undefined ? { tests } : {}), tools: t.read + t.search + t.edit + t.run,
+          ...(sum ? { summary: sum } : {}),
         });
       }
-      return { ...s, entries, busy: false, approval: undefined, finishedAt: e.at };
+      return { ...s, entries, busy: false, approval: undefined, finishedAt: e.at, lastEnd: e.reason };
+    }
+    case "context.breakdown": {
+      if (!s.contextWanted) return s;
+      const b = normalizeContextBreakdown(e.breakdown);
+      return { ...s, contextWanted: false, entries: b ? [...s.entries, { kind: "context", breakdown: b }] : s.entries };
     }
     // 后台子 agent：先用一行提示表示（完整卡片留给后续界面）
     case "agent.started":

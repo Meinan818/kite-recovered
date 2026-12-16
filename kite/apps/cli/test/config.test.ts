@@ -126,22 +126,33 @@ test("可用模型只算有 key 的服务；默认模型没 key 时不给界面"
   assert.deepEqual(local.usableDefault, { provider: "ollama", model: "q" });
 });
 
-test("网页版存 key：写进 config.json（0600），保留其它服务，没默认时设默认", async () => {
+test("网页版存 key：明文不进 config.json（只记 apiKeyEnv，key 进 keystore），保留其它服务，没默认时设默认", async () => {
   const { saveKeyToConfigFile } = await import("../src/config.ts");
   const { readFileSync, statSync } = await import("node:fs");
   const dir = mkdtempSync(join(tmpdir(), "kite-key-"));
   const file = join(dir, "config.json");
-  writeFileSync(file, JSON.stringify({ providers: { relay: { baseUrl: "http://x/v1", models: ["g"] } }, mcpServers: { a: { command: "x" } } }));
-  saveKeyToConfigFile(file, "deepseek", "  sk-abc ");
-  const cfg = JSON.parse(readFileSync(file, "utf8"));
-  assert.equal(cfg.providers.deepseek.apiKey, "sk-abc");
+  writeFileSync(file, JSON.stringify({ providers: { relay: { baseUrl: "http://x/v1", models: ["g"] }, deepseek: { apiKey: "sk-old-plain" } }, mcpServers: { a: { command: "x" } } }));
+  // 假平台：没有系统密钥库 → 退回单独文件（真 DPAPI 在 keystore.test.ts 的 Windows 用例里）
+  const ks = { home: dir, platform: "linux" as const, run: () => ({ status: 1, stdout: "" }) };
+  const { scheme } = saveKeyToConfigFile(file, "deepseek", "  sk-abc ", ks);
+  assert.equal(scheme, "file");
+  const raw = readFileSync(file, "utf8");
+  const cfg = JSON.parse(raw);
+  assert.ok(!raw.includes("sk-abc") && !raw.includes("sk-old-plain"), "config.json 里没有明文 key（原来的明文也删了）");
+  assert.equal(cfg.providers.deepseek.apiKeyEnv, "KITE_SECRET_DEEPSEEK");
   assert.equal(cfg.providers.deepseek.preset, "deepseek");
   assert.ok(cfg.providers.relay, "其它服务保留");
   assert.ok(cfg.mcpServers.a, "MCP 配置保留");
   assert.equal(cfg.default, "deepseek/deepseek-flash");
   if (process.platform !== "win32") assert.equal(statSync(file).mode & 0o777, 0o600);
-  assert.throws(() => saveKeyToConfigFile(file, "deepseek", " "), /不能为空/);
-  const r = resolveConfig(loadConfigFile(file), {});
+  assert.throws(() => saveKeyToConfigFile(file, "deepseek", " ", ks), /不能为空/);
+  assert.ok(!resolveConfig(loadConfigFile(file), {}).usable.some((m) => m.provider === "deepseek"), "不读 keystore 就没有 key");
+  const { withStoredKeys } = await import("../src/config.ts");
+  const env = {};
+  const filled = withStoredKeys(loadConfigFile(file), env, ks);
+  assert.equal(filled.KITE_SECRET_DEEPSEEK, "sk-abc");
+  assert.deepEqual(env, {}, "填的是副本，不动传进来的环境变量（免得漏给工具子进程）");
+  const r = resolveConfig(loadConfigFile(file), filled);
   assert.ok(r.usable.some((m) => m.provider === "deepseek"));
 });
 

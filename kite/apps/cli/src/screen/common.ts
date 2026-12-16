@@ -88,10 +88,10 @@ export function avgSpeed(s: UiState): number | undefined {
 export const fmtK = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(Math.round(n)));
 export const fmtLimit = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
 
-/** 分支一段：⎇ main ↑2 */
+/** 分支一段：main ↑2（不用 ⎇：Windows Terminal 默认字体 Cascadia Mono / Consolas 里没有这个字，会成方框） */
 export function branchSegs(p?: ProjectInfo): Seg[] {
   if (!p?.branch) return [];
-  return [S("⎇ ", C.t3), S(p.branch, C.t2), ...(p.ahead ? [S(` ↑${p.ahead}`, C.t4)] : [])];
+  return [S(p.branch, C.t2), ...(p.ahead ? [S(` ↑${p.ahead}`, C.t3)] : [])];
 }
 
 export const segsWidth = (segs: readonly Seg[]) => segs.reduce((n, [t]) => n + [...t].reduce((m, ch) => m + charWidth(ch), 0), 0);

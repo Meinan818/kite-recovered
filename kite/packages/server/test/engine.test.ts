@@ -14,7 +14,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AddressInfo } from "node:net";
 import type { Provider } from "@kite/providers";
-import { Kernel, missingProviderText } from "@kite/core";
+import { Kernel, missingProviderText, turnSummaryOf, historyTurnsOf } from "@kite/core";
 import { ItemMapper, type Command, type KiteEvent, type ItemNotification } from "@kite/protocol";
 import { createServer, EngineRouter, codexConnector, probeCodex, displayCommand, diffStats } from "../src/index.ts";
 
@@ -97,7 +97,23 @@ test("Codex 正常一轮：思考 → 命令 → 审批 → 输出 → 回答 �
     assert.ok(usage && usage.type === "usage" && usage.inputTokens === 1200 && usage.cachedTokens === 900 && Math.abs(usage.cacheHitRate - 0.75) < 1e-9);
     const done = mine.find((e) => e.type === "turn.finished");
     assert.ok(done && done.type === "turn.finished" && done.reason === "done", JSON.stringify(done));
+    // 回合尾一行：ls 算看了一处（commandActions listFiles），没改文件 → 不用验证
+    assert.ok(done.summary, "Codex 引擎也带 summary");
+    assert.equal(done.summary.reads, 1); assert.equal(done.summary.edits, 0); assert.equal(done.summary.verification, "none");
+    assert.ok(done.summary.durationMs >= 0);
+    // 回合尾随会话存盘：记在这回合的用户原话上，回放（session.history / 分页）带得回来
+    const saved = router.snapshot(id).messages;
+    assert.deepEqual(turnSummaryOf(saved.find((m) => m.role === "user")!), done.summary);
+    assert.deepEqual(historyTurnsOf(saved).at(-1)!.summary, done.summary);
     assert.ok(types.indexOf("turn.started") < types.indexOf("approval.request") && types.indexOf("approval.request") < types.indexOf("turn.finished"));
+    // /context：Codex 只给对话历史一段 + 说明，已用取 Codex 上报的真实值
+    await router.handle({ type: "session.context", sessionId: id });
+    const cb = events.find((e) => e.type === "context.breakdown" && e.sessionId === id);
+    assert.ok(cb && cb.type === "context.breakdown");
+    assert.deepEqual(cb.breakdown.parts.map((p) => p.key), ["history"]);
+    assert.ok(cb.breakdown.parts[0]!.tokens > 0);
+    assert.ok((cb.breakdown.measured ?? 0) > 0 && cb.breakdown.limit > 0);
+    assert.match(cb.breakdown.note ?? "", /Codex/);
     // 存盘：引擎与线程 id 跟着走，历史有一问一答
     const snap = router.snapshot(id);
     assert.equal(snap.engine, "codex");
@@ -117,6 +133,9 @@ test("Codex：改文件 → changes.updated + 带统计的步骤；拒绝命令�
     const ch = events.find((e) => e.type === "changes.updated" && e.sessionId === id);
     assert.ok(ch && ch.type === "changes.updated" && ch.files[0]?.path === "hello.txt" && ch.files[0].added === 2);
     assert.ok(events.some((e) => e.type === "step.finished" && e.sessionId === id && e.summary === "修改了 hello.txt" && e.stats?.added === 2));
+    const fin1 = events.find((e) => e.type === "turn.finished" && e.sessionId === id);
+    // 改了 hello.txt（文本文件不要求验证）
+    assert.ok(fin1 && fin1.type === "turn.finished" && fin1.summary?.edits === 1 && fin1.summary.verification === "none", JSON.stringify(fin1));
 
     const n = events.length;
     autoApprove(router, false);
@@ -126,7 +145,10 @@ test("Codex：改文件 → changes.updated + 带统计的步骤；拒绝命令�
     assert.ok(later.some((e) => e.type === "step.finished" && e.summary === "已拒绝" && !e.ok));
     const ans = later.filter((e) => e.type === "answer.delta").map((e) => (e as { text: string }).text).join("");
     assert.match(ans, /不执行/);
-    assert.ok(later.some((e) => e.type === "turn.finished" && e.reason === "done"));
+    const fin2 = later.find((e) => e.type === "turn.finished");
+    assert.ok(fin2 && fin2.type === "turn.finished" && fin2.reason === "done");
+    // 被拒的命令不算看过；新回合账本从零开始
+    assert.equal(fin2.summary?.reads, 0); assert.equal(fin2.summary?.edits, 0);
   } finally { await cleanup(); }
 });
 

@@ -13,13 +13,15 @@ import { Icon, Canvas } from "./ui.tsx";
 import { layers } from "./overlay.ts";
 import { usePresence } from "./Menu.tsx";
 import { Toggle, Seg, Dropdown, Btn, Keys } from "./controls.tsx";
-import { SECTIONS, ROWS, SHORTCUTS, KITE_VERSION, searchSettings, highlight, sectionLabel, engineNote, codexWhereNote, type SectionId, type RowMeta, type UiPrefs, type ModelRef, type EngineStatusView } from "./settingsModel.ts";
-import { ACCESS_INFO, ACCESS_ORDER, type Access } from "./access.ts";
+import { SECTIONS, ROWS, SHORTCUTS, KITE_VERSION, searchSettings, highlight, sectionLabel, sectionLede, SEARCH_SUGGEST, engineNote, codexWhereNote, defaultModelNote, type DefaultModelTarget, type SectionId, type RowMeta, type UiPrefs, type ModelRef, type EngineStatusView } from "./settingsModel.ts";
+import { ACCESS_INFO, ACCESS_ORDER, ACCESS_ICON, type Access } from "./access.ts";
 import { QuickKey } from "./ModelService.tsx";
 import { ProviderManager, CREDITS } from "./Setup.tsx";
 import { drawMiniPreview, MINI_PREVIEW } from "./PetSettings.tsx";
 import type { PetPrefs } from "./pets.ts";
 import type { ThemeName } from "./theme.ts";
+import { EmptyArt } from "./empty.tsx";
+
 
 export interface SettingsProps {
   open: boolean;
@@ -37,6 +39,11 @@ export interface SettingsProps {
   models: { provider: string; model: string; name: string }[];
   defaultModel: ModelRef | undefined;
   base: string; token?: string | undefined; canSaveKey: boolean; onKeySaved: () => void;
+  /** 网页版：内核报的 key 存法说明（GET /api/models 的 keyStorage） */
+  keyStorage?: string | undefined;
+  /** 默认模型写到哪（settingsModel.ts defaultModelTarget）；选了新的交给 App 去写配置 */
+  defaultTarget?: DefaultModelTarget;
+  onDefaultModel?: (m: ModelRef) => void;
   /** Codex 是否起得来（设置页打开时自己问服务端 /api/engine，不用 App 传） */
   engineStatus?: EngineStatusView | undefined;
   /** 设置页内部：改完 Codex 位置后刷新上面的状态 */
@@ -135,7 +142,16 @@ export function Settings(p: SettingsProps) {
         {hits ? (
           <div className="kset-body" key={"q"}>
             <h1>搜索“{q.trim()}”</h1>
-            {!hits.rows.size && <div className="kset-empty">没有匹配的设置。试试“模型”“雪”“快捷键”。</div>}
+            {!hits.rows.size && (
+              <div className="kset-empty">
+                <EmptyArt className="kset-empty-art" />
+                <div className="kset-empty-t">没找到“{q.trim()}”相关的设置</div>
+                <div className="kset-empty-d">换个说法试试，或者点一个常用的：</div>
+                <div className="kset-sugs">
+                  {SEARCH_SUGGEST.map((w) => <button type="button" key={w} className="kset-sug" onClick={() => { setQ(w); search.current?.focus(); }}>{w}</button>)}
+                </div>
+              </div>
+            )}
             {SECTIONS.filter((s) => hits.sections.has(s.id)).map((s) => (
               <Section key={s.id} p={pe} rows={rowsOf(s.id)} q={q} title={s.label} onGo={() => { setQ(""); setSec(s.id); }} />
             ))}
@@ -143,6 +159,7 @@ export function Settings(p: SettingsProps) {
         ) : (
           <div className="kset-body" key={sec}>
             <h1>{sectionLabel(sec)}</h1>
+            <p className="kset-lede">{sectionLede(sec)}</p>
             <Section p={pe} rows={rowsOf(sec)} q="" />
           </div>
         )}
@@ -226,13 +243,13 @@ function control(id: string, p: SettingsProps): { ctl?: ReactNode; below?: React
       const cur = p.defaultModel ? p.defaultModel.provider + "/" + p.defaultModel.model : undefined;
       return {
         ctl: items.length
-          ? <Dropdown label="默认模型" width={280} items={items} value={cur} placeholder="跟随配置" onPick={(v) => { const m = p.models.find((x) => x.provider + "/" + x.model === v); if (m) setUi({ defaultModel: { provider: m.provider, model: m.model } }); }} />
+          ? <Dropdown label="默认模型" width={280} items={items} value={cur} placeholder="跟随配置" onPick={(v) => { const m = p.models.find((x) => x.provider + "/" + x.model === v); if (!m) return; if (p.onDefaultModel) p.onDefaultModel({ provider: m.provider, model: m.model }); else setUi({ defaultModel: { provider: m.provider, model: m.model } }); }} />
           : undefined,
-        note: items.length ? undefined : "还没有可用模型：先在下面填一个 API key。",
+        note: items.length ? defaultModelNote(p.defaultTarget ?? "local") : "还没有可用模型：先在下面填一个 API key。",
       };
     }
     case "apiKey":
-      return { below: <QuickKey base={p.base} token={p.token} canSaveKey={p.canSaveKey} empty={!p.models.length} onSaved={p.onKeySaved} /> };
+      return { below: <QuickKey base={p.base} token={p.token} canSaveKey={p.canSaveKey} keyStorage={p.keyStorage} empty={!p.models.length} onSaved={p.onKeySaved} /> };
     case "providers":
       return desktop()
         ? { below: <ProviderManager onDone={p.onClose} /> }
@@ -245,8 +262,9 @@ function control(id: string, p: SettingsProps): { ctl?: ReactNode; below?: React
           <div className="kacc" role="radiogroup" aria-label="权限">
             {ACCESS_ORDER.map((a) => (
               <button type="button" key={a} role="radio" aria-checked={a === p.access} disabled={!p.canSetAccess} className={"kacc-o" + (a === p.access ? " on" : "") + (a === "full" ? " risky" : "")} onClick={() => p.onAccess(a)}>
-                <span className="kacc-dot" />
+                <span className="kacc-ic"><Icon name={ACCESS_ICON[a]} size={16} color="currentColor" /></span>
                 <span className="kacc-tx"><b>{ACCESS_INFO[a].label}{a === "auto" ? "（默认）" : ""}</b><small>{ACCESS_INFO[a].desc}</small></span>
+                <span className="kacc-ck">{a === p.access && <Icon name="checkLine" size={14} color="currentColor" />}</span>
               </button>
             ))}
           </div>

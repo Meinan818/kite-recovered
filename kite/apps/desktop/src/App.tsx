@@ -9,36 +9,39 @@
  * （栏、浮层、审批卡）在操作后的一小段“动画窗口”里按帧推进，窗口结束就停（见 kick）。
  * 连续动画（呼吸点、光标闪、计时）全部交给 CSS（只动 transform / opacity）或各自的小组件，不碰整棵树。
  */
-import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import { lazy, startTransition, Suspense, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import type { CheckpointInfo, Command, Effort, KiteEvent } from "@kite/protocol";
 import { EFFORT_ORDER } from "@kite/assets";
 import { reduce, initial, usageLine, type State } from "./store.ts";
-import { DEFAULT_LAYOUT, LIMITS, clamp as clampW, parse, type Layout } from "./layout.ts";
+import { peekEarlyPreview, previewOf, takeEarlyOpen, type EarlyOpen, type OpenReply, type OpenResult } from "./early.ts";
+import { DEFAULT_LAYOUT, LIMITS, clamp as clampW, parse, squeezeOther, type Layout } from "./layout.ts";
 import { connect } from "./client.ts";
 import { demoScript, DEMO_PROMPT, DEMO_WORKSPACE, MODELS, modelName, type ModelInfo, type Timed, type DemoRun } from "./demo.ts";
 import { now, setVirtual } from "./clock.ts";
 import { Spring, eo, lerp, prog, spr, clamp, approvalPhase } from "./anim.ts";
 import { Icon, Canvas, Rich, prettyModel, PERMISSION_LABEL, basename } from "./ui.tsx";
+import { modelIcon } from "./icons.ts";
 import { Elapsed } from "./Elapsed.tsx";
 import { drawMeter, drawMini, drawLogo, drawCursor, drawVial } from "./pixels.ts";
 import { TurnList, InlineDiff, CODEX_NO_REVERT } from "./Thread.tsx";
+import { ContextPanel } from "./ContextPanel.tsx";
 import { Counts } from "./DiffCard.tsx";
 import { APPROVAL_OPTIONS, approvalRememberHint } from "./process.ts";
 import { Panel, type TabIx } from "./Panel.tsx";
 import { AUTOVERIFY_KEY, parseAutoVerify, shouldAutoVerify, verifySignature, looksLikeTestRun, type VerifyState } from "./sidebar.ts";
 import { Palette, type PalItem, type PalState } from "./Palette.tsx";
-import { PetStage } from "./PetStage.tsx";
 import { untilBeat } from "./beat.ts";
 import { liveAppend, setLiveGrow } from "./live.ts";
-import { Settings } from "./Settings.tsx";
-import { parseUiPrefs, serializeUiPrefs, UI_PREFS_KEY, DEFAULT_UI, enterAction, busyQueue, approvalKeyOwner, approvalDock, type UiPrefs, type SectionId } from "./settingsModel.ts";
+import { parseUiPrefs, serializeUiPrefs, UI_PREFS_KEY, DEFAULT_UI, defaultModelTarget, shownDefaultModel, dropUiDefault, enterAction, busyQueue, approvalKeyOwner, approvalDock, type UiPrefs, type SectionId } from "./settingsModel.ts";
 import { isComposingKey } from "./keys.ts";
 import { layers, routeKey, pushToast, type ToastItem } from "./overlay.ts";
 import { Menu, Dialog, usePresence, type MenuEntry } from "./Menu.tsx";
+import { FolderPicker, demoLister, serverLister } from "./FolderPicker.tsx";
 import { Toasts } from "./Toast.tsx";
 import { openSessionUrl, switchProjectUrl, stripSetupParam, sessionCreateCommand, forkSessionBody, pickModel as chooseModel, urlModel, parseLastModel } from "./nav.ts";
-import { ACCESS_INFO, ACCESS_ORDER, accessOf, type Access } from "./access.ts";
+import { ACCESS_INFO, ACCESS_ORDER, ACCESS_ICON, accessOf, type Access } from "./access.ts";
+import { connBanner } from "./banner.ts";
 import { turnFiles, composeReview, type ReviewComment } from "./review.ts";
 import { readImageFiles, type Attachment } from "./attach.ts";
 import { decideSend, normalizeSkills, withSkillsAppendix, GOAL_STATUS_LABEL } from "./extras.ts";
@@ -46,7 +49,7 @@ import { BOTTOM_THRESHOLD, FrameBatcher, distanceToBottom, isBatchable, mergeByS
 import { petAgentOf, petPulses, parsePrefs, serializePrefs, effectiveMotion, PREFS_KEY, DEFAULT_PREFS, type PetPrefs } from "./pets.ts";
 import { MINI_NAME, OUTFITS, OUTFIT_NAME, type MiniPersona } from "@kite/assets";
 import type { PetMenuInfo } from "./PetStage.tsx";
-import { petLowPower, diffTotals, MAX_VISIBLE_TURNS, moreTurns, shouldLoadMore, anchoredTop, totalSteps } from "./perf.ts";
+import { petLowPower, diffTotals, shouldLoadMore, shouldLoadNewer, anchoredTop, anchorShift, totalSteps, windowOf, olderPage, newerPage, LATEST_WINDOW, type TurnWindow } from "./perf.ts";
 import { THEME, WIN_INSET, SPRING, applyTheme, savedTheme, themeName, THEME_KEY, type ThemeName } from "./theme.ts";
 
 type Side = "left" | "right";
@@ -82,11 +85,14 @@ interface UI {
   cur: { x: number; y: number; at: number; shown: number; downs: number[] };
   expanded: Set<string>; folds: Map<string, { open: boolean; at: number }>;
   queue: Timed[]; seq: number; demo?: DemoRun; focusFile?: string;
-  winW: number; chatH: number; dockH: number; compH: number;
+  winW: number; chatH: number; dockH: number; compH: number; compBot?: number;
   /** 滚动锚定：stick=贴底跟随新内容；distBottom=当前距底 px；progTop=lerp 上次自己写的 scrollTop（区分程序滚动与用户滚动） */
   stick: boolean; distBottom: number; progTop: number; prevTop: number; scrollRaf: number; scrollLast: number;
-  /** 往上加载更早一页前的滚动量（提交后据此钉住视口，见 perf.ts anchoredTop） */
-  moreAnchor?: { h: number; top: number };
+  /** 回合窗口移动前的视口锚点：id = 视口里第一个回合、y = 它离滚动区顶部的距离（提交后据此钉住视口，见 perf.ts anchorShift）；
+   *  找不到回合元素时退回按距底距离钉（anchoredTop） */
+  moreAnchor?: { id?: string; y: number; h: number; top: number };
+  /** 回到最新：窗口换回最新那页后直接落到底（不从几万像素外逐帧 lerp） */
+  jumpBottom?: boolean;
   /** 上次渲染时“回到底部”按钮在不在（onScroll 只在它翻转时触发渲染） */
   bbShown?: boolean;
 }
@@ -95,15 +101,43 @@ const params = new URLSearchParams(location.search);
 /** 上次手动选的模型（启动选模型时排在配置默认、地址栏之后） */
 const LAST_MODEL_KEY = "kite.lastModel";
 /** 需要开“动画窗口”逐帧推进弹簧的内核事件 */
-const ANIM_EVENTS = new Set(["approval.request", "turn.started", "turn.finished", "session.updated", "session.history"]);
+// session.history 不在里面：恢复的回合时刻放在过去，没有要逐帧推的弹簧；打开长会话时整 App 逐帧重渲染 1 秒是 4× 降速下的大头（feat-1 实测）
+const ANIM_EVENTS = new Set(["approval.request", "turn.started", "turn.finished", "session.updated"]);
+/** 桌宠舞台单独一个包（像素世界 + 季节氛围 ~200KB 源码）：首屏不用解析它，主线程空下来再拉（见 petsOn） */
+const PetStage = lazy(() => import("./PetStage.tsx").then((m) => ({ default: m.PetStage })));
+/** 整页设置（含服务商向导、桌宠预览）也单独一个包：第一次打开设置时才拉，之后一直挂着（收起动画照旧） */
+const Settings = lazy(() => import("./Settings.tsx").then((m) => ({ default: m.Settings })));
+/** 往上翻到顶时一次向内核拉多少个更早的回合 */
+const OLDER_FETCH = 60;
 const DEMO = params.has("demo"), REC = params.has("rec"), PERF = params.has("perf"), FPS = params.has("fps");
 
+/** POST /api/session/open（存盘会话恢复进内核）；返回状态与 JSON（解析失败当空对象） */
+const openSessionReq = async (base: string, q: string, sessionId: string): Promise<OpenResult> => {
+  const r = await fetch(`${base}/api/session/open${q}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId }) });
+  const j = await r.json().catch(() => ({})) as OpenReply;
+  return { ok: r.ok, status: r.status, j };
+};
+type EarlyWin = { __kiteOpen?: EarlyOpen };
+/** 首次渲染的状态：地址栏指定的会话如果抢跑的打开请求已经回来（index.html），直接带着首屏回合起步，不先画欢迎页 */
+const initState = (s0: State): State => {
+  const p = DEMO ? undefined : peekEarlyPreview(window as EarlyWin, params.get("session") ?? "");
+  return p ? reduce(s0, { type: "history.preview", ...p, t: now() }) : s0;
+};
+
 export function App() {
-  const [s, dispatch] = useReducer(reduce, initial);
+  const [s, dispatch] = useReducer(reduce, initial, initState);
   const [, force] = useReducer((x: number) => x + 1, 0);
   const [text, setText] = useState("");
   const [usageOpen, setUsageOpen] = useState(false);
-  const [turnLimit, setTurnLimit] = useState(MAX_VISIBLE_TURNS);
+  /** 上下文分段面板（/context）：开着时回合结束自动刷新 */
+  const [ctxOpen, setCtxOpen] = useState(false);
+  const ctxOpenRef = useRef(false);
+  ctxOpenRef.current = ctxOpen;
+  /** 回合虚拟滚动窗口（perf.ts TurnWindow）：DOM 里最多挂 MAX_DOM_TURNS 个回合，两头随滚动移动 */
+  const [turnWin, setTurnWin] = useState<TurnWindow>(LATEST_WINDOW);
+  const winRef = useRef(turnWin); winRef.current = turnWin;
+  /** 正在拉的更早一页（值 = 请求时的 historyBefore；0 = 没在拉） */
+  const olderReq = useRef(0);
   const [skillsOpen, setSkillsOpen] = useState(false);
   /** 技能清单只注入新会话第一条消息一次；恢复旧会话不注入 */
   const skillsInjected = useRef(false);
@@ -121,6 +155,10 @@ export function App() {
   /** 界面偏好：发送键、运行中发消息、引擎、首页光晕、默认模型（存 localStorage kite.ui） */
   const [uiPrefs, setUiPrefsState] = useState<UiPrefs>(() => (DEMO ? { ...DEFAULT_UI } : parseUiPrefs(localStorage.getItem(UI_PREFS_KEY))));
   const uiRef = useRef(uiPrefs); uiRef.current = uiPrefs;
+  /** 设置开过一次就一直挂着（懒加载的包只拉一次，关上时的收起动画要它还在） */
+  const settingsUsedRef = useRef(false);
+  if (settings.open) settingsUsedRef.current = true;
+  const settingsUsed = settingsUsedRef.current;
   const setUiPrefs = (p: UiPrefs) => {
     const engineChanged = p.engine !== uiRef.current.engine;
     setUiPrefsState(p); uiRef.current = p; if (!DEMO) localStorage.setItem(UI_PREFS_KEY, serializeUiPrefs(p));
@@ -129,6 +167,11 @@ export function App() {
   };
   /** 配置里的默认模型（/api/models 的 default） */
   const [cfgDefault, setCfgDefault] = useState<{ provider: string; model: string } | undefined>(undefined);
+  /** 内核能不能把默认模型写回配置（kite serve 的 POST /api/config/default）；桌面版走 IPC 不看它 */
+  const [canSetDefault, setCanSetDefault] = useState(false);
+  const defTarget = defaultModelTarget({ desktop: !DEMO && !!window.kite?.setup, canSetDefault });
+  const defTargetRef = useRef(defTarget); defTargetRef.current = defTarget;
+  const cfgDefaultRef = useRef(cfgDefault); cfgDefaultRef.current = cfgDefault;
   /** 桌宠右键菜单（贴鼠标）；outfit = 第二层“换装”菜单 */
   const [petMenu, setPetMenu] = useState<(PetMenuInfo & { outfit?: boolean }) | undefined>(undefined);
   const lastPetMenu = useRef(petMenu); if (petMenu) lastPetMenu.current = petMenu;
@@ -142,11 +185,18 @@ export function App() {
   const connRef = useRef(conn); connRef.current = conn;
   const retryRef = useRef<() => void>(() => {});
   const [canSaveKey, setCanSaveKey] = useState(false);
+  /** 网页版 / 演示的“选择项目文件夹”框开着没 */
+  const [folderPick, setFolderPick] = useState(false);
+  const folderLister = useMemo(() => (DEMO ? demoLister() : serverLister(params.get("server") ?? "http://127.0.0.1:4317", params.get("token") ?? undefined)), []);
+  /** 网页版：内核说 key 会存在哪（DPAPI/钥匙串/钥匙圈/单独文件），设置页存 key 那行下面照登 */
+  const [keyStorage, setKeyStorage] = useState<string | undefined>(undefined);
   const [accessOpen, setAccessOpen] = useState(false);
   const accessBtn = useRef<HTMLButtonElement>(null);
   /** 右下角通知（最多 3 条，普通 8 秒、错误常驻） */
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastSeq = useRef(0);
+  // 演示模式的会话也能右键 / ⋯ 重命名、删除（只改本地，不连内核），方便看菜单和对话框
+  const [demoSess, setDemoSess] = useState(() => DEMO_WORKSPACE.sessions.map((x, i) => ({ ...x, id: `demo-${i}` })));
   const [realSessions, setRealSessions] = useState<{ id: string; title: string; cwd: string; savedAt?: number; turns?: number }[]>([]);
   const [realTree, setRealTree] = useState<string[]>([]);
   const [closedProjects, setClosedProjects] = useState<Set<string>>(new Set());
@@ -221,6 +271,18 @@ export function App() {
   /** 桌宠右键：PetStage 是 memo 的，回调要稳定 */
   const petMenuCb = useRef((info: PetMenuInfo) => { setPetMenu(info); }).current;
   const petOutfitNext = useRef(false);
+  /**
+   * 桌宠舞台晚一点再挂（feat-1）：它首帧要画像素精灵、量输入框和欢迎页位置（强制重排），
+   * 以前和打开会话的首屏挤在同一段主线程里。现在等主线程第一次空下来（最多 1.2 秒）再上台；录屏模式照旧立即挂。
+   */
+  const [petsOn, setPetsOn] = useState(REC);
+  useEffect(() => {
+    if (petsOn) return;
+    const ric = (window as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
+    const cic = (window as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback;
+    if (ric) { const id = ric(() => setPetsOn(true), { timeout: 1200 }); return () => cic?.(id); }
+    const id = window.setTimeout(() => setPetsOn(true), 300); return () => clearTimeout(id);
+  }, []);
   /* ---------- 按需动画窗口：只在事件/操作之后跑一小段 rAF，弹簧走完就停（替代以前的整界面帧循环） ---------- */
   const loop = useRef({ until: 0, raf: 0, step: () => {} });
   const kick = (ms = 900) => {
@@ -268,7 +330,11 @@ export function App() {
     u.scrollRaf = requestAnimationFrame(step);
   };
   /** 恢复贴底跟随（自己发消息 / 点“回到底部”）：平滑滚回底部，之后新内容继续跟随 */
-  const followBottom = () => { u.stick = true; kickScroll(); };
+  const followBottom = () => {
+    u.stick = true;
+    if (winRef.current.end !== undefined) { u.jumpBottom = true; setTurnWin(LATEST_WINDOW); return; } // 翻到很早的地方了：先换回最新那页
+    kickScroll();
+  };
   useEffect(() => () => { if (u.scrollRaf) cancelAnimationFrame(u.scrollRaf); }, []);
 
   /* ---------- 流式 delta 合批：同一帧内的多个 token 只 dispatch 一轮 ---------- */
@@ -413,9 +479,11 @@ export function App() {
       slowBatcher.current!.push({ e, at });
     } else if (!REC && isBatchable(e)) batcher.current!.push({ e, at }); // 流式 delta：下一帧合批 dispatch，渲染一次，不开动画窗口
     else {
+      const hadModel = !!sRef.current.model;
       slowBatcher.current!.flushNow(); batcher.current!.flushNow(); dispatch({ type: "event", e, t: at }); // dispatch 自己就会渲染一次
       // 只有带弹簧过渡的事件才开动画窗口（审批卡长高、回合开始/结束、换模型）；步骤行的入场是 CSS，不用整树逐帧
-      if (ANIM_EVENTS.has(e.type)) kick(e.type === "turn.finished" ? 1800 : 1000);
+      // 会话第一次报设置（打开 / 新建时）没有在动的东西（模型名替换动画只在换模型时有），不开动画窗口
+      if (ANIM_EVENTS.has(e.type) && !(e.type === "session.updated" && !hadModel)) kick(e.type === "turn.finished" ? 1800 : 1000);
     }
     if (e.type !== "usage") { u.lastAct = at; u.sleepAt = undefined; }
     const auto = (i: TabIx) => { if (!u.manualTab) setTab(i, at); };
@@ -429,7 +497,7 @@ export function App() {
     // 回合结束刷新检查点清单（本回合开始建的那个要能立刻倒带）
     if (e.type === "turn.finished" && !DEMO && sid.current) send({ type: "checkpoint.list", sessionId: sid.current });
     if (e.type === "changes.updated") { changesRef.current = e.files; refreshTree(); }
-    if (e.type === "turn.finished") { refreshTree(); maybeAutoVerify(e.reason); }
+    if (e.type === "turn.finished") { refreshTree(); maybeAutoVerify(e.reason); if (ctxOpenRef.current) askContext(); }
   };
   const demoEmit = (e: Timed["e"], at = now()) => onEvent({ sessionId: "demo", seq: ++u.seq, at: Date.now(), ...e } as KiteEvent, at);
   const pump = () => {
@@ -458,7 +526,8 @@ export function App() {
     addEventListener("pointerdown", dn, true); addEventListener("pointermove", mv, { passive: true });
     // 滚轮不再开动画窗口（第 4 步）：以前每格滚轮都让整个 App 逐帧重渲染 1.2 秒，长对话里滚动时主线程打满；
     // 滚动时唯一要跟着变的“回到底部”按钮由 onScroll 在它该出现 / 消失的那一刻单独触发一次渲染
-    kick(1500);
+    // 启动不再开 1.5 秒动画窗口（feat-1）：启动时唯一在动的是欢迎页快捷词淡入，已改成 CSS（.wchip.kin，只动 opacity）
+    // 低配机（4× 降速）上那 1.5 秒每帧整 App 重渲染 + layout effect 强制重排，正好压在打开长会话的关键路径上
     return () => { removeEventListener("pointerdown", dn, true); removeEventListener("pointermove", mv); cancelAnimationFrame(loop.current.raf); loop.current.raf = 0; };
   }, []);
 
@@ -485,11 +554,20 @@ export function App() {
     const start = async () => {
       setConn({ state: "connecting" });
       let list: { provider: string; model: string }[] = [], def: { provider: string; model: string } | undefined;
+      // 打开指定会话时，“恢复会话”和“问模型清单”同时发：长会话恢复要读盘几十到上百毫秒，不再排在模型清单后面（feat-1 实测省 ~150ms）
+      const want0 = sid.current || params.get("session") || "";
+      // 地址栏的会话：index.html 已经抢跑发了打开请求就等它，不再发第二次
+      const early = want0 ? takeEarlyOpen(window as EarlyWin, want0) : undefined;
+      const openP = want0 ? (early?.p ?? openSessionReq(base, q, want0)) : undefined;
+      openP?.catch(() => {}); // 模型清单那步先失败时，这个结果没人等，别报未处理的 rejection
+      // 首屏回合一到就画（不等模型清单、不等事件流连上）；事件流的 session.history 到了再以它为准
+      void openP?.then(({ ok, j }) => { const p = previewOf(j); if (ok && p && !closed && !sid.current) dispatch({ type: "history.preview", ...p, t: now() }); }, () => {});
       try {
         const r = await fetch(`${base}/api/models${q}`);
-        const j = await r.json().catch(() => ({})) as { models?: { provider: string; model: string }[]; default?: { provider: string; model: string }; canSaveKey?: boolean; error?: string };
+        const j = await r.json().catch(() => ({})) as { models?: { provider: string; model: string }[]; default?: { provider: string; model: string }; canSaveKey?: boolean; canSetDefault?: boolean; keyStorage?: string; error?: string };
         if (!r.ok) throw new Error(j.error ?? `内核返回 ${r.status}`);
-        list = j.models ?? []; def = j.default; setCanSaveKey(!!j.canSaveKey); setCfgDefault(j.default);
+        list = j.models ?? []; def = j.default; setCanSaveKey(!!j.canSaveKey); setKeyStorage(typeof j.keyStorage === "string" ? j.keyStorage : undefined); setCfgDefault(j.default); setCanSetDefault(!!j.canSetDefault);
+        defTargetRef.current = defaultModelTarget({ desktop: !!window.kite?.setup, canSetDefault: !!j.canSetDefault });
       } catch (e) {
         down(`连不上内核（${base}）：${e instanceof Error ? e.message : e}`);
         return;
@@ -499,17 +577,17 @@ export function App() {
       const want = sid.current || params.get("session") || "";
       if (want) {
         try {
-          const r = await fetch(`${base}/api/session/open${q}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: want }) });
-          const j = await r.json().catch(() => ({})) as { error?: string };
+          const { ok, status, j } = await (want === want0 && openP ? openP : openSessionReq(base, q, want));
           if (closed) return;
           // 旧版内核没有这个接口（404 not found）：退回直接连事件流的老行为
-          if (r.ok || j.error === "not found") open(want);
-          else { setConn({ state: "ok" }); setOpenError(j.error ?? `打不开这个会话（内核返回 ${r.status}）`); }
+          if (ok || j.error === "not found") open(want);
+          else { setConn({ state: "ok" }); setOpenError(j.error ?? `打不开这个会话（内核返回 ${status}）`); }
         } catch (e) { down(`连不上内核（${base}）：${e instanceof Error ? e.message : e}`); }
         return;
       }
       // 没指定会话：用选好的模型新建（配置默认 → 地址栏 → 上次用的 → 第一个）；一个模型都没有就不建，界面提示去配置
-      const model = chooseModel(list, { pref: uiRef.current.defaultModel, def, url: urlModel(params), last: parseLastModel(localStorage.getItem(LAST_MODEL_KEY)) });
+      // 默认模型从配置读：能写配置时（桌面版 / 新内核）界面里的旧偏好不再压着配置的 default
+      const model = chooseModel(list, { pref: defTargetRef.current === "local" ? uiRef.current.defaultModel : undefined, def, url: urlModel(params), last: parseLastModel(localStorage.getItem(LAST_MODEL_KEY)) });
       if (!model) { setConn({ state: "ok" }); return; }
       try {
         const r = await fetch(`${base}/api/command${q}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(sessionCreateCommand(params, model, uiRef.current.engine)) });
@@ -531,7 +609,8 @@ export function App() {
     const q = token ? `?token=${encodeURIComponent(token)}` : "";
     fetch(`${base}/api/sessions${q}`)
       .then((r) => r.json())
-      .then((j: { sessions?: { id: string; title: string; cwd: string; savedAt?: number }[] }) => setRealSessions(j.sessions ?? []))
+      // 侧栏一百多个会话的渲染排低优先级（transition）：打开长会话时先画对话，侧栏随后补上
+      .then((j: { sessions?: { id: string; title: string; cwd: string; savedAt?: number }[] }) => startTransition(() => setRealSessions(j.sessions ?? [])))
       .catch(() => {});
   }, []);
   useEffect(() => {
@@ -545,6 +624,18 @@ export function App() {
       .catch(() => {});
   }, [s.cwd]);
 
+  /** 打开/刷新上下文分段：演示模式按演示会话现编一份（数据都是模拟的） */
+  const askContext = () => {
+    if (DEMO) {
+      const limit = sRef.current.usage?.limit ?? 128000;
+      const hist = sRef.current.turns.reduce((n, x) => n + 40 + x.answer.length + x.steps.length * 900, 0);
+      demoEmit({ type: "context.breakdown", breakdown: { limit, parts: [
+        { key: "system", tokens: 2140 }, { key: "tools", tokens: 5310 }, { key: "agents", tokens: 1750 }, { key: "history", tokens: hist }, { key: "summary", tokens: 0 }] } });
+      return;
+    }
+    if (sid.current) send({ type: "session.context", sessionId: sid.current });
+  };
+  const toggleContext = () => setCtxOpen((v) => { if (!v) askContext(); return !v; });
   const send = (c: Command) => {
     if (!api.current) { if (!DEMO) toast("还没连上内核，这条指令没发出去", true); return; }
     void api.current.send(c).catch((e) => toast(`指令没发出去：${e instanceof Error ? e.message : e}`, true));
@@ -562,9 +653,27 @@ export function App() {
   useEffect(() => { if (!DEMO && s.cwd) void loadSkills(s.cwd); }, [s.cwd]);
   const nonce = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   /** 选项目是主流程（侧边栏常驻入口）：切换后开新会话归属新项目，当前会话不被偷换、不弹设置 */
+  /** 设置页改默认模型：写回配置（桌面 IPC / kite serve 接口），写成了清掉界面里的旧偏好；旧内核才只记在界面里 */
+  const saveDefaultModel = async (m: { provider: string; model: string }) => {
+    const t = defTargetRef.current;
+    if (t === "local") { setUiPrefs({ ...uiRef.current, defaultModel: m }); return; }
+    try {
+      if (t === "desktop") {
+        const r = await window.kite!.setup!.setDefaultModel(m.provider, m.model);
+        if (!r.ok) throw new Error(r.error);
+      } else {
+        const r = await fetch(`${apiBase()}/api/config/default${apiQ()}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(m) });
+        const j = await r.json().catch(() => ({})) as { error?: string };
+        if (!r.ok) throw new Error(j.error ?? `内核返回 ${r.status}`);
+      }
+      setCfgDefault(m); cfgDefaultRef.current = m;
+      if (uiRef.current.defaultModel) setUiPrefs(dropUiDefault(uiRef.current));
+      toast(`默认模型已改为 ${m.model}，新会话会用它`);
+    } catch (e) { toast(`默认模型没改成：${e instanceof Error ? e.message : e}`, true); }
+  };
   const pickProject = async () => {
-    if (DEMO) { toast("演示模式不能选项目文件夹"); return; }
-    if (!window.kite) { toast("网页版不能选文件夹：请用桌面版，或在地址栏加 ?cwd=项目路径", true); return; }
+    // 网页版 / 演示：浏览器拿不到系统对话框选的完整路径，开内核列目录的选择框（演示用假目录树，只看界面）
+    if (DEMO || !window.kite) { setFolderPick(true); return; }
     try {
       const dir = await window.kite.pickFolder();
       if (!dir) return;
@@ -590,8 +699,9 @@ export function App() {
     const token = params.get("token") ?? undefined;
     const q = token ? `?token=${encodeURIComponent(token)}` : "";
     // 没有可用模型就不建会话（输入框上方提示条会指去设置）；有会话时沿用它的模型
-    // 设置里选了默认模型（且还可用）就用它；否则沿用当前会话的模型
-    const pref = uiRef.current.defaultModel && (modelList ?? []).some((m) => m.provider === uiRef.current.defaultModel!.provider && m.model === uiRef.current.defaultModel!.model) ? uiRef.current.defaultModel : undefined;
+    // 默认模型（配置里的 default；旧内核时是界面里选的）还可用就用它；否则沿用当前会话的模型
+    const want = shownDefaultModel(uiRef.current, cfgDefaultRef.current, defTargetRef.current);
+    const pref = want && (modelList ?? []).some((m) => m.provider === want.provider && m.model === want.model) ? want : undefined;
     const model = pref ?? sRef.current.model ?? chooseModel(modelList ?? [], { last: parseLastModel(localStorage.getItem(LAST_MODEL_KEY)) });
     if (!model) { clear(); force(); return; }
     const cmd: Command = { type: "session.create", cwd: sRef.current.cwd || params.get("cwd") || ".", model, effort: sRef.current.effort };
@@ -622,33 +732,35 @@ export function App() {
     const q = token ? `?token=${encodeURIComponent(token)}` : "";
     void fetch(`${base}/api/session/open${q}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: id }) })
       .then(async (r) => {
-        const j = await r.json().catch(() => ({})) as { error?: string };
+        const j = await r.json().catch(() => ({})) as OpenReply;
         if (!r.ok) throw new Error(j.error ?? `内核返回 ${r.status}`);
+        return j;
       })
-      .then(() => {
+      .then((j) => {
         sid.current = id;
         api.current?.close();
         api.current = connect(base, token, id, (e) => onEvent(e), () => setConn({ state: "down", err: `和内核的连接断了（${base}），正在自动重连…` }), () => setConn({ state: "ok" }));
         freshSession.current = false; skillsInjected.current = false;
         dispatch({ type: "reset", cwd: sRef.current.cwd, model: sRef.current.model, effort: sRef.current.effort, permission: sRef.current.permission });
+        const p = previewOf(j); if (p) dispatch({ type: "history.preview", ...p, t: now() });
         setText(""); setFileView(undefined); setCheckpoints([]); setVerify({ status: "idle" }); setOpenError("");
-        u.queue = []; u.demo = undefined; u.folds.clear(); u.expanded.clear(); u.stick = true;
+        u.queue = []; u.demo = undefined; u.folds.clear(); u.expanded.clear(); u.stick = true; olderReq.current = 0;
         history.replaceState(null, "", openSessionUrl(location.href, id));
         force();
       })
       .catch((e) => toast(`打开会话失败：${e instanceof Error ? e.message : e}`, true));
   };
   const renameSession = (id: string, name: string) => {
-    if (DEMO) { toast("演示数据不能重命名"); return; }
     const title = name.trim();
     if (!title) return;
+    if (DEMO) { setDemoSess((prev) => prev.map((x) => x.id === id ? { ...x, name: title } : x)); toast("会话已重命名（演示）"); return; }
     void fetch(`${apiBase()}/api/session/rename${apiQ("?")}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: id, title }) })
       .then(async (r) => { const j = await r.json().catch(() => ({})) as { error?: string }; if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`); })
       .then(() => { setRealSessions((prev) => prev.map((x) => x.id === id ? { ...x, title } : x)); toast("会话已重命名"); })
       .catch((e) => toast(`重命名失败：${e instanceof Error ? e.message : e}`, true));
   };
   const deleteSession = (id: string, name: string) => {
-    if (DEMO) { toast("演示数据不能删除"); return; }
+    if (DEMO) { setDemoSess((prev) => prev.filter((x) => x.id !== id)); setSessMenu(undefined); toast(`已删除「${name}」（演示）`); return; }
     if (id === sid.current && sRef.current.busy) { toast("当前回合还在进行，等它结束或中断后再删除", true); return; }
     void fetch(`${apiBase()}/api/session/delete${apiQ("?")}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: id }) })
       .then(async (r) => { const j = await r.json().catch(() => ({})) as { error?: string }; if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`); })
@@ -802,15 +914,57 @@ export function App() {
   useEffect(() => () => clearTimeout(scrollIdle.current), []);
   /** 回合分页：再多渲染更早一页，记下滚动量让提交后钉住视口（App 的 layout effect） */
   const moreRef = useRef(() => {});
-  moreRef.current = () => {
-    if (u.moreAnchor) return;
+  /** 记下视口里第一个回合元素的位置，窗口两头增删后据此钉住 */
+  const captureAnchor = () => {
     const el = scroller.current;
-    if (el) u.moreAnchor = { h: el.scrollHeight, top: el.scrollTop };
-    setTurnLimit((l) => moreTurns(l, sRef.current.turns.length));
+    if (!el) return;
+    const top = el.getBoundingClientRect().top;
+    let id: string | undefined, y = 0;
+    for (const n of el.querySelectorAll<HTMLElement>(".turn[data-tid]")) {
+      const r = n.getBoundingClientRect();
+      if (r.bottom > top) { id = n.dataset.tid; y = r.top - top; break; }
+    }
+    u.moreAnchor = { ...(id ? { id } : {}), y, h: el.scrollHeight, top: el.scrollTop };
   };
+  const moveWindow = (next: (w: TurnWindow, total: number) => TurnWindow) => {
+    if (u.moreAnchor) return;
+    const w = winRef.current, n = next(w, sRef.current.turns.length);
+    if (n.limit === w.limit && n.end === w.end) return;
+    captureAnchor();
+    setTurnWin(n);
+  };
+  /**
+   * 分页回放：DOM 窗口已到已拉回合的最前面、内核那边还有更早的 → 拉一页接在最前面（GET /api/history），
+   * 窗口末尾下标跟着平移、再往上展开一页；视口按回合元素钉住（同 moveWindow）。同一时刻只拉一页。
+   */
+  const loadOlder = () => {
+    const st = sRef.current, id = sid.current, before = st.historyBefore;
+    if (DEMO || !id || before <= 0 || olderReq.current || u.moreAnchor) return;
+    olderReq.current = before;
+    fetch(`${apiBase()}/api/history?sessionId=${encodeURIComponent(id)}&before=${before}&limit=${OLDER_FETCH}${apiQ("&")}`)
+      .then(async (r) => { const j = await r.json().catch(() => ({})) as { turns?: { user?: string; answer: string }[]; before?: number; error?: string }; if (!r.ok) throw new Error(j.error ?? `内核返回 ${r.status}`); return j; })
+      .then((j) => {
+        if (olderReq.current !== before || sid.current !== id || sRef.current.historyBefore !== before || u.moreAnchor) return;
+        const turns = j.turns ?? [], from = Number(j.before) || 0;
+        if (!turns.length || from + turns.length !== before) return;
+        captureAnchor();
+        dispatch({ type: "history.older", turns, before: from, t: now() });
+        const w = winRef.current, total = sRef.current.turns.length + turns.length;
+        setTurnWin(olderPage(w.end !== undefined ? { ...w, end: w.end + turns.length } : w, total));
+      })
+      .catch((e) => toast(`拉更早的回合失败：${e instanceof Error ? e.message : e}`, true))
+      .finally(() => { if (olderReq.current === before) olderReq.current = 0; });
+  };
+  moreRef.current = () => { if (windowOf(sRef.current.turns.length, winRef.current).start > 0) moveWindow(olderPage); else loadOlder(); };
   const onMoreTurns = useRef(() => moreRef.current()).current;
-  // 换会话 / 新会话（回合清空）：分页回到初始窗口
-  useEffect(() => { if (!s.turns.length) setTurnLimit(MAX_VISIBLE_TURNS); }, [s.turns.length === 0]);
+  const newerRef = useRef(() => {});
+  newerRef.current = () => moveWindow(newerPage);
+  const onNewerTurns = useRef(() => newerRef.current()).current;
+  const onLatestTurns = useRef(() => { act(); followBottom(); });
+  onLatestTurns.current = () => { act(); followBottom(); };
+  const onLatest = useRef(() => onLatestTurns.current()).current;
+  // 换会话 / 新会话（回合清空）：窗口回到最新一页
+  useEffect(() => { if (!s.turns.length) setTurnWin(LATEST_WINDOW); }, [s.turns.length === 0]);
   /** 倒带二次确认：明说新增文件会被删、历史会截断；倒带前内核自动建安全检查点可撤销 */
   const rewind = (cp: CheckpointInfo) => {
     act();
@@ -862,6 +1016,9 @@ export function App() {
     if (!u.layout.leftOpen && !u.layout.rightOpen) u.walk = [at + 0.8, at + 2.6]; // 地方变宽，螃蟹出去溜达一圈
     if (side === "right") { u.rCloseAt = open ? undefined : at; if (!open) { clearTimeout(u.rCloseT); u.rCloseT = window.setTimeout(() => force(), R_OUT_MS + 20); } }
     save(); force();
+    // 窄窗口里两栏同时开会把对话区挤到三百来像素（输入框发送键被挤出去、改动卡标题竖排），打开一侧时让另一侧让位
+    const other = open ? squeezeOther(u.layout, side, innerWidth - WIN_INSET.side * 2) : null;
+    if (other) toggleSide(other, false);
   };
   const openSide = (side: Side) => { if (!(side === "left" ? u.layout.leftOpen : u.layout.rightOpen)) toggleSide(side, false); };
   const startDrag = (side: Side) => (ev: React.PointerEvent) => {
@@ -1032,11 +1189,17 @@ export function App() {
     if (chatRef.current) u.chatH = chatRef.current.offsetHeight;
     if (dockRef.current) u.dockH = dockRef.current.offsetHeight;
     if (compRef.current) u.compH = compRef.current.offsetHeight; // 审批卡停在输入框上方，输入框高度不再被它改
+    if (compRef.current && dockRef.current) u.compBot = compRef.current.getBoundingClientRect().bottom - dockRef.current.getBoundingClientRect().top; // 欢迎页：输入框下沿离 dock 上沿多远（上面有提示条时输入框会被推下去）
     if (apprRef.current) apUi.current.h = apprRef.current.offsetHeight; // 审批卡按内容长高（命令 / diff 预览 / 说明框）
     const el = scroller.current; if (!el) return;
-    if (u.moreAnchor) { // 上面插进了更早一页：保持距底距离，视口里的内容不动
-      const top = anchoredTop(u.moreAnchor.h, u.moreAnchor.top, el.scrollHeight);
+    if (u.jumpBottom) { // 回到最新：换回最新那页后直接落底，之后照常贴底跟随
+      u.jumpBottom = false; u.moreAnchor = undefined; stopScrollAnim();
+      el.scrollTop = el.scrollHeight; u.progTop = el.scrollTop; u.prevTop = el.scrollTop;
+    } else if (u.moreAnchor) { // 窗口两头增删了回合：按视口第一个回合元素钉住，看到的内容不动
+      const a = u.moreAnchor;
       u.moreAnchor = undefined;
+      const node = a.id ? el.querySelector<HTMLElement>(`.turn[data-tid="${CSS.escape(a.id)}"]`) : null;
+      const top = node ? anchorShift(el.scrollTop, a.y, node.getBoundingClientRect().top - el.getBoundingClientRect().top) : anchoredTop(a.h, a.top, el.scrollHeight);
       if (Math.abs(el.scrollTop - top) > 0.5) el.scrollTop = top;
       u.progTop = el.scrollTop; u.prevTop = el.scrollTop;
     }
@@ -1075,7 +1238,6 @@ export function App() {
   // 模型列表较长时优先往上开，避免在欢迎页/窄窗口下溢出屏幕
   const menuDown = popDown && models.length <= 4;
   const menuDir = menuDown ? -1 : 1;
-  const menuAt: React.CSSProperties = menuDown ? { top: u.compH + 14, bottom: "auto", transformOrigin: "20% 0" } : { bottom: "calc(100% + 14px)", top: "auto", transformOrigin: "20% 100%" };
   const min_ = prog(t, u.menu.at, 0.24), mout = u.menu.closeAt > u.menu.at ? prog(t, u.menu.closeAt, 0.16) : 0, ms = eo(min_) * (1 - eo(mout));
   const pulses = petPulses(s);
   const palV = u.pal.open ? eo(prog(t, u.pal.at, 0.28)) : u.pal.closeAt > 0 ? 1 - eo(prog(t, u.pal.closeAt, 0.18)) : 0;
@@ -1121,6 +1283,9 @@ export function App() {
   const centerOff = Math.max(0, u.chatH - 16 - u.dockH - Math.round(u.chatH * (372 / 810)));
   const dockY = -(1 - wk) * centerOff;
   const dockTop = u.chatH - 16 - u.dockH + dockY;
+  // 浮层最高不超出对话区（上下各留 8px）；放不下列表内部滚动（look-1：欢迎页 8 个模型往上开时第一行被顶出屏幕）
+  const menuMaxH = Math.max(160, Math.round(menuDown ? u.chatH - (dockTop + u.compH + 14) - 8 : dockTop - 14 - 8));
+  const menuAt: React.CSSProperties = { ...(menuDown ? { top: u.compH + 14, bottom: "auto", transformOrigin: "20% 0" } : { bottom: "calc(100% + 14px)", top: "auto", transformOrigin: "20% 100%" }), maxHeight: menuMaxH };
 
   // 输入框光边：干活时橙色旋转光边 + 暖光晕；等审批时整圈变橙
   const busyStart = last?.userAt ?? -9;
@@ -1172,11 +1337,11 @@ export function App() {
   // 轻提示
 
   const sessions = DEMO
-    ? DEMO_WORKSPACE.sessions
+    ? demoSess
     : realSessions.map((x) => ({ id: x.id, name: cleanTitle(x.title || "未命名会话") || "未命名会话", meta: x.savedAt ? new Date(x.savedAt).toLocaleDateString() : "", state: "idle" as const }));
   // Codex 习惯：左栏按项目分组；当前项目排最前，当前会话单独渲染在最上面。
   const sessionGroups = (() => {
-    if (DEMO) return [{ name: DEMO_WORKSPACE.project, items: sessions.map((x) => ({ id: undefined, name: x.name, meta: x.meta, state: x.state })) }];
+    if (DEMO) return [{ name: DEMO_WORKSPACE.project, items: sessions.map((x) => ({ id: x.id as string | undefined, name: x.name, meta: x.meta, state: x.state })) }];
     const map = new Map<string, { id?: string; name: string; meta: string; state: string }[]>();
     for (const x of realSessions) {
       if (x.id === sid.current) continue; // 当前会话单独渲染，避免重复
@@ -1193,7 +1358,7 @@ export function App() {
   const tree = DEMO ? DEMO_WORKSPACE.tree : realTree;
   /** 发送键禁用原因（undefined = 可发）：连不上内核 / 没模型 / 还在连 */
   const sendOff: string | undefined = DEMO ? undefined
-    : conn.state === "down" ? "连不上内核，消息发不出去"
+    : conn.state === "down" ? "连上内核后就能发消息"
     : modelList !== null && modelList.length === 0 ? "还没配置模型：先在设置里填 API key"
     : conn.state === "connecting" ? "正在连接内核…" : undefined;
   const ph = sendOff && !busy ? sendOff : s.approval ? "等你批准：1/2/3 选择 · 也可以继续打字，回车作为补充说明发出" : busy ? "正在干活…回车改向，Alt+回车排队" : done ? "提出后续要求…" : "描述你想做的事，@ 引用文件，/ 调用命令";
@@ -1201,13 +1366,14 @@ export function App() {
   // 命令面板的条目
   const palItems: PalItem[] = [
     { id: "c-new", group: "命令", title: "新对话", icon: "plus", kbd: ["Ctrl", "N"], run: () => newChat() },
-    { id: "c-fork", group: "命令", title: "分叉当前会话", sub: "原会话保留，文件不回滚", icon: "clock", run: () => forkSession(sid.current) },
+    { id: "c-fork", group: "命令", title: "分叉当前会话", sub: "原会话保留，文件不回滚", icon: "branch", run: () => forkSession(sid.current) },
     { id: "c-project", group: "命令", title: "切换项目", sub: project, icon: "folder", run: () => void pickProject() },
     { id: "c-left", group: "命令", title: "切换左栏", icon: "sideL", kbd: ["Ctrl", "B"], run: () => toggleSide("left", true) },
     { id: "c-right", group: "命令", title: "切换右栏", icon: "sideR", kbd: ["Ctrl", "J"], run: () => toggleSide("right", true) },
     { id: "c-model", group: "命令", title: "切换模型", sub: model, icon: "model", run: () => openMenu() },
     { id: "c-settings", group: "命令", title: "设置", sub: "通用 / 模型与引擎 / 权限 / 外观与桌宠", icon: "gear", kbd: ["Ctrl", ","], run: () => openSettings() },
     { id: "c-effort", group: "命令", title: "思考强度", sub: LEVELS[li]![0], icon: "lightning", kbd: ["Tab"], run: () => openPop() },
+    { id: "c-context", group: "命令", title: "上下文分段", sub: "/context · 系统提示/工具/AGENTS.md/历史/摘要各占多少", icon: "stack", run: () => { if (!ctxOpenRef.current) toggleContext(); else askContext(); } },
     { id: "c-compact", group: "命令", title: "压缩上下文", sub: "手动 /compact", icon: "file", run: () => { if (DEMO) toast("演示模式不能压缩"); else send({ type: "session.compact", sessionId: sid.current }); } },
     { id: "c-pets", group: "命令", title: "桌宠设置", sub: "设置 → 外观与桌宠", icon: "palette", run: () => openSettings("appearance", "pets") },
     { id: "c-theme", group: "命令", title: u.theme.name === "dark" ? "切到浅色主题" : "切到深色主题", icon: u.theme.name === "dark" ? "sun" : "moon", run: () => setTimeout(flipTheme, 200) },
@@ -1280,7 +1446,8 @@ export function App() {
                           onContextMenu={(e) => { e.preventDefault(); setSessMenu({ id: x.id!, name: x.name, at: { x: e.clientX, y: e.clientY } }); }}>
                           <span className={"dot" + (x.state === "review" ? " rev" : "")} />
                           <button className="nm" style={{ textAlign: "left" }} onClick={() => openSession(x.id!)} title="打开这个会话">{x.name}</button>
-                          <button className="sessfork" aria-haspopup="menu" aria-expanded={sessMenu?.id === x.id}
+                          {x.meta && <span className="meta">{x.meta}</span>}
+                          <button className={"sessfork" + (x.meta ? " ov" : "")} aria-haspopup="menu" aria-expanded={sessMenu?.id === x.id}
                             onClick={(e) => { e.stopPropagation(); const el = e.currentTarget; setSessMenu((m) => m?.id === x.id ? undefined : { id: x.id!, name: x.name, anchor: el }); }} title="会话操作：重命名 / 删除 / 复制（也可右键）"><Icon name="dots" size={16} color="currentColor" /></button>
                         </div>
                       ) : (
@@ -1298,7 +1465,7 @@ export function App() {
               </>}
               <div className="grow" />
             </div>
-            <button className="sfoot" title="设置（Ctrl+,）" onClick={(e) => { e.stopPropagation(); openSettings(); }}><Icon name="gear" size={16} color="currentColor" />设置</button>
+            <button className="sfoot" title="设置（Ctrl+,）" onClick={(e) => { e.stopPropagation(); openSettings(); }}><Icon name="gear" size={16} color="currentColor" />设置<span className="kbd">Ctrl ,</span></button>
           </div>
         </aside>
 
@@ -1313,12 +1480,35 @@ export function App() {
             </div>
           )}
           {wOut < 1 && (
-            <div className="wchips" style={{ top: dockTop + u.compH + 16, opacity: (1 - wOut) * (1 - Math.max(ps, ms)), pointerEvents: Math.max(ps, ms) > 0.05 ? "none" : undefined, transform: `translateX(-50%) translateY(${20 * wOut}px)` }}>
+            <div className="wchips" style={{ top: dockTop + (u.compBot ?? u.compH) + 16, opacity: (1 - wOut) * (1 - Math.max(ps, ms)), pointerEvents: Math.max(ps, ms) > 0.05 ? "none" : undefined, transform: `translateX(-50%) translateY(${20 * wOut}px)` }}>
               {["修一个 bug", "加个新功能", "补测试"].map((a, i) => (
-                <button key={a} className="wchip" style={{ opacity: eo(prog(t, 0.15 + i * 0.06, 0.4)) }} onClick={() => { setText(a + "："); ta.current?.focus(); }}>{a}</button>
+                <button key={a} className={REC ? "wchip" : "wchip kin"} style={REC ? { opacity: eo(prog(t, 0.15 + i * 0.06, 0.4)) } : { animationDelay: `${150 + i * 60}ms` }} onClick={() => { setText(a + "："); ta.current?.focus(); }}>{a}</button>
               ))}
             </div>
           )}
+
+          {/* 欢迎页输入框下方：本项目最近会话（最多 3 条，放不下就少放），没有就给一行快捷键提示；样式同侧栏行，开始对话随欢迎内容淡出 */}
+          {wOut < 1 && (() => {
+            const top = dockTop + (u.compBot ?? u.compH) + 16 + 30 + 28, room = Math.floor((u.chatH - top - 24 - 24) / 30);
+            const rec = (sessionGroups.find((g) => g.name === project)?.items ?? []).slice(0, Math.min(3, room));
+            const vis = (1 - wOut) * (1 - Math.max(ps, ms));
+            if (room < 1) return null;
+            return (
+              <div className="wrecent" style={{ top, width: Math.min(cw, 520), opacity: vis * eo(prog(t, 0.3, 0.4)), pointerEvents: vis < 0.95 ? "none" : undefined, transform: `translateX(-50%) translateY(${20 * wOut}px)` }}>
+                {rec.length > 0 ? <>
+                  <div className="wr-hd"><span>最近会话</span><button onClick={openPal} title="搜索全部会话（Ctrl K）">全部<Icon name="caretR" size={10} color="currentColor" /></button></div>
+                  {rec.map((x) => (
+                    <button key={x.id ?? x.name} className="wr-row" title={x.id ? "打开这个会话" : "演示数据"} onClick={() => { if (x.id) openSession(x.id); }}>
+                      <Icon name="chatText" size={16} color="currentColor" /><span className="nm">{x.name}</span>
+                      <span className="meta">{x.meta}</span>
+                    </button>
+                  ))}
+                </> : (
+                  <div className="wr-keys"><span><span className="kbd">Ctrl K</span>搜索</span><span><span className="kbd">Ctrl ,</span>设置</span><span><span className="kbd">Tab</span>思考强度</span></div>
+                )}
+              </div>
+            );
+          })()}
 
           <div className="scroll" ref={scroller} style={{ visibility: sent ? "visible" : "hidden" }}
             onScroll={(e) => {
@@ -1332,12 +1522,15 @@ export function App() {
               if (!was && u.stick) kickScroll();
               const bb = !u.stick && u.distBottom >= BOTTOM_THRESHOLD;
               if (bb !== u.bbShown) { u.bbShown = bb; force(); }
-              if (shouldLoadMore({ scrollTop: el.scrollTop, hidden: s.turns.length - turnLimit, stick: u.stick, pending: !!u.moreAnchor })) onMoreTurns();
+              const tw = windowOf(s.turns.length, turnWin);
+              if (tw.below > 0) u.stick = false; // 窗口不在最新：DOM 底部不是真底部，不贴底跟随
+              if (shouldLoadMore({ scrollTop: el.scrollTop, hidden: tw.above + s.historyBefore, stick: u.stick, pending: !!u.moreAnchor || !!olderReq.current })) onMoreTurns();
+              else if (shouldLoadNewer({ distBottom: u.distBottom, below: tw.below, pending: !!u.moreAnchor })) onNewerTurns();
             }}
             onWheel={(e) => { if (e.deltaY < 0 && u.stick) { u.stick = false; stopScrollAnim(); } markScrolling(e.currentTarget); }}>
             <div className="thread" style={{ width: cw }}>
-              {/* 长会话窗口化 + 分页：只渲染最近 turnLimit 个回合，往上翻一页页加（perf.ts）；列表单独 memo */}
-              <TurnList turns={s.turns} limit={turnLimit} onMore={onMoreTurns}
+              {/* 长会话虚拟滚动：DOM 里最多 MAX_DOM_TURNS 个回合，窗口随上下翻移动（perf.ts TurnWindow）；列表单独 memo */}
+              <TurnList turns={s.turns} limit={turnWin.limit} end={turnWin.end} hiddenBefore={s.historyBefore} onMore={onMoreTurns} onNewer={onNewerTurns} onLatest={onLatest}
                 changes={s.changes} changesAt={s.changesAt} browser={s.browser} waiting={!!s.approval} ui={turnUiRef.current!}
                 onRevert={stableRevert} onView={stableView} onCommit={stableCommit} onFork={stableFork} onBrowser={stableCbs.current!.browser} effort={li} noRevert={s.engine === "codex"} />
             </div>
@@ -1352,7 +1545,7 @@ export function App() {
 
           {/* 输入区：玻璃外壳里上面是审批面板（从上沿长出来），下面是输入框 */}
           <div className={"dock" + (sent ? " floor" : "") + (u.bbShown && sent ? " bb" : "")} ref={dockRef} style={{ transform: `translateX(-50%) translateY(${dockY}px)`, ["--plift" as string]: apDock.lift.toFixed(1) + "px" }}>
-            <PetStage onPetMenu={petMenuCb} season={uiPrefs.season} width={Math.round(cw)} lowPower={petLowPower(s.busy, totalSteps(s.turns))} fade={sent} agent={petAgentOf(s)} errors={pulses.errors} done={pulses.done} settings={petSettings} light={u.theme.name === "light"} rec={REC ? t : undefined} onNight={onNight} />
+            {petsOn && <Suspense fallback={null}><PetStage onPetMenu={petMenuCb} season={uiPrefs.season} width={Math.round(cw)} lowPower={petLowPower(s.busy, totalSteps(s.turns))} fade={sent} agent={petAgentOf(s)} errors={pulses.errors} done={pulses.done} settings={petSettings} light={u.theme.name === "light"} rec={REC ? t : undefined} onNight={onNight} /></Suspense>}
 
             {/* 思考强度浮层（实底） */}
             {ps > 0.001 && (
@@ -1381,9 +1574,10 @@ export function App() {
                       return (
                         <button key={m.provider + "/" + m.model} className={"mrow" + (hov ? " hv" : "") + (on ? " on" : "")} style={{ opacity: clamp(ts), transform: `translateY(${(1 - ts) * 6}px)` }}
                           onPointerMove={() => { if (u.menu.hv !== i) moveMenu(i); }} onClick={() => pickModel(i)}>
+                          <Icon name={modelIcon(m.tag)} size={16} color="currentColor" />
                           <span className="mname">{m.name}</span>
-                          <span className="mmeta">{m.provider}{ctx ? ` · ${ctx}` : ""}{m.tag ? ` · ${m.tag}` : ""}</span>
-                          {on && <Icon name="checkCircle" size={13} color={THEME.accent} />}
+                          <span className="mmeta">{m.provider}{ctx ? ` · ${ctx}` : ""}</span>
+                          <span className="mcheck">{on && <Icon name="checkLine" size={14} color="currentColor" />}</span>
                         </button>
                       );
                     })}
@@ -1397,7 +1591,7 @@ export function App() {
             {!DEMO && conn.state === "down" && (
               <div className="banner err" role="alert">
                 <Icon name="warning" size={14} color={THEME.del} />
-                <span className="bmsg">连不上内核，消息发不出去<small>{conn.err}{params.get("server") ? "" : "。请先运行 kite serve，并在地址栏带上它打印的 ?token="}</small></span>
+                {(() => { const b = connBanner(conn.err, !!params.get("server")); return <span className="bmsg">{b.title}{b.detail && <small>{b.detail}</small>}</span>; })()}
                 <button className="pri" onClick={() => retryRef.current()}>重试</button>
               </div>
             )}
@@ -1439,7 +1633,7 @@ export function App() {
                 onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false); }}
                 onDrop={(e) => { if (!e.dataTransfer.files.length) return; e.preventDefault(); setDragOver(false); void addAttachments(e.dataTransfer.files); }}>
                 {/* 上下文试管：输入框左侧内沿一根细液面（替代上下文环） */}
-                <span className="vial" title={s.usage ? `上下文 ${Math.round(ctxPct)}% · ${s.usage.used.toLocaleString()} / ${s.usage.limit.toLocaleString()} tok · 到 80% 自动压缩` : "上下文 0%"}>
+                <span className="vial" role="button" tabIndex={-1} onClick={toggleContext} title={"点开看上下文分段 · " + (s.usage ? `上下文 ${Math.round(ctxPct)}% · ${s.usage.used.toLocaleString()} / ${s.usage.limit.toLocaleString()} tok · 到 80% 自动压缩` : "上下文 0%")}>
                   <Canvas w={14} h={Math.max(24, u.compH - 20)} draw={(x) => drawVial(x, 14, Math.max(24, u.compH - 20), t, ctxPct / 100, busy)} deps={ctxPct > 0 ? [t, ctxPct, busy] : NO_DEPS} />
                 </span>
                 <div className="cin">
@@ -1489,6 +1683,11 @@ export function App() {
                 </div>
               </div>
             </div>
+            {ctxOpen && (
+              <ContextPanel breakdown={s.context?.breakdown} loading={!s.context}
+                onClose={() => setCtxOpen(false)}
+                onCompact={s.engine === "codex" ? undefined : () => { if (DEMO) toast("演示模式不能压缩"); else send({ type: "session.compact", sessionId: sid.current }); }} />
+            )}
             {usageOpen && s.usage?.totals && (
               <div className="foot" style={{ opacity: footOpacity, flexWrap: "wrap", rowGap: 2 }}>
                 {s.usage.turnTotals && s.usage.turnTotals.calls !== s.usage.totals.calls && <span>{usageLine("本回合", s.usage.turnTotals)}</span>}
@@ -1511,6 +1710,7 @@ export function App() {
             )}
             <div className="foot footctl" style={{ opacity: footOpacity }}>
               <span><b>{s.usage ? s.usage.tps.toFixed(1) : "—"}</b> tok/s</span><span>缓存 <b>{s.usage ? Math.round(s.usage.cache * 100) : 0}%</b></span>
+              <button className={"fx petpill" + (ctxOpen ? " on" : "")} title="上下文分段（/context）：系统提示/工具/AGENTS.md/历史/摘要各占多少" onClick={toggleContext}>上下文 <b>{s.usage ? Math.round(ctxPct) : 0}%</b></button>
               {s.usage?.totals && <button className="fx petpill" title="点击展开/收起用量累计（花费为峰谷价估算）" onClick={() => setUsageOpen((v) => !v)}>累计 ↓<b>{s.usage.totals.outputTokens.toLocaleString()}</b>{s.usage.totals.costUsd !== undefined ? <> · <b>${s.usage.totals.costUsd < 0.01 ? s.usage.totals.costUsd.toFixed(4) : s.usage.totals.costUsd.toFixed(2)}</b></> : ""}</button>}
               <span className="grow" />
               {s.mode === "plan" && s.planProposed && !busy && <>
@@ -1530,7 +1730,7 @@ export function App() {
                   onKeyDown={(e) => { if (!accessOpen && (e.key === "ArrowUp" || e.key === "ArrowDown")) { e.preventDefault(); e.stopPropagation(); setAccessOpen(true); } }}><Icon name="lock" size={11} />{ACCESS_INFO[access].label}<Icon name="caretD" size={10} color="currentColor" /></button>
                 {/* 统一菜单：Esc 只关菜单（审批在等时也绝不当成“拒绝”），↑↓ Enter 可达，点外面关；等审批时从审批卡上沿往上开，不盖住它 */}
                 <Menu open={accessOpen} anchor={accessBtn.current} avoid={s.approval ? apprRef.current : null} prefer="up" className="accessmenu2" width={300} onClose={() => setAccessOpen(false)}
-                  items={ACCESS_ORDER.map((a) => ({ id: a, label: ACCESS_INFO[a].label + (a === "auto" ? "（默认）" : ""), sub: ACCESS_INFO[a].desc, checked: a === access, run: () => setAccess(a) }))} />
+                  items={ACCESS_ORDER.map((a) => ({ id: a, icon: ACCESS_ICON[a], label: ACCESS_INFO[a].label + (a === "auto" ? "（默认）" : ""), sub: ACCESS_INFO[a].desc, warn: a === "full", checked: a === access, run: () => setAccess(a) }))} />
               </span>{branch && <span className="fx"><Icon name="branch" size={11} />{branch}</span>}
             </div>
           </div>
@@ -1581,15 +1781,15 @@ export function App() {
       </>}
       <Toasts right={Math.round(R) + 16} items={openError ? [...toasts, { id: -1, text: openError, err: true, action: { label: "新对话", run: newChat } }] : toasts}
         onClose={(id) => { if (id === -1) setOpenError(""); else setToasts((l) => l.filter((x) => x.id !== id)); }} />
-      <Settings open={settings.open} section={settings.section} focus={settings.focus} onSection={(sec) => { lastSection.current = sec; }} onClose={closeSettings}
-        project={project} cwd={s.cwd || params.get("cwd") || ""} canPickProject={!DEMO && !!window.kite} onPickProject={() => void pickProject()}
+      {settingsUsed && <Suspense fallback={null}><Settings open={settings.open} section={settings.section} focus={settings.focus} onSection={(sec) => { lastSection.current = sec; }} onClose={closeSettings}
+        project={project} cwd={s.cwd || params.get("cwd") || ""} canPickProject={!DEMO} onPickProject={() => void pickProject()}
         ui={uiPrefs} onUi={setUiPrefs} autoVerify={autoVerify} onAutoVerify={(on) => { if (on !== autoVerifyRef.current) toggleAutoVerify(); }}
-        models={models} defaultModel={uiPrefs.defaultModel ?? cfgDefault}
-        base={params.get("server") ?? "http://127.0.0.1:4317"} token={params.get("token") ?? undefined} canSaveKey={canSaveKey}
+        models={models} defaultModel={shownDefaultModel(uiPrefs, cfgDefault, defTarget)} defaultTarget={defTarget} onDefaultModel={(m) => void saveDefaultModel(m)}
+        base={params.get("server") ?? "http://127.0.0.1:4317"} token={params.get("token") ?? undefined} canSaveKey={canSaveKey} keyStorage={keyStorage}
         onKeySaved={() => { if (!sid.current) retryRef.current(); else void fetch(`${params.get("server") ?? "http://127.0.0.1:4317"}/api/models${params.get("token") ? `?token=${encodeURIComponent(params.get("token")!)}` : ""}`).then((r) => r.json()).then((j: { models?: { provider: string; model: string }[] }) => setModelList(j.models ?? [])).catch(() => {}); }}
         access={access} canSetAccess={DEMO || !!sid.current} onAccess={setAccess}
         theme={u.theme.name} onTheme={(n) => { if (n !== u.theme.name) flipTheme(); }}
-        pet={petPrefs} sysReduced={sysReduced} onPet={savePetPrefs} />
+        pet={petPrefs} sysReduced={sysReduced} onPet={savePetPrefs} /></Suspense>}
       {(() => {
         const m = sessMenu ?? lastSessMenu.current;
         const items: MenuEntry[] = m ? [
@@ -1626,23 +1826,32 @@ export function App() {
           <Menu open={!!petMenu?.outfit} at={m ? { x: m.x, y: m.y } : undefined} title={name + " · 换装"} width={200} items={outfitItems} className="petmenu" onClose={() => setPetMenu(undefined)} />
         </>;
       })()}
+      <FolderPicker open={folderPick} start={s.cwd || params.get("cwd") || undefined} list={folderLister} onClose={() => setFolderPick(false)}
+        onPick={(dir) => {
+          setFolderPick(false);
+          if (DEMO) { toast(`演示模式：真实使用时会在「${basename(dir)}」里开新会话`); return; }
+          if (dir.replace(/[\\/]+$/, "") === sRef.current.cwd.replace(/[\\/]+$/, "")) { toast(`已在项目「${basename(dir)}」`); return; }
+          location.href = switchProjectUrl(location.href, dir, nonce());
+        }} />
       {dlgShown && (
         <Dialog open={!!sessDialog} onClose={() => setSessDialog(undefined)} dismissOnBackdrop={dlgShown.kind !== "delete"} label={dlgShown.kind === "rename" ? "重命名会话" : "删除会话"}>
             {((sessDialog: NonNullable<typeof dlgShown>) => sessDialog.kind === "rename" ? <>
               <b>重命名会话</b>
-              <input autoFocus value={sessDialog.value} maxLength={120}
+              <input autoFocus value={sessDialog.value} maxLength={120} onFocus={(e) => e.currentTarget.select()} placeholder="会话名称"
                 onChange={(e) => setSessDialog({ ...sessDialog, value: e.target.value })}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.nativeEvent.isComposing && sessDialog.value.trim()) { const d = sessDialog; setSessDialog(undefined); renameSession(d.id, d.value); }
                 }} />
               <div className="dlgbtns">
+                <span className="dlghint"><span className="kbd">Enter</span>保存<span className="kbd">Esc</span>取消</span>
                 <button className="b sm" onClick={() => setSessDialog(undefined)}>取消</button>
                 <button className="b sm pri" disabled={!sessDialog.value.trim()} onClick={() => { const d = sessDialog; setSessDialog(undefined); renameSession(d.id, d.value); }}>保存</button>
               </div>
             </> : <>
-              <b>删除会话</b>
-              <p>删除「{sessDialog.name}」？这会删除存盘和冻结快照，不可恢复。</p>
+              <b className="dlgtitle"><Icon name="trash" size={16} color={THEME.accent} /><span>删除「{sessDialog.name}」？</span></b>
+              <p>对话记录和改动快照会一起删掉，删了就找不回来。项目里的文件不受影响。</p>
               <div className="dlgbtns">
+                <span className="dlghint"><span className="kbd">Enter</span>删除<span className="kbd">Esc</span>取消</span>
                 <button className="b sm" onClick={() => setSessDialog(undefined)}>取消</button>
                 <button className="b sm danger" autoFocus onClick={() => { const d = sessDialog; setSessDialog(undefined); deleteSession(d.id, d.name); }}>删除</button>
               </div>

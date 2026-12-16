@@ -7,14 +7,17 @@
  * - 会话建好后引擎就定了：之后的指令、订阅、存盘、恢复都按会话归属转发。切换只影响新会话。
  * 对外长得和 Kernel 一样（ServerKernel），createServer 不关心背后是几个引擎。
  */
-import type { Kernel, Listener, SessionSnapshot } from "@kite/core";
+import type { HistoryPage, Kernel, Listener, SessionSnapshot } from "@kite/core";
 import type { Command, EngineId } from "@kite/protocol";
 import { CodexKernel, errText, type CodexConnect } from "./codex-kernel.ts";
 import type { CodexProbe, CodexProbeFail } from "./codex-connect.ts";
 import type { CommandRule } from "@kite/tools";
 
 /** createServer 需要的内核接口：Kite 的 Kernel 天然满足，EngineRouter 也满足 */
-export type ServerKernel = Pick<Kernel, "handle" | "subscribe" | "idle" | "snapshot" | "restore" | "lastSeq" | "liveSessions" | "renameSession" | "dropSession">;
+export type ServerKernel = Pick<Kernel, "handle" | "subscribe" | "idle" | "snapshot" | "restore" | "lastSeq" | "liveSessions" | "renameSession" | "dropSession"> & {
+  /** 回放历史分页（GET /api/history）；没有它的内核只能拿到 session.history 那一页 */
+  historyPage?(sessionId: string, before?: number, limit?: number): HistoryPage | undefined;
+};
 
 export interface EngineStatus {
   /** 当前偏好（新会话用它） */
@@ -141,15 +144,18 @@ export class EngineRouter implements ServerKernel {
   snapshot(sessionId: string): SessionSnapshot { return this.owner(sessionId).snapshot(sessionId); }
 
   /** Codex 存档回到 Codex（不拉进程，发消息时再接线程）；没接入 Codex 时退回自研内核照样能看能聊 */
-  restore(snap: SessionSnapshot): { sessionId: string; existed?: boolean } {
+  restore(snap: SessionSnapshot, opts?: { owned?: boolean }): { sessionId: string; existed?: boolean } {
     if (this.kite.liveSessions().some((s) => s.id === snap.id)) return { sessionId: snap.id, existed: true };
-    if (snap.engine === "codex" && this.codex) return this.codex.restore(snap);
+    if (snap.engine === "codex" && this.codex) return this.codex.restore(snap, opts);
     if (this.codex?.has(snap.id)) return { sessionId: snap.id, existed: true };
-    const r = this.kite.restore(snap);
+    const r = this.kite.restore(snap, opts);
     if (snap.engine === "codex" && !r.existed) this.kite.notice(snap.id, "info", "这个对话原来用 Codex 引擎；这里没有接入 Codex，已用 Kite 自研引擎打开。");
     return r;
   }
 
+  historyPage(sessionId: string, before?: number, limit?: number): HistoryPage | undefined {
+    return this.codex?.has(sessionId) ? this.codex.historyPage(sessionId, before, limit) : this.kite.historyPage(sessionId, before, limit);
+  }
   lastSeq(sessionId: string): number { return this.owner(sessionId).lastSeq(sessionId); }
   liveSessions(): { id: string; cwd: string; running: boolean }[] { return [...this.kite.liveSessions(), ...(this.codex?.liveSessions() ?? [])]; }
   renameSession(sessionId: string, title: string): string | undefined { return this.owner(sessionId).renameSession(sessionId, title); }

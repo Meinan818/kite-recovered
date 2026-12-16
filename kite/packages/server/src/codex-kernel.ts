@@ -20,7 +20,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join as joinPath, resolve as resolvePath } from "node:path";
-import { historyTurnsOf, titleOf, cleanSessionTitle, latestThoughtTitle, EvidenceTracker, ExternalEventRecorder, pruneEventLogs, type Listener, type SessionSnapshot } from "@kite/core";
+import { TurnFacts, recordTurnSummary, contextBreakdown, contextLimitForModel, historyEvent, historyTurnsOf, pageOf, type HistoryPage, titleOf, cleanSessionTitle, latestThoughtTitle, ExternalEventRecorder, pruneEventLogs, type Listener, type SessionSnapshot } from "@kite/core";
 import { migrateModelId, normalizeEffort, normalizeSandboxMode, type Command, type Effort, type FileChange, type KiteEvent, type ModelRef, type PermissionMode, type SandboxMode, type StepKind, type IsolationInfo } from "@kite/protocol";
 import type { ChatMessage } from "@kite/providers";
 import { evaluateCommand, suggestRules, addRules, matchDangerous, describeRule, type CommandRule } from "@kite/tools";
@@ -55,7 +55,7 @@ export type CodexConnect = (model: ModelRef) => Promise<CodexConnection>;
 
 const MAX_EVENT_LOG = 5000;
 
-interface StepState { stepId: string; kind: StepKind; start: number; streamed: boolean; text: string; lastTitle: string; title: string }
+interface StepState { stepId: string; kind: StepKind; start: number; streamed: boolean; text: string; lastTitle: string; title: string; reads?: string[] }
 interface PendingApproval { resolve: (allow: boolean, always: boolean) => void; kind: "command" | "file" }
 
 interface CSession {
@@ -92,10 +92,12 @@ interface CSession {
   /** 命令前缀规则（@kite/tools exec-policy）：命令的“总是允许”记在这里 */
   commandRules: CommandRule[];
   queue: string[];
-  /** 本回合验证证据（改了代码之后有没有通过的测试/类型检查/构建），同自研引擎 evidence.ts */
-  evidence?: EvidenceTracker;
+  /** 本回合账本（读/改/验证/用时）→ turn.finished.summary，口径同自研引擎；验证证据在 facts.evidence，验证门也读它 */
+  facts?: TurnFacts;
   /** 本回合验证门已经续过一轮 */
   gateFired?: boolean;
+  /** codex 上一次报的上下文用量与窗口（/context 用） */
+  ctx?: { used: number; limit: number };
 }
 
 /**
@@ -152,6 +154,19 @@ function commandKind(item: any): StepKind {
   if (acts.length && acts.every((a) => a?.type === "read" || a?.type === "listFiles")) return "read";
   if (acts.length && acts.every((a) => a?.type === "search")) return "search";
   return "run";
+}
+
+/** codex commandActions 里“看了哪一处”的键，和自研引擎 readKeyOf 同口径（文件/目录按路径，搜索按查询+路径） */
+export function codexReadKeys(item: any): string[] {
+  const acts: any[] = Array.isArray(item?.commandActions) ? item.commandActions : [];
+  const str = (x: unknown) => (typeof x === "string" && x.trim() ? x.trim() : undefined);
+  const keys: string[] = [];
+  for (const a of acts) {
+    if (a?.type === "read") keys.push(`f:${str(a.path) ?? str(a.name) ?? "?"}`);
+    else if (a?.type === "listFiles") keys.push(`f:${str(a.path) ?? "."}`);
+    else if (a?.type === "search") keys.push(`q:search:${str(a.query) ?? ""}:${str(a.path) ?? ""}`);
+  }
+  return keys;
 }
 
 const short = (s: string, n = 80) => { const one = s.replace(/\s*\n\s*/g, " ").trim(); return one.length > n ? one.slice(0, n) + "…" : one; };
@@ -262,6 +277,15 @@ export class CodexKernel {
       case "sandbox.set": { s.sandboxMode = normalizeSandboxMode(cmd.mode); const isolation = isolationOf(s); this.emit(s, { type: "sandbox.updated", mode: s.sandboxMode, ...(isolation ? { isolation } : {}) }); this.emitSettings(s); this.warnIsolation(s); return; }
       // 界面每回合结束会自动要检查点清单：Codex 会话没有 Kite 检查点，静默回空表，不刷提示
       case "checkpoint.list": this.emit(s, { type: "checkpoints.updated", checkpoints: [] }); return;
+      case "session.context": {
+        // Codex 的系统提示、工具定义、AGENTS.md 拼在 Codex 进程内部，Kite 看不到字节：只给对话历史这一段 + 真实用量
+        const b = contextBreakdown({ systemPrompt: "", tools: [], messages: s.messages, limit: s.ctx?.limit ?? contextLimitForModel(s.model.model), measured: s.ctx?.used });
+        this.emit(s, { type: "context.breakdown", breakdown: {
+          ...b, parts: b.parts.filter((p) => p.key === "history"),
+          note: "Codex 引擎：系统提示、工具定义和 AGENTS.md 在 Codex 内部拼装，拿不到分段，只列对话历史；已用取 Codex 上报的真实值",
+        } });
+        return;
+      }
       default:
         this.emit(s, { type: "notice", level: "info", text: `Codex 引擎暂不支持「${UNSUPPORTED[cmd.type] ?? cmd.type}」。需要的话在 设置 → 模型与引擎 切回 Kite 自研，再开新对话。` });
         return;
@@ -315,7 +339,7 @@ export class CodexKernel {
     if (s.running) { this.emit(s, { type: "notice", level: "error", text: "上一个任务还在进行，先等它结束或中断" }); return; }
     const turnId = `turn_${randomUUID()}`;
     s.turnId = turnId; s.codexTurnId = undefined; s.interruptWanted = false; s.answer = "";
-    s.evidence = new EvidenceTracker(); s.gateFired = false;
+    s.facts = new TurnFacts(); s.gateFired = false;
     s.running = new Promise<void>((r) => { s.done = r; });
     this.recorderOf(s)?.turnStart(text, attachments?.length ?? 0, s.messages, settingsOf(s));
     s.messages.push({ role: "user", content: text });
@@ -382,7 +406,7 @@ export class CodexKernel {
         // 验证门拦下收尾 = Codex 会再干一轮：和自研引擎同一句提示
         if (isKiteGateRun(p?.run) && p.run.status === "blocked" && !s.gateFired) {
           s.gateFired = true;
-          const st = s.evidence?.status();
+          const st = s.facts?.evidence.status();
           this.emit(s, { type: "notice", level: "info", text: st === "failed" ? "最近一次验证没通过，让它先处理再收尾" : "改了代码但还没跑验证，让它先验证再收尾" });
         }
         return;
@@ -408,6 +432,7 @@ export class CodexKernel {
       case "thread/tokenUsage/updated": {
         const u = p.tokenUsage; if (!u?.last) return;
         const input = Number(u.last.inputTokens) || 0, cached = Number(u.last.cachedInputTokens) || 0;
+        s.ctx = { used: input + (Number(u.last.outputTokens) || 0), limit: Number(u.modelContextWindow) || 128_000 };
         this.emit(s, {
           type: "usage", tokensPerSecond: 0, cacheHitRate: input ? cached / input : 0,
           contextUsed: input + (Number(u.last.outputTokens) || 0), contextLimit: Number(u.modelContextWindow) || 128_000,
@@ -435,12 +460,12 @@ export class CodexKernel {
   /** 把本回合证据写给验证门（连接开了验证门才写） */
   private saveGate(s: CSession) {
     const dir = s.conn?.verifyStateDir;
-    if (!dir || !s.threadId || !s.evidence) return;
-    const status = s.evidence.status();
+    if (!dir || !s.threadId || !s.facts) return;
+    const status = s.facts.evidence.status();
     writeGateState(dir, s.threadId, {
       ...(s.codexTurnId ? { turnId: s.codexTurnId } : {}),
       status,
-      ...(status === "unverified" || status === "failed" ? { reason: s.evidence.reminderText() } : {}),
+      ...(status === "unverified" || status === "failed" ? { reason: s.facts.evidence.reminderText() } : {}),
     });
   }
 
@@ -448,6 +473,7 @@ export class CodexKernel {
     if (!item?.id) return;
     const begin = (kind: StepKind, title: string) => {
       const st: StepState = { stepId: `step_${item.id}`, kind, start: Date.now(), streamed: false, text: "", lastTitle: title, title };
+      if (item.type === "commandExecution") st.reads = codexReadKeys(item);
       s.steps.set(item.id, st);
       this.emit(s, { type: "step.started", stepId: st.stepId, kind });
       this.emit(s, { type: "step.title", stepId: st.stepId, title });
@@ -497,12 +523,18 @@ export class CodexKernel {
         return;
       }
       case "commandExecution": {
-        if (item.status !== "declined") { s.evidence?.recordCommand(innerCommand(String(item.command ?? "")), typeof item.exitCode === "number" ? item.exitCode : undefined); this.saveGate(s); }
         if (!st.streamed && item.aggregatedOutput) this.emit(s, { type: "terminal.output", stepId: st.stepId, chunk: String(item.aggregatedOutput) });
         const code = typeof item.exitCode === "number" ? item.exitCode : undefined;
         const cmd = short(displayCommand(String(item.command ?? "")));
         const declined = item.status === "declined";
         const ok = item.status === "completed" && (code === undefined || code === 0);
+        if (!declined && s.facts) {
+          // 回合账本：只读类命令（cat/ls/rg）按 commandActions 记“看了哪几处”；验证按真实退出码（被拒的不算跑过）
+          const done = codexReadKeys(item);
+          for (const k of done.length ? done : st.reads ?? []) s.facts.noteRead(k);
+          s.facts.evidence.recordCommand(innerCommand(String(item.command ?? "")), item.status === "completed" ? code ?? 0 : code);
+          this.saveGate(s);
+        }
         this.emit(s, { type: "step.finished", stepId: st.stepId, summary: declined ? "已拒绝" : `运行 ${cmd}${code !== undefined ? ` · 退出码 ${code}` : ""}`, ok, ...(code !== undefined ? { exitCode: code } : {}), durationMs: Number(item.durationMs) || ms });
         return;
       }
@@ -518,7 +550,7 @@ export class CodexKernel {
           this.emit(s, { type: "changes.updated", files: [...s.changes.values()], stepId: st.stepId, stepChange: { path, ...st2, diff } });
         }
         const paths = (item.changes ?? []).map((c: any) => String(c.path ?? ""));
-        if (ok && paths.length) { s.evidence?.recordChange(paths); this.saveGate(s); }
+        if (ok && s.facts) { const ps = paths.filter(Boolean); if (ps.length) { s.facts.evidence.recordChange(ps); s.facts.noteEdits(ps); this.saveGate(s); } }
         this.emit(s, { type: "step.finished", stepId: st.stepId, summary: ok ? (paths.length === 1 ? `修改了 ${paths[0]}` : `修改了 ${paths.length} 个文件`) : item.status === "declined" ? "已拒绝" : "修改失败", ok, ...(ok ? { stats: { added, removed } } : {}), durationMs: ms });
         return;
       }
@@ -582,10 +614,11 @@ export class CodexKernel {
     if (s.answer) s.messages.push({ role: "assistant", content: s.answer });
     if (reason === "error" && error && s.shownError !== error) this.emit(s, { type: "notice", level: "error", text: error });
     // 回合结束如实标“未验证/验证没过”（同自研引擎）；只在正常收尾时说，出错/中断另有提示
-    const note = reason === "done" ? s.evidence?.summaryNotice() : undefined;
+    const note = reason === "done" ? s.facts?.evidence.summaryNotice() : undefined;
     if (note) this.emit(s, { type: "notice", level: "info", text: note });
     s.shownError = undefined;
-    this.emit(s, { type: "turn.finished", turnId: s.turnId, reason, ...(error ? { error } : {}) });
+    this.emit(s, { type: "turn.finished", turnId: s.turnId, reason, ...(error ? { error } : {}), ...(s.facts ? { summary: s.facts.summary() } : {}) });
+    s.facts = undefined;
     const done = s.done;
     s.running = undefined; s.done = undefined; s.turnId = undefined; s.codexTurnId = undefined;
     done?.();
@@ -606,18 +639,24 @@ export class CodexKernel {
   }
 
   /** 恢复存盘的 Codex 会话：只恢复本地状态和历史回放，不拉起进程；第一次发消息时 thread/resume */
-  restore(snap: SessionSnapshot): { sessionId: string; existed?: boolean } {
+  restore(snap: SessionSnapshot, opts?: { owned?: boolean }): { sessionId: string; existed?: boolean } {
     if (this.sessions.has(snap.id)) return { sessionId: snap.id, existed: true };
     const s = this.newSession(snap.id, snap.cwd, migrateRef(snap.model), normalizeEffort(snap.effort));
     s.permission = snap.permission; s.sandboxMode = normalizeSandboxMode(snap.sandboxMode);
-    s.messages = structuredClone(snap.messages);
+    s.messages = opts?.owned ? snap.messages : structuredClone(snap.messages);
     if (snap.title) s.title = snap.title;
     if (snap.codexThreadId) s.resumeThreadId = snap.codexThreadId;
     this.sessions.set(s.id, s);
     this.emitSettings(s);
-    const turns = historyTurnsOf(s.messages);
-    if (turns.length) this.emit(s, { type: "session.history", turns });
+    const hist = historyEvent(s.messages); // 只发最近一页，更早的前端按页拉 historyPage（与自研内核同口径）
+    if (hist) this.emit(s, { type: "session.history", ...hist });
     return { sessionId: s.id };
+  }
+
+  /** 回放历史的一页（与 Kernel.historyPage 同口径） */
+  historyPage(sessionId: string, before?: number, limit?: number): HistoryPage | undefined {
+    const s = this.sessions.get(sessionId);
+    return s ? pageOf(historyTurnsOf(s.messages), before, limit) : undefined;
   }
 
   renameSession(sessionId: string, title: string): string | undefined {
@@ -669,6 +708,8 @@ export class CodexKernel {
 
   private emit(s: CSession, d: Draft) {
     const e = { ...d, sessionId: s.id, seq: ++s.seq, at: Date.now() } as KiteEvent;
+    // 回合尾一行记进会话消息（同自研引擎；先记再通知，存盘在 turn.finished 上触发）
+    if (e.type === "turn.finished") recordTurnSummary(s.messages, e.summary);
     s.log.push(e);
     if (s.log.length > MAX_EVENT_LOG) s.log.splice(0, s.log.length - MAX_EVENT_LOG);
     for (const l of this.listeners) if (!l.sessionId || l.sessionId === s.id) l.fn(e);

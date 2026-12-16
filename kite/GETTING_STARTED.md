@@ -14,6 +14,12 @@
 key 用系统加密存在本机，不写进项目。之后还能在同一页新增/编辑/删除服务、改默认模型、逐个测试连接；
 保存后界面会自动重新加载，模型选择器立刻更新。
 
+网页版（`kite serve` + 浏览器）在「设置 → DeepSeek API key」填 key 也不写进 config.json：
+Windows 用系统加密（DPAPI，只有当前 Windows 用户能解开），macOS 存钥匙串，Linux 有钥匙圈（secret-tool）就存钥匙圈，
+都没有才单独存 `~/.kite/keystore.json`（仅当前用户可读、未加密，界面会照实写）；config.json 里只记 `"apiKeyEnv": "KITE_SECRET_DEEPSEEK"`。
+终端版 `kite`、`kite providers` 和桌面版都会读这份 key。网页版选项目文件夹：「项目」右侧 `＋` 或设置里「选择…」，
+在弹出的框里一层层点进去，或直接粘贴完整路径（主目录以外的盘，比如 `D:\code\app`，用粘贴）。
+
 ## 3.1 会话管理（像 Codex 一样用左栏）
 
 - 左栏顶部「搜索」或按 `Ctrl+K`：按名字/项目搜会话和命令。

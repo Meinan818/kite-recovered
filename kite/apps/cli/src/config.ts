@@ -20,6 +20,7 @@ import { dirname, join } from "node:path";
 import { createProvider, presetDefaultModels, PRESETS, type Provider, type ProviderKind } from "@kite/providers";
 import { migrateModelId, normalizeEffort, type Effort, type ModelRef, type PermissionMode } from "@kite/protocol";
 import type { CommandRule } from "@kite/tools";
+import { loadKeysIntoEnv, putKey, secretEnvName, type KeyScheme, type KeystoreOpts } from "./keystore.ts";
 
 /** 配置文件里一个模型服务的写法 */
 export interface ProviderEntry {
@@ -275,9 +276,24 @@ export function resolveConfig(file: ConfigFile | undefined, env: NodeJS.ProcessE
     mcpServers: mcp.servers, mcpConfigErrors: [...mcp.errors, ...cr.errors], commandRules: cr.rules };
 }
 
-/** 入口用：读文件 + 合并 */
-export function resolveFromDisk(env: NodeJS.ProcessEnv = process.env): Resolved {
-  return resolveConfig(loadConfigFile(configPath(env)), env);
+/** 入口用：读文件 + 合并（keystore 里存的 key 先解进一份环境变量副本，不污染 process.env，免得漏给工具子进程） */
+export function resolveFromDisk(env: NodeJS.ProcessEnv = process.env, ks?: Omit<KeystoreOpts, "home"> & { home?: string }): Resolved {
+  const file = loadConfigFile(configPath(env));
+  return resolveConfig(file, withStoredKeys(file, env, ks));
+}
+
+/**
+ * 配置里用 apiKeyEnv 指向、但环境变量里还没有的 key：从 keystore（DPAPI/钥匙串/钥匙圈/单独文件）补上。
+ * 返回环境变量副本；一个都不用补时原样返回 env（不起子进程）。
+ */
+export function withStoredKeys(file: ConfigFile | undefined, env: NodeJS.ProcessEnv, ks?: Omit<KeystoreOpts, "home"> & { home?: string }): NodeJS.ProcessEnv {
+  const need = Object.entries(file?.providers ?? {})
+    .filter(([id, e]) => !e.apiKey && e.apiKeyEnv && e.apiKeyEnv === secretEnvName(id) && !env[e.apiKeyEnv])
+    .map(([id]) => id);
+  if (!need.length) return env;
+  const out = { ...env };
+  try { loadKeysIntoEnv({ ...ks, home: ks?.home ?? kiteHome(env), env: out, only: need }); } catch { /* 解不开就当没 key */ }
+  return out;
 }
 
 export interface Args { demo: boolean; prompt?: string; effort: Effort; permission?: PermissionMode; cwd: string; help: boolean;
@@ -334,11 +350,31 @@ export const HELP = `Kite — 你自己的 coding agent
 `;
 
 /**
- * 网页版/`kite serve` 的“设置 → 模型服务”：把 DeepSeek（或其它预设）的 key 写进 config.json（文件权限 0600）。
- * 桌面版（Electron）不走这里：它用 safeStorage 加密存 ~/.kite/secrets.json，config 里只写 apiKeyEnv。
- * 已有同名服务就只换 key（保留 models 等其它字段）；没有就按预设新建；没有默认模型时顺手设成它。
+ * 网页版/`kite serve` 的“设置 → 默认模型”：把 default 写进 config.json（终端版、桌面版读的是同一份）。
+ * 只认配置里有的服务/模型（resolveConfig 同口径校验）；其余字段原样保留，压缩模型不动。
  */
-export function saveKeyToConfigFile(file: string, provider: string, key: string): ConfigFile {
+export function setDefaultInConfigFile(file: string, ref: ModelRef, env: NodeJS.ProcessEnv = process.env): ConfigFile {
+  const cfg: ConfigFile = loadConfigFile(file) ?? {};
+  const all = resolveConfig(cfg, env).models;
+  const model = ref.provider.startsWith("deepseek") ? migrateModelId(ref.model) : ref.model;
+  if (!all.some((m) => m.provider === ref.provider && m.model === model)) throw new Error(`模型 ${ref.provider}/${ref.model} 不在配置的模型列表里`);
+  const next: ConfigFile = { ...cfg, default: `${ref.provider}/${model}` };
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n", { mode: 0o600 });
+  renameSync(tmp, file);
+  try { chmodSync(file, 0o600); } catch { /* Windows 上忽略 */ }
+  return next;
+}
+
+/**
+ * 网页版/`kite serve` 的“设置 → 模型服务”：key 存进 keystore（Windows DPAPI / macOS 钥匙串 / Linux 钥匙圈，都没有才单独文件），
+ * config.json 只写 `"apiKeyEnv": "KITE_SECRET_<服务名>"`，明文 key 不进 config.json（原来写过的明文 apiKey 一并删掉）。
+ * 桌面版（Electron）不走这里：它用 safeStorage 加密存 ~/.kite/secrets.json，config 里同样只写 apiKeyEnv。
+ * 已有同名服务就只换 key（保留 models 等其它字段）；没有就按预设新建；没有默认模型时顺手设成它。
+ * 返回新配置和 key 实际存法（界面据此说明存在哪）。
+ */
+export function saveKeyToConfigFile(file: string, provider: string, key: string, ks?: Omit<KeystoreOpts, "home"> & { home?: string }): { config: ConfigFile; scheme: KeyScheme } {
   const k = key.trim();
   if (!k) throw new Error("API key 不能为空");
   if (/\s/.test(k)) throw new Error("API key 里不应有空格或换行");
@@ -348,9 +384,11 @@ export function saveKeyToConfigFile(file: string, provider: string, key: string)
   const providers = { ...(cfg.providers ?? {}) };
   const old = providers[provider] ?? {};
   const isPreset = (PRESETS as Record<string, unknown>)[provider] !== undefined;
-  const { apiKeyEnv: _drop, ...rest } = old;
+  const { apiKey: _drop, ...rest } = old;
   void _drop;
-  providers[provider] = { ...(isPreset && !old.preset && !old.baseUrl ? { preset: provider } : {}), ...rest, apiKey: k };
+  providers[provider] = { ...(isPreset && !old.preset && !old.baseUrl ? { preset: provider } : {}), ...rest, apiKeyEnv: secretEnvName(provider) };
+  // 先存 key 再写配置：第二步失败也不会出现“配置指向一个不存在的 key”
+  const scheme = putKey({ ...ks, home: ks?.home ?? kiteHome() }, provider, k);
   const next: ConfigFile = { ...cfg, providers };
   if (!next.default) {
     const first = providers[provider]!.models?.[0] ?? (provider.startsWith("deepseek") ? "deepseek-flash" : undefined);
@@ -361,5 +399,5 @@ export function saveKeyToConfigFile(file: string, provider: string, key: string)
   writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n", { mode: 0o600 });
   renameSync(tmp, file);
   try { chmodSync(file, 0o600); } catch { /* Windows 上忽略 */ }
-  return next;
+  return { config: next, scheme };
 }

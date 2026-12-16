@@ -100,3 +100,22 @@ test("超限但没东西可折叠：照常报错，不死循环", async () => {
   const fin = t.events.filter((e) => e.type === "turn.finished").pop() as any;
   assert.equal(fin.reason, "error");
 });
+
+test("折叠前原文存到工作区 .kite/archive，说明行给出相对路径，文件里是完整原文", async () => {
+  const reqs: ChatRequest[] = [];
+  let i = 0;
+  const provider: Provider = {
+    id: "fake",
+    async *stream(req) {
+      reqs.push(structuredClone({ ...req, signal: undefined, retry: undefined }));
+      const n = i++;
+      if (n < 9) { yield call(`c${n}`, "run_command", bigCmd(n)); yield usage(9500); yield done("tool_use"); return; }
+      for (const e of say("好", 9000)) yield e;
+    },
+  };
+  const t = await setup(provider, 10_000);
+  await t.run("连跑");
+  const first = (reqs[reqs.length - 1]!.messages.filter((m) => m.role === "tool") as { content: string }[])[0]!.content;
+  const m = /完整原文已存：(\.kite\/archive\/[^，]+\.txt)，可用 read_file/.exec(first);
+  assert.ok(m, first.slice(-300));
+});

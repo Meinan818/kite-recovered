@@ -6,6 +6,7 @@ import { C, mix, spring, prog, clamp } from "../theme.ts";
 import { S, spin, grad, effortBars, EFFORT_IDX, EFFORT_NAME, PERM_LABEL, liveSpeed, avgSpeed, branchSegs, segsWidth } from "./common.ts";
 import type { ScreenModel } from "./model.ts";
 import { petFrame, PET_COLOR_MAP, type PetMode } from "../pets.ts";
+import { commandRisk } from "../danger.ts";
 
 export type Phase = "welcome" | "busy" | "wait" | "idle";
 
@@ -15,7 +16,7 @@ export function drawComposer(g: Grid, m: ScreenModel, x0: number, w: number, y: 
   // 第一行内容提亮一点当高光
   for (let i = 0; i < w; i++) { const c = g.cell(x0 + i, y); if (c) c.fg = mix(c.fg ?? C.slab3, C.white, 0.035); }
   g.put(x0 + 2, y + 1, "›", { fg: C.ac, b: true });
-  const hint = busy ? "enter 改向 · alt+enter 排队 · esc 打断" : "enter 发送 · tab 思考";
+  const hint = busy ? (w >= 100 ? "enter 改向 · alt+enter 排队 · esc 打断" : "enter 改向 · esc 打断") : "enter 发送 · tab 思考";
   const hintW = textWidth(hint);
   const room = w - 8 - (w > 70 ? hintW + 2 : 0);
   const blink = Math.floor(m.t * 2.2) % 2 === 0;
@@ -33,19 +34,25 @@ export function drawComposer(g: Grid, m: ScreenModel, x0: number, w: number, y: 
   if (w > 70) g.put(x0 + w - 3 - hintW, y + 1, hint, { fg: C.t4 });
 }
 
-/** 底栏：模型·档位 | 键位提示 | tok/s · 缓存 · 上下文 · 权限 · 分支（窄了从提示开始省） */
+/**
+ * 底栏：模型·档位 | 键位提示 ……… 速度 · 缓存 · 上下文 │ 权限 │ 分支。
+ * 只用字和灰阶，不画底块；橙色只在“值得看一眼”时出现（全自动 / 完全访问沙箱 / Plan / 上下文快满）。
+ * 默认沙箱（工作区可写）不显示，免得每屏都多一块噪音。窄了先丢分支、速度、缓存，上下文和权限最后才丢。
+ */
 export function drawFooter(g: Grid, m: ScreenModel, y: number, phase: Phase): void {
   const s = m.state;
   const sp = liveSpeed(s, m.now) || avgSpeed(s) || 0;
   const used = s.usage ? s.usage.contextUsed / s.usage.contextLimit : 0, cache = s.usage?.cacheHitRate ?? 0;
-  const ring = "○◔◑◕●"[Math.min(4, Math.round((used * 4) / 0.5))]!;
   const left: Seg[] = [S("◆ ", C.ac), S(truncate(m.modelLabel, 24), C.t2), S("  ", C.t4), ...effortBars(s.effort)];
+  const dot = S("  ·  ", C.t4);
+  const perm: Seg[] = [S(PERM_LABEL[s.permission], s.permission === "full-auto" ? C.ac : C.t2)];
+  if (s.mode === "plan") perm.push(S(" · ", C.t4), S("Plan 只读", C.ac));
+  if (s.sandbox !== "workspace-write") perm.push(S(" · ", C.t4), S(s.sandbox === "full-access" ? "沙箱 完全访问" : "沙箱 只读", s.sandbox === "full-access" ? C.ac : C.t2));
   const parts: Seg[][] = [
-    [S("⚡", C.t3), S(` ${sp ? sp.toFixed(0) : "—"}`, C.t1), S(" tok/s", C.t3)],
-    [S("缓存 ", C.t3), S(`${Math.round(cache * 100)}%`, C.t1)],
-    [S(ring, C.ac), S(` ${Math.round(used * 100)}%`, C.t1), S(" 上下文", C.t3)],
-    [S(` ⏵⏵ ${PERM_LABEL[s.permission]}${s.mode === "plan" ? " · PLAN 只读" : ""} `, C.t1, { bg: C.slab3 }),
-     S(` 沙箱 ${{ "read-only": "只读", "workspace-write": "工作区", "full-access": "完全" }[s.sandbox]} `, s.sandbox === "full-access" ? C.ac : C.t2, { bg: C.slab3 })],
+    sp ? [S(sp.toFixed(0), C.t1), S(" tok/s", C.t3)] : [],
+    s.usage ? [S("缓存 ", C.t3), S(`${Math.round(cache * 100)}%`, C.t1)] : [],
+    s.usage ? [S("上下文 ", C.t3), S(`${Math.round(used * 100)}%`, used >= 0.7 ? C.ac : C.t1)] : [],
+    perm,
     branchSegs(m.project),
   ];
   const goalHint = s.goal ? [["目标", `${truncate(s.goal.text, 18)}${s.goal.status === "paused" ? "（已暂停）" : s.goal.status === "done" ? "（已完成）" : s.goal.status === "stuck" ? "（停滞）" : ""}`]] : [];
@@ -55,24 +62,27 @@ export function drawFooter(g: Grid, m: ScreenModel, y: number, phase: Phase): vo
     : s.mode === "plan" ? [["PLAN", "只读计划中"], ["/plan off", "退出"], ["/", "命令"]]
     : [...goalHint, ...queueHint, ["/", "命令"], ["@", "文件"], ["tab", "思考"], ["shift+tab", "权限"]];
   const lw = segsWidth(left) + 3;
-  // 先保证右边放得下：放不下就依次丢掉分支、tok/s、上下文
-  const order = [4, 0, 2, 3];
-  let keep = parts.map((p) => p.length > 0);
-  const rightW = () => parts.reduce((n, p, i) => n + (keep[i] ? segsWidth(p) + 3 : 0), 0);
-  for (const k of order) { if (lw + rightW() + 2 <= m.cols - 3) break; keep[k] = false; }
-  let x = g.puts(3, y, left);
-  const right: Seg[] = [];
-  parts.forEach((p, i) => { if (keep[i]) { if (right.length) right.push(S("   ", C.t4)); right.push(...p); } });
+  // 组与组之间：速度/缓存/上下文一组用 ·，和权限、分支之间空宽一点
+  const sepAfter = (i: number) => (i < 2 ? dot : S("    ", C.t4));
+  const keep = parts.map((p) => p.length > 0);
+  const assemble = () => {
+    const out: Seg[] = [];
+    let prev = -1;
+    parts.forEach((p, i) => { if (!keep[i]) return; if (prev >= 0) out.push(sepAfter(prev)); out.push(...p); prev = i; });
+    return out;
+  };
+  for (const k of [4, 0, 1, 2, 3]) { if (lw + segsWidth(assemble()) + 2 <= m.cols - 3) break; keep[k] = false; }
+  const x = g.puts(3, y, left);
+  const right = assemble();
   const rw = segsWidth(right), rx = m.cols - 3 - rw;
   g.puts(rx, y, right);
   // 中间：上下文相关的键位提示（忙/等审批/闲各不同），放不下就少放
   let hx = x + 5;
   for (const [k, d] of hints) {
     const seg: Seg[] = [S(k!, C.t2), S(" " + d + "   ", C.t4)];
-    if (hx + segsWidth(seg) > rx - 1) break;
+    if (hx + segsWidth(seg) > rx - 2) break;
     hx = g.puts(hx, y, seg);
   }
-  void keep; keep = [];
 }
 
 /** 输入框上方的状态行：总体进度（不重复对话区里的步骤标题） */
@@ -91,49 +101,65 @@ export function drawStatus(g: Grid, m: ScreenModel, x: number, y: number, phase:
     segs.push(S(`${secs}s`, C.t2), S("  ·  ", C.t4), S(`↓ ${(s.turn.outTok / 1000).toFixed(1)}k tok`, C.t2), S("  ·  ", C.t4), S("esc 打断", C.t3));
     g.puts(x2, y, segs, maxX);
   } else if (phase === "wait") {
-    g.puts(x, y, [S("◆ ", C.ac), S("等你确认", C.ac), S("  ·  Kite 停在这一步，其他都已就绪", C.t3)], maxX);
+    // 等审批：审批面板和对话流里已经各说了一遍，这里不再重复
   } else if (phase === "idle" && s.finishedAt) {
-    const last = s.entries[s.entries.length - 1];
-    if (last?.kind === "done") g.puts(x, y, [S("✓ ", C.add), S("全部完成", C.t1), S("  ·  可以接着提要求", C.t3)], maxX);
-    else g.puts(x, y, [S("· ", C.t4), S("已停下", C.t2), S("  ·  可以接着说", C.t3)], maxX);
+    // 按上一回合怎么结束的说（斜杠命令自己的提示/报错不影响这一行）
+    if (s.lastEnd === "error") g.puts(x, y, [S("✕ ", C.del), S("出错停下", C.t1), S("  ·  看上面的提示，处理后可以接着说", C.t3)], maxX);
+    else if (s.lastEnd === "interrupted") g.puts(x, y, [S("· ", C.t4), S("已中断", C.t2), S("  ·  可以接着说", C.t3)], maxX);
+    else g.puts(x, y, [S("✓ ", C.add), S("全部完成", C.t1), S("  ·  可以接着提要求", C.t3)], maxX);
   }
 }
 
-/** 审批：全屏唯一一块带橙色的面板（暖色玻璃 + 粗橙竖条），选项可上下选 */
+/**
+ * 审批面板：普通命令（跑测试、构建）是安静的中性灰面板，只有左边一道橙竖条；
+ * 危险命令（删东西、强推、reset --hard、灾难清单）换暖色底 + 实心橙“危险”标签 + 原因，默认选中“拒绝”；
+ * 联网/装包/写工作区外这类“值得留意”的命令，标题后面跟一句原因。定级见 danger.ts。
+ */
 export function drawApproval(g: Grid, m: ScreenModel, x0: number, w: number, yBottom: number): number {
   const ap = m.state.approval!;
+  const risk = commandRisk(ap.command, m.state.cwd);
+  const danger = risk?.level === "danger";
   const a = spring(prog(m.now, ap.at, 500));
   const h = 10, y = yBottom - h + 1 + Math.round((1 - a) * 3);
+  const c1 = danger ? C.warm : C.slab3, c2 = danger ? C.warm2 : C.slab2;
   for (let j = 0; j < h; j++) for (let k = 0; k < w; k++) {
     const c = g.cell(x0 + k, y + j); if (!c || y + j > yBottom) continue;
-    const col = mix(C.warm, C.warm2, k / w);
+    const col = mix(c1, c2, k / w);
     c.cont = false; c.b = false; c.s = false;
     if (j === 0) { c.ch = k === 0 ? "▗" : k === w - 1 ? "▖" : "▄"; c.fg = col; c.bg = undefined; }
     else if (j === h - 1) { c.ch = k === 0 ? "▝" : k === w - 1 ? "▘" : "▀"; c.fg = col; c.bg = undefined; }
     else { c.ch = " "; c.bg = col; c.fg = undefined; }
   }
-  for (let j = 1; j < h - 1; j++) g.put(x0, y + j, "▍", { fg: C.ac, bg: C.warm });
+  for (let j = 1; j < h - 1; j++) g.put(x0, y + j, "▍", { fg: C.ac, bg: c1 });
   const X = x0 + 3, maxX = x0 + w - 2;
   const isCmd = !!ap.command;
-  const modeNote = m.state.permission === "auto-edit" ? "当前模式：自动改文件（命令仍需确认）" : m.state.permission === "ask" ? "当前模式：每步询问" : "";
-  g.puts(X, y + 1, [S("需要你确认", C.ac, { b: true }), S(isCmd ? "  ·  运行命令" : "  ·  " + truncate(ap.description, 30), C.t2), S(modeNote ? "   " + modeNote : "", C.t4)], maxX);
+  const modeNote = m.state.permission === "auto-edit" ? "自动改文件模式下，命令仍需确认" : m.state.permission === "ask" ? "每步询问模式" : "";
+  const head: Seg[] = danger
+    ? [S(" 危险 ", C.ink, { bg: C.ac, b: true }), S("  " + risk!.reason, C.ac)]
+    : [S("需要你确认", C.t1, { b: true }), S(isCmd ? "  ·  运行命令" : "  ·  " + truncate(ap.description, 30), C.t3)];
+  if (risk?.level === "caution") head.push(S("  ·  ", C.t4), S(risk.reason, C.ac));
+  else if (!danger && modeNote && X + segsWidth(head) + textWidth(modeNote) + 6 < maxX) head.push(S("     " + modeNote, C.t4));
+  g.puts(X, y + 1, head, maxX);
+  const ink = danger ? C.warmInk : C.ink;
   if (isCmd) {
     const cmdW = Math.min(textWidth(ap.command!) + 4, w - 10);
-    g.puts(X, y + 3, [S(" $ ", C.ac, { bg: C.warmInk }), S(truncate(ap.command!, cmdW - 4) + " ", C.t1, { bg: C.warmInk })], maxX);
-    if (X + cmdW + 4 < maxX - 10) g.puts(X + cmdW + 3, y + 3, [S(`在 ${m.project?.display ?? m.state.cwd} 里运行`, C.t3)], maxX);
+    g.puts(X, y + 3, [S(" $ ", danger ? C.ac : C.t3, { bg: ink }), S(truncate(ap.command!, cmdW - 4) + " ", C.t1, { bg: ink })], maxX);
+    const where = `在 ${m.project?.display ?? m.state.cwd} 里运行`;
+    if (X + cmdW + 4 + textWidth(where) < maxX) g.puts(X + cmdW + 3, y + 3, [S(where, C.t4)], maxX);
   } else {
     g.puts(X, y + 3, [S(ap.description, C.t1)], maxX);
   }
-  const opts: [string, string, string][] = [["1", "允许这一次", "y"], ["2", isCmd ? "本次会话里运行命令都允许" : "本次会话里这类操作都允许", "a"], ["3", "拒绝，并告诉 Kite 换个做法", "n"]];
+  const opts: [string, string, string][] = [["1", danger ? "仍然允许这一次" : "允许这一次", "y"], ["2", isCmd ? "本次会话里运行命令都允许" : "本次会话里这类操作都允许", "a"], ["3", "拒绝，并告诉 Kite 换个做法", "n"]];
   const ow = Math.min(60, w - 6);
+  const sel = danger ? C.warmSel : mix(C.slab3, C.white, 0.07);
   opts.forEach(([n, label, key], i) => {
     const yy = y + 5 + i, on = i === m.approvalSel;
     const flash = on && m.approvalFlashAt !== undefined && m.now - m.approvalFlashAt < 250;
-    if (on) g.fill(X - 1, yy, ow, 1, flash ? mix(C.warmSel, C.ac, 0.35) : C.warmSel);
+    if (on) g.fill(X - 1, yy, ow, 1, flash ? mix(sel, C.ac, 0.35) : sel);
     g.puts(X, yy, [S(on ? "❯ " : "  ", C.ac), S(n + ". ", on ? C.t2 : C.t4), S(label, on ? C.t1 : C.t2)], maxX);
     g.put(X + ow - 4, yy, key, { fg: on ? C.ac : C.t4 });
   });
-  g.puts(X, y + 8, [S("↑↓ 选择 · enter 确认 · 也可以直接按 y / a / n", C.t4)], maxX);
+  g.puts(X, y + 8, [S(danger ? "↑↓ 选择 · enter 确认（默认拒绝）· 也可以直接按 y / a / n" : "↑↓ 选择 · enter 确认 · 也可以直接按 y / a / n", C.t4)], maxX);
   return y;
 }
 

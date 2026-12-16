@@ -337,7 +337,7 @@ export function ProviderManager({ onDone }: { onDone?: () => void }) {
                   <div className={"kset-msg " + (testMsg[p.id]!.ok ? "ok" : "err")}>
                     {testMsg[p.id]!.text}
                     {testMsg[p.id]!.steps?.map((s) => (
-                      <div key={s.id} className="kcheck-step">{s.ok ? (s.skipped ? "–" : "✓") : "✗"} {s.title}：{s.text}</div>
+                      <div key={s.id} className={"kcheck-step" + (s.ok ? "" : " bad")}><Icon name={s.ok ? (s.skipped ? "minusLine" : "checkCircle") : "warning"} size={12} color="currentColor" />{s.title}：{s.text}</div>
                     ))}
                   </div>
                 )}

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { shouldCompact, cutIndex, compactMessages, compactPolicy } from "./compact.ts";
+import { shouldCompact, cutIndex, compactMessages, compactPolicy, recentFilePaths } from "./compact.ts";
 
 const u = (c: string) => ({ role: "user" as const, content: c });
 const a = (c: string) => ({ role: "assistant" as const, content: c });
@@ -111,4 +111,11 @@ test("回合口径：验证门/防转圈/截断续写/纠错提醒不算新回�
     assert.equal(isTurnStartMessage(u(c)), false, c);
   assert.equal(isTurnStartMessage(u("（系统提示：上一回合已跑满轮次上限，目标「x」尚未完成，自动续跑第 2 回合")), true);
   assert.equal(isTurnStartMessage(u("帮我改 bug")), true);
+});
+
+test("recentFilePaths：最新在前、去重、最多 5 个", () => {
+  const call = (p: string) => ({ role: "assistant" as const, content: "", toolCalls: [{ id: p, name: "edit_file", args: { path: p } }] });
+  const m = [call("a.ts"), call("b.ts"), call("a.ts"), call("c.ts"), call("d.ts"), call("e.ts"), call("f.ts")];
+  assert.deepEqual(recentFilePaths(m as never), ["f.ts", "e.ts", "d.ts", "c.ts", "a.ts"]);
+  assert.deepEqual(recentFilePaths([u("x")]), []);
 });

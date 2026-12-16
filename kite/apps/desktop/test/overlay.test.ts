@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createLayers, routeKey, menuKey, placeMenu, pushToast, toastLife, toastRemaining, TOAST_MS, type ToastItem } from "../src/overlay.ts";
+import { createLayers, routeKey, menuKey, placeMenu, menuMaxHeight, pushToast, toastLife, toastRemaining, TOAST_MS, type ToastItem } from "../src/overlay.ts";
 
 test("Esc 只关最上面一层，一次一层", () => {
   const L = createLayers(); const closed: string[] = [];
@@ -108,4 +108,10 @@ test("侧栏不再用打字的＋⋯；菜单不再用文字 ✓", () => {
   assert.equal(app.includes(">⋯</button>\n                        </div>"), false);
   assert.equal(app.includes('"✓ "'), false);
   assert.equal(/\.toast[^s]/.test(app.replace(/toast\(/g, "")), false, "旧的顶部居中 .toast 已移除");
+});
+
+test("菜单最高不伸出窗口：向上开时以上沿为限，向下开时以下沿为限，至少 120", () => {
+  assert.equal(menuMaxHeight({ top: 300, bottom: 330 }, 800, true), 288);
+  assert.equal(menuMaxHeight({ top: 300, bottom: 330 }, 800, false), 458);
+  assert.equal(menuMaxHeight({ top: 40, bottom: 70 }, 800, true), 120);
 });

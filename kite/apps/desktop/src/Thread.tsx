@@ -12,8 +12,8 @@
  *   像素能量条；每行一个 Phosphor Fill 单色图标，详情按图标缩进。失败用橙色小字，不用红。
  */
 import { memo, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { visibleWindow, diffTotals, MAX_VISIBLE_STEPS } from "./perf.ts";
-import type { FileChange } from "@kite/protocol";
+import { visibleWindow, windowOf, diffTotals, MAX_VISIBLE_STEPS } from "./perf.ts";
+import { turnSummaryParts, turnSummaryWorthShowing, type FileChange, type TurnSummary, type TurnSummaryPart } from "@kite/protocol";
 import { decodeDisplayText, type Step, type Turn, type Plan } from "./store.ts";
 import { Icon, Rich, basename, dirname } from "./ui.tsx";
 import { Markdown } from "./Markdown.tsx";
@@ -404,7 +404,7 @@ function TurnViewInner({
   const liveItem = items.find((it) => it.type === "row" && it.steps.some((x) => !x.done));
   const sum = done ? turnSummary(steps, spent, latest ? changes : undefined) : undefined;
   return (
-    <div className="turn">
+    <div className="turn" data-tid={turn.id}>
       {turn.user && (
         <div className={"umsg" + (live ? " kin-umsg" : "")}>
           {turn.images && turn.images.length > 0 && <div className="uimgs">{turn.images.map((src, i) => <img key={i} src={src} alt="" draggable={false} />)}</div>}
@@ -424,7 +424,7 @@ function TurnViewInner({
         <div className={"proc" + (done ? " done" : " live")} ref={procRef}>
           <ProcRail host={procRef} liveKey={liveItem?.id} count={items.length} waiting={waiting && latest && !!liveItem} done={done} />
           {win.hidden > 0 && (
-            <button className="proc-more" onClick={() => toggle(turn.id + ":all")}>更早 {win.hidden} 行已折叠 ›</button>
+            <button className="proc-more" onClick={() => toggle(turn.id + ":all")}>更早 {win.hidden} 行已折叠<Icon name="caretR" size={12} color="currentColor" /></button>
           )}
           {items.map((item) =>
             item.type === "plan" ? (
@@ -438,6 +438,7 @@ function TurnViewInner({
       <LiveAnswer turnId={turn.id} text={turn.answer} done={done} />
       {turn.reason === "interrupted" && <div className="stopped"><Icon name="stop" size={12} />已停止</div>}
       {turn.reason === "error" && <div className="stopped err"><Icon name="warning" size={12} color={THEME.accent} />出错了{turn.error ? `：${turn.error}` : ""}</div>}
+      {done && turn.summary && turnSummaryWorthShowing(turn.summary) && <TurnTail summary={turn.summary} />}
       {done && <div className="turnacts"><CopyAnswer turnId={turn.id} text={turn.answer} />{onFork && turnIndex !== undefined && (
         <button className="turnfork" onClick={() => onFork(turnIndex)} title="从此回合分叉一个新会话：历史截到这一回合，原会话保留不动，文件不回滚">
           ⋯
@@ -449,6 +450,23 @@ function TurnViewInner({
     </div>
   );
 }
+/** 回合尾一行：读 N · 改 N · 已验证/验证没过/未验证 · 用时（Phosphor Fill 图标；没过/未验证用点缀橙，其余灰白） */
+const TAIL_ICON: Record<TurnSummaryPart["key"], IconName> = { reads: "eye", edits: "edit", verify: "checkCircle", time: "clock" };
+export function TurnTail({ summary }: { summary: TurnSummary }) {
+  const parts = turnSummaryParts(summary);
+  return (
+    <div className="tail kin-fade" aria-label={parts.map((p) => p.text).join("，")}>
+      {parts.map((p, i) => (
+        <span key={p.key} className={"tail-p" + (p.tone === "warn" ? " warn" : "")} title={p.title}>
+          {i > 0 && <i>·</i>}
+          <Icon name={p.key === "verify" && p.tone === "warn" ? "warning" : TAIL_ICON[p.key]} size={12} color="currentColor" />
+          {p.text}
+        </span>
+      ))}
+    </div>
+  );
+}
+
 /** memo：props 不变就跳过重渲染（不再传每帧变化的 t，最新回合也只在它的数据变了时重画） */
 export const TurnView = memo(TurnViewInner);
 
@@ -456,9 +474,17 @@ export const TurnView = memo(TurnViewInner);
 const NO_CHANGES: FileChange[] = [];
 export interface TurnListProps {
   turns: Turn[];
-  /** 最多渲染最近多少个回合（更早的折叠成一行；往上翻一页页加） */
+  /** 窗口里最多渲染多少个回合（更早的折叠成一行；往上翻一页页加） */
   limit: number;
+  /** 窗口末尾（不含）的绝对下标：缺席 = 贴着最新回合（虚拟滚动往上翻远了才有，见 perf.ts TurnWindow） */
+  end?: number;
+  /** 内核那边还没拉过来的更早回合数（分页回放）：算进“更早 N 个回合”，回合序号（分叉用）也要加上它 */
+  hiddenBefore?: number;
   onMore: () => void;
+  /** 往下再看一页（窗口不在最新时） */
+  onNewer?: () => void;
+  /** 直接回到最新 */
+  onLatest?: () => void;
   changes: FileChange[];
   changesAt?: number;
   browser?: { url: string; image: string; at: number };
@@ -477,21 +503,27 @@ export interface TurnListProps {
  * 回合列表单独 memo：App 每次渲染（动画窗口里逐帧、桌宠/输入框状态变化）不再把几千个回合元素重新 map 一遍，
  * 只有回合数据、窗口大小、最新回合要用的改动/审批/思考强度变了才重算。
  */
-export const TurnList = memo(function TurnList({ turns, limit, onMore, changes, changesAt, browser, waiting, ui, onRevert, onView, onCommit, onFork, onBrowser, effort, noRevert }: TurnListProps) {
-  const win = visibleWindow(turns.length, limit, false);
+export const TurnList = memo(function TurnList({ turns, limit, end, hiddenBefore = 0, onMore, onNewer, onLatest, changes, changesAt, browser, waiting, ui, onRevert, onView, onCommit, onFork, onBrowser, effort, noRevert }: TurnListProps) {
+  const win = windowOf(turns.length, { limit, ...(end !== undefined ? { end } : {}) });
   return (
     <>
-      {win.hidden > 0 && <button className="fold" onClick={onMore}>更早 {win.hidden} 个回合已折叠 · 点击展开</button>}
-      {turns.slice(win.start).map((turn, j) => {
+      {win.above + hiddenBefore > 0 && <button className="fold" onClick={onMore}>更早 {win.above + hiddenBefore} 个回合已折叠 · 点击展开</button>}
+      {turns.slice(win.start, win.end).map((turn, j) => {
         const i = win.start + j;
         const latest = i === turns.length - 1;
         return (
           <TurnView key={turn.id} turn={turn} latest={latest}
             changes={latest ? changes : NO_CHANGES} changesAt={changesAt} browser={latest ? browser : undefined} waiting={latest && waiting}
             ui={ui}
-            onRevert={onRevert} onView={onView} onCommit={onCommit} onFork={onFork} onBrowser={onBrowser} turnIndex={i} effort={latest ? effort : 2} noRevert={latest && noRevert} />
+            onRevert={onRevert} onView={onView} onCommit={onCommit} onFork={onFork} onBrowser={onBrowser} turnIndex={hiddenBefore + i} effort={latest ? effort : 2} noRevert={latest && noRevert} />
         );
       })}
+      {win.below > 0 && (
+        <div className="fold-newer">
+          <button className="fold" onClick={onNewer}>后面还有 {win.below} 个回合 · 继续往下</button>
+          <button className="fold" onClick={onLatest}>回到最新</button>
+        </div>
+      )}
     </>
   );
 });
