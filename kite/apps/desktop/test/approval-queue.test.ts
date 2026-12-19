@@ -35,3 +35,5 @@ test("同 id 重发不重复入队；回合结束清队列", () => {
   assert.equal(s.approval, undefined);
   assert.equal(s.approvalQueue.length, 0);
 });
+
+// CI 重跑触发（本地全量测试全过，上一轮 CI 偶发失败）
