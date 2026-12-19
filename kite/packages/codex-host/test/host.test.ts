@@ -76,11 +76,15 @@ test("writeCodexHome：config.toml 指向桥、模型目录声明 1M 窗口与�
 
 test("环境变量：强制 NO_PROXY、隔离 CODEX_HOME、token、PATH 追加、去掉 OPENAI_API_KEY", () => {
   assert.equal(withNoProxy({ NO_PROXY: "corp.local" })["NO_PROXY"], "corp.local,127.0.0.1,localhost");
-  const env = buildCodexEnv({ base: { PATH: "/usr/bin", OPENAI_API_KEY: "sk", HTTPS_PROXY: "http://p:1" }, codexHome: "/h", envKey: "KITE_BRIDGE_KEY", token: "tok", pathDirs: ["/rg"] });
+  const env = buildCodexEnv({ base: { PATH: "/usr/bin", OPENAI_API_KEY: "sk", HTTPS_PROXY: "http://p:1", POLYACT_WINDOWS_REGISTERED_CORE: "1", CODEX_HOME: "/user/.codex", CODEX_SANDBOX: "x", Codex_Foo: "y" }, codexHome: "/h", envKey: "KITE_BRIDGE_KEY", token: "tok", pathDirs: ["/rg"] });
   assert.equal(env["CODEX_HOME"], "/h");
   assert.equal(env["KITE_BRIDGE_KEY"], "tok");
   assert.equal(env["no_proxy"], "127.0.0.1,localhost");
   assert.equal(env["OPENAI_API_KEY"], undefined);
+  // 别的 Codex 客户端留下的变量不许继承（registered-core 开关会让 unified exec 全挂，见 host.ts）
+  assert.equal(env["POLYACT_WINDOWS_REGISTERED_CORE"], undefined);
+  assert.equal(env["CODEX_SANDBOX"], undefined);
+  assert.equal(env["Codex_Foo"], undefined);
   assert.equal(env["PATH"], ["/rg", "/usr/bin"].join(path.delimiter));
 });
 

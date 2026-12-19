@@ -22,7 +22,10 @@ export function pickMaterial(platform: string, release: string, env: NodeJS.Proc
   if (forced === "acrylic" || forced === "mica" || forced === "none") return forced;
   if (platform !== "win32") return "none";
   const build = Number(release.split(".")[2] ?? 0);
-  return build >= 22621 ? "acrylic" : "none";
+  // 硬规则：纯色实底、禁玻璃/模糊——默认一律 none（acrylic 毛玻璃会透出桌面）。
+  // 想试材质的人自己设 KITE_MATERIAL=acrylic|mica 强制（上面已处理）。
+  void build;
+  return "none";
 }
 
 /** 给界面的查询参数（apps/desktop 现在从地址栏读 server/cwd/provider/model） */

@@ -1073,10 +1073,13 @@ export function App() {
   /* ---------- 主题：浅色 / 深色，记住选择；切换时一道斜向光带从右往左扫过，扫过处换成新主题 ---------- */
   const SWEEP = 1.3;
   const setThemeNow = (name: ThemeName) => { applyTheme(name); u.theme.name = name; if (!DEMO) try { localStorage.setItem(THEME_KEY, name); } catch { /* 无痕模式 */ } };
-  const flipTheme = () => {
+  const flipTheme = (target?: ThemeName) => {
     const at = now(); act();
-    if (u.theme.sweep && !u.theme.sweep.done) return; // 上一道光带还没扫完
-    const next: ThemeName = u.theme.name === "dark" ? "light" : "dark";
+    const next: ThemeName = target ?? (u.theme.name === "dark" ? "light" : "dark");
+    if (next === u.theme.name && !(u.theme.sweep && !u.theme.sweep.done)) return;
+    // 上一道光带还没扫完时不许吞掉这次点击（真机实测：浅→深第一次点没反应、第二次才切）：
+    // 把上一道直接收尾，立刻按新目标再扫一次。
+    if (u.theme.sweep && !u.theme.sweep.done) { try { u.theme.sweep.anim?.finish(); } catch { /* 动画已结束 */ } u.theme.sweep.done = true; }
     u.theme.at = at;
     const doc = document as Document & { startViewTransition?: (cb: () => void) => { ready: Promise<void>; finished: Promise<void> } };
     if (!doc.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) { setThemeNow(next); force(); return; }
@@ -1168,17 +1171,17 @@ export function App() {
   // 窄窗口自动收起左右栏，保证对话区有最小可读宽度；用户手动再打开不会被立刻关掉
   const lastWinW = useRef(innerWidth);
   useEffect(() => {
-    const closeFor = (w: number) => {
-      if (w < 1200 && u.layout.rightOpen) toggleSide("right", false);
-      if (w < 980 && u.layout.leftOpen) toggleSide("left", false);
-    };
-    if (innerWidth < 1200 && u.layout.rightOpen) toggleSide("right", false);
-    if (innerWidth < 980 && u.layout.leftOpen) toggleSide("left", false);
+    // 阈值含等号：窗口正好 1200 时右栏也要收（真机实测 1200 宽横向溢出 199px）。
+    // 左栏阈值 1120：窗口最小宽 1080（electron MIN_SIZE），旧的 980 永远触发不了；
+    // 不降 MIN_SIZE 是因为 1080 以下对话区+输入框本身就挤，收左栏比缩窗口更保可读性。
+    const RIGHT_MAX = 1200, LEFT_MAX = 1120;
+    if (innerWidth <= RIGHT_MAX && u.layout.rightOpen) toggleSide("right", false);
+    if (innerWidth <= LEFT_MAX && u.layout.leftOpen) toggleSide("left", false);
     const on = () => {
       const w = innerWidth, p = lastWinW.current;
       lastWinW.current = w;
-      if (w < 1200 && p >= 1200 && u.layout.rightOpen) toggleSide("right", false);
-      if (w < 980 && p >= 980 && u.layout.leftOpen) toggleSide("left", false);
+      if (w <= RIGHT_MAX && p > RIGHT_MAX && u.layout.rightOpen) toggleSide("right", false);
+      if (w <= LEFT_MAX && p > LEFT_MAX && u.layout.leftOpen) toggleSide("left", false);
     };
     addEventListener("resize", on);
     return () => removeEventListener("resize", on);
@@ -1788,7 +1791,7 @@ export function App() {
         base={params.get("server") ?? "http://127.0.0.1:4317"} token={params.get("token") ?? undefined} canSaveKey={canSaveKey} keyStorage={keyStorage}
         onKeySaved={() => { if (!sid.current) retryRef.current(); else void fetch(`${params.get("server") ?? "http://127.0.0.1:4317"}/api/models${params.get("token") ? `?token=${encodeURIComponent(params.get("token")!)}` : ""}`).then((r) => r.json()).then((j: { models?: { provider: string; model: string }[] }) => setModelList(j.models ?? [])).catch(() => {}); }}
         access={access} canSetAccess={DEMO || !!sid.current} onAccess={setAccess}
-        theme={u.theme.name} onTheme={(n) => { if (n !== u.theme.name) flipTheme(); }}
+        theme={u.theme.name} onTheme={(n) => flipTheme(n)}
         pet={petPrefs} sysReduced={sysReduced} onPet={savePetPrefs} /></Suspense>}
       {(() => {
         const m = sessMenu ?? lastSessMenu.current;

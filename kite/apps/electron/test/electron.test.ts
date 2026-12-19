@@ -164,8 +164,8 @@ test("窗口状态：存取、坏文件用默认、跑出屏幕回主屏居中�
 
 /* ---------------- 外壳：材质、地址、静态文件、代理 ---------------- */
 
-test("pickMaterial：Win11 22H2+ 用 acrylic，旧 Windows/Linux 不用，环境变量可强制", () => {
-  assert.equal(pickMaterial("win32", "10.0.22631"), "acrylic");
+test("pickMaterial：默认纯色实底 none（禁玻璃），环境变量可强制", () => {
+  assert.equal(pickMaterial("win32", "10.0.22631"), "none");
   assert.equal(pickMaterial("win32", "10.0.22000"), "none");
   assert.equal(pickMaterial("win32", "10.0.19045"), "none");
   assert.equal(pickMaterial("linux", "6.1.0"), "none");

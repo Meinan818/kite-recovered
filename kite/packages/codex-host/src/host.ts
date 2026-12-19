@@ -78,6 +78,12 @@ export function withNoProxy(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 /** 构造 codex 子进程的环境变量 */
 export function buildCodexEnv(opts: { base: NodeJS.ProcessEnv; codexHome: string; envKey: string; token: string; pathDirs: string[] }): NodeJS.ProcessEnv {
   const env = withNoProxy({ ...opts.base });
+  // 别让别的 Codex 客户端（桌面版/分叉版）留在环境里的变量混进来：它们会改变
+  // app-server 的沙箱行为。实测（2026-12-20 真机）：POLYACT_WINDOWS_REGISTERED_CORE
+  // 一类 registered-core 开关被继承后，未打包进程没有 package identity，
+  // unified exec 每次都报 "registered Core process has no package identity"，
+  // 简单 echo 也失败。CODEX_* 同理（CODEX_HOME 下面用 Kite 自己的覆盖）。
+  for (const k of Object.keys(env)) if (/^(POLYACT_|CODEX_)/i.test(k)) delete env[k];
   env["CODEX_HOME"] = opts.codexHome;
   env[opts.envKey] = opts.token;
   // 别让用户全局的 OpenAI key 混进来

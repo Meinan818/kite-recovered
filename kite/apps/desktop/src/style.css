@@ -3642,7 +3642,7 @@ button.ib:hover {
 }
 
 /* 窄窗口：左右栏自动收起后，保证对话区最小可读宽度 */
-@media (max-width: 980px) {
+@media (max-width: 1120px) {
   .win { inset: 14px 16px; }
   .title { padding-left: 14px; }
 }
