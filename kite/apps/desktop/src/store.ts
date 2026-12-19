@@ -75,8 +75,10 @@ export interface State {
   historyPreview?: boolean;
   /** 内核正在跑的回合 id：步骤事件不带 turnId，靠它归属，避免忙时新发的乐观回合把旧事件串走 */
   activeTurnId?: string;
-  /** 等用户拍板的审批 */
+  /** 等用户拍板的审批（当前显示的一条） */
   approval?: Approval;
+  /** 并发审批排队：模型并行发多条命令时审批会同时到，逐个弹出，批准一个自动弹下一个（不能覆盖当前条，否则被覆盖的永远没人批、回合卡死） */
+  approvalQueue: Approval[];
   /** 刚处理完的审批（用来做面板收回、螃蟹放下钳子的动画） */
   approvalDone?: Approval & { allow: boolean; always: boolean; doneAt: number };
   /** 本会话“总是允许”过的命令 */
@@ -88,7 +90,7 @@ export interface State {
     /** 内核逐轮累计（底栏用量面板用）；旧内核不发就没有 */
     totals?: UsageTotals; turnTotals?: UsageTotals };
 }
-export const initial: State = { lastSeq: 0, cwd: "", modelAt: -9, effort: "high", permission: "full-auto", mode: "normal", planProposed: false, sandbox: "workspace-write", queued: [], skills: [], turns: [], busy: false, historyBefore: 0, alwaysAllow: [], changes: [], changesAt: 0, terminal: "", termLines: [] };
+export const initial: State = { lastSeq: 0, cwd: "", modelAt: -9, effort: "high", permission: "full-auto", mode: "normal", planProposed: false, sandbox: "workspace-write", queued: [], skills: [], turns: [], busy: false, historyBefore: 0, approvalQueue: [], alwaysAllow: [], changes: [], changesAt: 0, terminal: "", termLines: [] };
 
 const fmtTok = (n: number) => n.toLocaleString("en-US");
 const fmtUsd = (n: number) => `$${n < 0.01 ? n.toFixed(4) : n.toFixed(2)}`;
@@ -202,7 +204,11 @@ export function reduce(s: State, a: Action): State {
   if (a.type === "approval.reply") {
     if (!s.approval) return s;
     const ap = s.approval, always = !!a.always && a.allow;
-    return { ...s, approval: undefined, approvalDone: { ...ap, allow: a.allow, always, doneAt: t }, alwaysAllow: always && ap.command ? [...s.alwaysAllow, ap.command] : s.alwaysAllow };
+    const [next, ...rest] = s.approvalQueue;
+    // 队列里还有：立刻顶上下一条（at 刷新让卡片动画重演），不走收起动画；没有了才记 approvalDone 收卡
+    return { ...s, approval: next ? { ...next, at: t } : undefined, approvalQueue: rest,
+      approvalDone: next ? undefined : { ...ap, allow: a.allow, always, doneAt: t },
+      alwaysAllow: always && ap.command ? [...s.alwaysAllow, ap.command] : s.alwaysAllow };
   }
   const e = a.e;
   if (e.seq <= s.lastSeq) return s; // 重连补发的重复事件
@@ -272,7 +278,13 @@ export function reduce(s: State, a: Action): State {
         return { ...x, plan: { stepId: old?.stepId ?? e.stepId, items: e.items, at: t, firstAt: old?.firstAt ?? t, since } };
       });
     }
-    case "approval.request": { const diff = (e as { diff?: unknown }).diff; return { ...s, approval: { id: e.approvalId, description: e.description, command: e.command, ...(e.danger ? { danger: true } : {}), ...(e.remember ? { remember: e.remember } : {}), ...(typeof diff === "string" && diff ? { diff } : {}), at: t } }; }
+    case "approval.request": {
+      const diff = (e as { diff?: unknown }).diff;
+      const req: Approval = { id: e.approvalId, description: e.description, command: e.command, ...(e.danger ? { danger: true } : {}), ...(e.remember ? { remember: e.remember } : {}), ...(typeof diff === "string" && diff ? { diff } : {}), at: t };
+      if (s.approval?.id === req.id || s.approvalQueue.some((x) => x.id === req.id)) return s; // 重发去重
+      // 当前没在显示就直接弹；正在显示的排队等，绝不覆盖（覆盖 = 那条审批永远没人批，回合卡死到手动停止）
+      return s.approval ? { ...s, approvalQueue: [...s.approvalQueue, req] } : { ...s, approval: req };
+    }
     case "changes.updated": {
       const s2 = { ...s, changes: e.files, changesAt: t };
       // 本步改动挂到对应步骤上；累计表只驱动改动面板/回合收尾条
@@ -307,7 +319,7 @@ export function reduce(s: State, a: Action): State {
         ...(sum ? { summary: sum } : {}),
         steps: x.steps.map((st) => (st.done ? st : { ...st, done: true, ok: false, finishedAt: t, durationMs: st.durationMs ?? Math.max(0, Math.round((t - st.startedAt) * 1000)), summary: st.summary ?? (e.reason === "interrupted" ? "已停止" : "未完成") })),
       }));
-      return { ...s2, busy: isActive ? false : s.busy, activeTurnId: isActive ? undefined : s.activeTurnId, approval: isActive ? undefined : s.approval, approvalDone: isActive && ap ? { ...ap, allow: false, always: false, doneAt: t } : s.approvalDone };
+      return { ...s2, busy: isActive ? false : s.busy, activeTurnId: isActive ? undefined : s.activeTurnId, approval: isActive ? undefined : s.approval, approvalQueue: isActive ? [] : s.approvalQueue, approvalDone: isActive && ap ? { ...ap, allow: false, always: false, doneAt: t } : s.approvalDone };
     }
     default: return s;
   }
