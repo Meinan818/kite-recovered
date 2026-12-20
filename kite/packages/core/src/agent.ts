@@ -26,6 +26,7 @@ import { HookEngine, TOOL_ALIASES, hookToolName, hookPermissionMode, hookContext
 import { isTurnStartMessage } from "./fork.ts";
 import { ToolErrorLedger, toolErrorFeedback, REPEAT_ERROR_LIMIT, classifyToolError } from "./tool-errors.ts";
 import { messagesForModel } from "./history.ts";
+import { pushContinuationReminder } from "./continuation-gate.ts";
 
 /** 去掉 sessionId/seq/at 的事件草稿（内核发出时补上） */
 export type Draft = KiteEvent extends infer E ? (E extends unknown ? Omit<E, "sessionId" | "seq" | "at"> : never) : never;
@@ -276,9 +277,9 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
       // 正文/思考写满单次输出上限：自动续写（同 codex-bridge 的口径），续写 MAX_CUTOFF_CONTINUES 次仍截断就收尾说明
       if (result.cutoff) {
         if (++cutoffStreak <= MAX_CUTOFF_CONTINUES) {
-          s.messages.push({ role: "user", content: CUTOFF_CONTINUE });
           answerState.glue = true; // 续写是接着半句写，不加分隔
-          continue;
+          if (pushContinuationReminder(s.messages, CUTOFF_CONTINUE)) continue;
+          answerState.glue = false;
         }
         emit({ type: "answer.delta", turnId, text: CUTOFF_NOTE });
         emit({ type: "turn.finished", turnId, summary: facts.summary(), reason: "done" });
@@ -295,8 +296,7 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
           return { kind: "stuck", error: stuckWhy, ...stats };
         }
         if (result.toolCalls.length === 0) {
-          s.messages.push({ role: "user", content: correctionText(result.correction) });
-          continue;
+          if (pushContinuationReminder(s.messages, correctionText(result.correction))) continue;
         }
         // 部分成功：先执行恢复出来的，纠错消息在工具结果之后补（见下方）
       } else recoveryStreak = 0;
@@ -306,8 +306,7 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
           // 改了代码却没跑通验证就想收尾：追加一条提醒续一轮（只提醒一次，不改前缀）
           verifyGateUsed = true;
           emit({ type: "notice", level: "info", text: st === "failed" ? "最近一次验证没通过，让它先处理再收尾" : "改了代码但还没跑验证，让它先验证再收尾" });
-          s.messages.push({ role: "user", content: evidence.reminderText() });
-          continue;
+          if (pushContinuationReminder(s.messages, evidence.reminderText())) continue;
         }
         // Stop 钩子：用户脚本可要求再干一轮（decision:block / 退出码 2，理由当成续轮提示）；
         // stop_hook_active=true 表示本回合已被 Stop 续过，脚本应据此放行；内核再兜 MAX_STOP_HOOK_CONTINUES 次上限
@@ -318,8 +317,8 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
           if (agg?.block && !agg.stop && !abort.signal.aborted) {
             stopHookContinues++;
             emit({ type: "notice", level: "info", text: `Stop 钩子要求再干一轮：${agg.block.slice(0, 120)}` });
-            s.messages.push({ role: "user", content: `<system-reminder>\n（Stop 钩子要求继续这一回合，先别收尾）\n${agg.block}\n</system-reminder>` });
-            continue;
+            const stopReminder = `<system-reminder>\n（Stop 钩子要求继续这一回合，先别收尾）\n${agg.block}\n</system-reminder>`;
+            if (pushContinuationReminder(s.messages, stopReminder)) continue;
           }
         }
         const note = evidence.summaryNotice();
