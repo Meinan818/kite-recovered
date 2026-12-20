@@ -8,7 +8,7 @@ import type { CommandRule } from "@kite/tools";
 import type { KernelLike } from "@kite/core";
 import { connectShared } from "./shared.ts";
 import { App } from "./app.tsx";
-import { parseArgs, resolveFromDisk, kiteHome, eventLogOpt, HELP, configPath, addCommandRuleToConfigFile } from "./config.ts";
+import { parseArgs, resolveFromDisk, kiteHome, eventLogOpt, HELP, configPath, addCommandRuleToConfigFile, readCommandRulesMap, setCommandRulesInConfigFile } from "./config.ts";
 import { demoProvider, demoRegistry, demoRecent, makeDemoProject } from "./demo.ts";
 import { wireMcp, discoverSkillsSafe, runMcpCmd, runWorktree, type McpWiring } from "./mcp.ts";
 import { withSkillsAppendix } from "./extras.ts";
@@ -51,6 +51,26 @@ if (process.argv[2] === "cache") {
     { ...(process.argv[3] ? { sessionId: process.argv[3] } : {}), limit: 50 });
   console.log(formatCacheLedger(entries));
   process.exit(0);
+}
+if (process.argv[2] === "rules") {
+  // 看/删 config.json 里“总是允许”记住的命令前缀规则
+  const rest = process.argv.slice(3).filter(Boolean);
+  const map = readCommandRulesMap(configPath());
+  if (!rest.length) {
+    const es = Object.entries(map);
+    console.log(es.length ? es.map(([k, v]) => `${k}  ${v}`).join("\n") : "还没有记住的命令规则（在审批卡点“本会话都允许”会自动写进 config.json）");
+    process.exit(0);
+  }
+  if (rest[0] === "delete" || rest[0] === "rm" || rest[0] === "del") {
+    const key = rest.slice(1).join(" ").trim();
+    if (!key || !(key in map)) { console.error(`没有这条规则：${key || "（要写前缀，如 kite rules delete \"npm test\"）"}`); process.exit(1); }
+    delete map[key];
+    setCommandRulesInConfigFile(configPath(), map);
+    console.log(`已删除：${key}`);
+    process.exit(0);
+  }
+  console.error("用法：kite rules | kite rules delete <前缀>");
+  process.exit(2);
 }
 if (process.argv[2] === "exec") {
   const { parseExecArgs, runExec } = await import("./exec.ts");
