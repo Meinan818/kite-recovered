@@ -338,6 +338,7 @@ export const HELP = `Kite — 你自己的 coding agent
         kite providers（列出已配置的模型服务）、kite providers test [服务名]（拉模型列表测连接，不打印 key）、
         kite mcp（列出已配置的 MCP 服务及连接状态）、kite worktree new|merge|discard [名字]（git worktree 隔离）、
         kite cache [会话id]（看缓存命中率与压缩决策记录）、
+        kite rules（看/删“总是允许”记住的命令前缀规则）、
         kite replay <会话id> [--turn N --cwd 目录]（列出/回放会话里的某一回合，比对事件是否一致；
         日志在 ~/.kite/events，KITE_EVENT_LOG=0 关闭记录）
 配置：~/.kite/config.json（多个模型服务、可在界面里 /model 切换；
