@@ -19,7 +19,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { createProvider, presetDefaultModels, PRESETS, type Provider, type ProviderKind } from "@kite/providers";
 import { migrateModelId, normalizeEffort, type Effort, type ModelRef, type PermissionMode } from "@kite/protocol";
-import type { CommandRule } from "@kite/tools";
+import { addRules, type CommandRule } from "@kite/tools";
 import { loadKeysIntoEnv, putKey, secretEnvName, type KeyScheme, type KeystoreOpts } from "./keystore.ts";
 
 /** 配置文件里一个模型服务的写法 */
@@ -365,6 +365,45 @@ export function setDefaultInConfigFile(file: string, ref: ModelRef, env: NodeJS.
   renameSync(tmp, file);
   try { chmodSync(file, 0o600); } catch { /* Windows 上忽略 */ }
   return next;
+}
+
+/** 读 config.json 的 commandRules 原表（设置页“记住的规则”用）：只留合法的 allow/ask/deny。 */
+export function readCommandRulesMap(file: string): Record<string, string> {
+  const raw = loadConfigFile(file)?.commandRules;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) if (v === "allow" || v === "ask" || v === "deny") out[k] = v;
+  return out;
+}
+
+/** 整表写回 config.json 的 commandRules（设置页删规则用）；空表就删掉这个字段。 */
+export function setCommandRulesInConfigFile(file: string, rules: Record<string, string>): ConfigFile {
+  const cfg: ConfigFile = loadConfigFile(file) ?? {};
+  const clean: Record<string, string> = {};
+  for (const [k, v] of Object.entries(rules)) if (k.trim() && (v === "allow" || v === "ask" || v === "deny")) clean[k.trim()] = v;
+  const next: ConfigFile = { ...cfg };
+  if (Object.keys(clean).length) next.commandRules = clean; else delete next.commandRules;
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n", { mode: 0o600 });
+  renameSync(tmp, file);
+  try { chmodSync(file, 0o600); } catch { /* Windows 上忽略 */ }
+  return next;
+}
+
+/**
+ * “总是允许”新增的一条命令前缀规则写回 config.json 的 commandRules（下一次开会话也生效）。
+ * 已有同前缀同决定就不写；返回 true = 这次真的写了。
+ */
+export function addCommandRuleToConfigFile(file: string, rule: CommandRule): boolean {
+  const cfg: ConfigFile = loadConfigFile(file) ?? {};
+  const cur = parseCommandRules(cfg.commandRules).rules;
+  const merged = addRules(cur, [rule]);
+  if (merged.length === cur.length) return false;
+  const map: Record<string, string> = {};
+  for (const r of merged) map[r.prefix.join(" ")] = r.decision;
+  setCommandRulesInConfigFile(file, map);
+  return true;
 }
 
 /**

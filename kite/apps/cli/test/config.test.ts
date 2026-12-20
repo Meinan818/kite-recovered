@@ -175,3 +175,18 @@ test("config.json 的 commandRules：好的进 Resolved.commandRules，写坏的
   assert.equal(parseCommandRules(["npm test"]).errors.length, 1);
   assert.deepEqual(resolveConfig({ default: "deepseek/deepseek-flash", providers: { deepseek: { preset: "deepseek", apiKey: "sk-x", models: ["deepseek-flash"] } } } as never, {}).commandRules, []);
 });
+
+test("commandRules 写回：总是允许加一条 allow（去重），设置页可整表读/删", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "kite-command-rules-"));
+  const f = join(dir, "config.json");
+  writeFileSync(f, JSON.stringify({ default: "deepseek/deepseek-flash", providers: { deepseek: { preset: "deepseek", apiKey: "sk-x", models: ["deepseek-flash"] } } }));
+  const { addCommandRuleToConfigFile, readCommandRulesMap, setCommandRulesInConfigFile, loadConfigFile } = await import("../src/config.ts");
+  assert.equal(addCommandRuleToConfigFile(f, { prefix: ["npm", "test"], decision: "allow" }), true);
+  assert.deepEqual(readCommandRulesMap(f), { "npm test": "allow" });
+  assert.equal(addCommandRuleToConfigFile(f, { prefix: ["npm", "test"], decision: "allow" }), false, "同规则不重复写");
+  assert.deepEqual(loadConfigFile(f)!.commandRules, { "npm test": "allow" });
+  assert.equal(loadConfigFile(f)!.default, "deepseek/deepseek-flash", "其它字段原样保留");
+  setCommandRulesInConfigFile(f, {});
+  assert.deepEqual(readCommandRulesMap(f), {});
+  assert.equal(loadConfigFile(f)!.commandRules, undefined);
+});

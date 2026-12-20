@@ -9,7 +9,7 @@ import path from "node:path";
 import type http from "node:http";
 import { Kernel, SessionStore, contextLimitForModel } from "@kite/core";
 import { createServer, discover, writeLock, removeLock, lockPath, EngineRouter, codexConnector, probeCodex, normalizeEngine, type DaemonInfo, type CodexConnectOptions } from "@kite/server";
-import { resolveConfig, loadConfigFile } from "@kite/cli/src/config.ts";
+import { addCommandRuleToConfigFile, readCommandRulesMap, resolveConfig, loadConfigFile, setCommandRulesInConfigFile } from "@kite/cli/src/config.ts";
 import { wireMcp, type McpStatus } from "@kite/cli/src/mcp.ts";
 import { setCodexPath } from "./settings.ts";
 import type { CommandRule } from "@kite/tools";
@@ -76,6 +76,8 @@ export async function startLocalService(o: LocalOptions): Promise<ServiceHandle>
   let mcpServers: Parameters<typeof wireMcp>[0] = {};
   let mcpConfigErrors: string[] = [];
   let commandRules: CommandRule[] = [];
+  // “总是允许”新增的规则写回 config.json（下次开会话也生效）
+  const rememberCommandRule = (rule: CommandRule) => { try { addCommandRuleToConfigFile(o.configFile, rule); } catch { /* 写配置失败不影响本会话 */ } };
   let engine: "kite" | "codex" | undefined;
   let codexPath: string | undefined;
   try {
@@ -97,6 +99,7 @@ export async function startLocalService(o: LocalOptions): Promise<ServiceHandle>
     providers, ...(mcp.registry ? { registry: mcp.registry } : {}),
     ...(compactModel ? { compactModel } : {}),
     ...(commandRules.length ? { commandRules } : {}),
+    onCommandRuleAdded: rememberCommandRule,
     cacheLedgerDir: path.join(o.home, "cache-ledger"),
     hooks: true,
     // 会话事件日志（可回放，见 core/replay.ts）；KITE_EVENT_LOG=0 关闭
@@ -119,6 +122,7 @@ export async function startLocalService(o: LocalOptions): Promise<ServiceHandle>
     kite: kernel,
     ...(engine ? { engine } : {}),
     ...(commandRules.length ? { commandRules } : {}),
+    onCommandRuleAdded: rememberCommandRule,
     // Codex 会话也写事件日志（同自研内核目录，kite replay 可查看）
     ...(process.env.KITE_EVENT_LOG === "0" ? {} : { eventLogDir: path.join(o.home, "events") }),
     ...(codexPath ? { codexPath } : {}),
@@ -131,7 +135,9 @@ export async function startLocalService(o: LocalOptions): Promise<ServiceHandle>
   router.subscribe((e) => {
     if (e.type === "turn.finished") void router.idle(e.sessionId).then(() => store.save(router.snapshot(e.sessionId))).catch(() => {});
   });
-  const server: http.Server = createServer({ kernel: router, models, ...(model ? { defaultModel: model } : {}), store, token });
+  const server: http.Server = createServer({ kernel: router, models, ...(model ? { defaultModel: model } : {}), store, token,
+    getCommandRules: () => readCommandRulesMap(o.configFile),
+    setCommandRules: (rules) => { setCommandRulesInConfigFile(o.configFile, rules); } });
   const listen = (port: number) => new Promise<void>((ok, bad) => {
     server.once("error", bad);
     server.listen(port, host, () => { server.off("error", bad); ok(); });

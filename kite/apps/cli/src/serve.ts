@@ -10,7 +10,8 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { Kernel, SessionStore, contextLimitForModel } from "@kite/core";
 import { createServer, writeLock, removeLock, discover, lockPath, EngineRouter, codexConnector, normalizeEngine } from "@kite/server";
-import { resolveFromDisk, kiteHome, eventLogOpt, configPath, saveKeyToConfigFile, setDefaultInConfigFile, loadConfigFile, type Resolved } from "./config.ts";
+import { addCommandRuleToConfigFile, readCommandRulesMap, resolveFromDisk, kiteHome, eventLogOpt, configPath, saveKeyToConfigFile, setDefaultInConfigFile, loadConfigFile, setCommandRulesInConfigFile, type Resolved } from "./config.ts";
+import type { CommandRule } from "@kite/tools";
 import { demoProvider, demoRegistry } from "./demo.ts";
 import { describeScheme, keyScheme, loadKeysIntoEnv, secretEnvName } from "./keystore.ts";
 import { wireMcp } from "./mcp.ts";
@@ -57,6 +58,7 @@ export async function runServe(argv: string[]): Promise<void> {
     providers, ...(a.demo ? { registry: demoRegistry() } : mcp?.registry ? { registry: mcp.registry } : {}),
     ...(resolved?.compactModel ? { compactModel: resolved.compactModel } : {}),
     ...(resolved?.commandRules.length ? { commandRules: resolved.commandRules } : {}),
+    ...(!a.demo ? { onCommandRuleAdded: (rule: CommandRule) => { try { addCommandRuleToConfigFile(configPath(), rule); } catch { /* 写配置失败不影响本会话 */ } } } : {}),
     ...(a.demo ? {} : { cacheLedgerDir: join(kiteHome(), "cache-ledger"), hooks: true, ...eventLogOpt() }),
   });
   // 引擎路由（非 demo）：新会话按配置/界面选 Codex（默认）或自研；Codex 起不来自动回退并提示
@@ -67,6 +69,7 @@ export async function runServe(argv: string[]): Promise<void> {
     ...(engineFromFile ? { engine: engineFromFile } : {}),
     ...eventLogOpt(), // Codex 会话也写事件日志（kite replay 可查看）
     ...(resolved?.commandRules.length ? { commandRules: resolved.commandRules } : {}),
+    onCommandRuleAdded: (rule: CommandRule) => { try { addCommandRuleToConfigFile(configPath(), rule); } catch { /* 写配置失败不影响本会话 */ } },
     codexConnect: codexConnector({
       codexHome: join(kiteHome(), "codex"),
       providers: () => providers, models: () => resolved?.usable ?? [], contextWindow: contextLimitForModel,
@@ -104,6 +107,7 @@ export async function runServe(argv: string[]): Promise<void> {
     defaultModel: () => (a.demo ? demoModels[0] : resolved?.usableDefault),
     ...(saveApiKey ? { saveApiKey, keyStorage: () => keyNote } : {}),
     ...(setDefaultModel ? { setDefaultModel } : {}),
+    ...(!a.demo ? { getCommandRules: () => readCommandRulesMap(configPath()), setCommandRules: (rules: Record<string, string>) => { setCommandRulesInConfigFile(configPath(), rules); } } : {}),
     ...(token ? { token } : {}), ...(a.origin ? { allowOrigin: a.origin } : {}),
   });
   const listen = (port: number) => new Promise<void>((ok, bad) => { server.once("error", bad); server.listen(port, a.host, () => { server.off("error", bad); ok(); }); });

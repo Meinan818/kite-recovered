@@ -61,6 +61,7 @@ export const ROWS: RowMeta[] = [
   { id: "providers", section: "models", group: "模型服务", title: "模型服务", desc: "OpenAI、Anthropic、OpenRouter、自定义中转站：填 key、测试连接、勾选模型、改默认", keywords: "provider 中转站 openai anthropic claude openrouter baseurl 测试连接 relay" },
   // 权限
   { id: "access", section: "access", group: "当前会话", title: "权限", desc: "四档：只读 / 请求批准 / 自动 / 完全访问。和输入框底栏的“权限”是同一个", keywords: "沙箱 sandbox 审批 approval 只读 完全访问 自动 permission" },
+{ id: "commandRules", section: "access", group: "记住的规则", title: "命令允许规则", desc: "你点过“本会话都允许”的命令前缀会写进 config.json，新会话也生效；不想要了就删掉", keywords: "规则 rules 允许 白名单 commandRules 记得 删除" },
   // 外观与桌宠
   { id: "theme", section: "appearance", group: "外观", title: "主题", desc: "深色或浅色", keywords: "theme dark light 深色 浅色 主题 颜色" },
   { id: "seasonal", section: "appearance", group: "外观", title: "季节感氛围", desc: "输入框上方飘雪、框内结霜，打字融霜。默认关", keywords: "雪 霜 季节 snow seasonal 氛围 冬天" },

@@ -48,6 +48,8 @@ export interface EngineRouterOptions {
   onCodexPath?: (p: string | undefined) => void;
   /** 配置里的预置命令前缀规则（Codex 引擎会话也带上；自研引擎的在 Kernel 选项里） */
   commandRules?: readonly CommandRule[];
+  /** Codex 引擎里“总是允许”新增的规则（宿主持久化写 config.json 用） */
+  onCommandRuleAdded?: (rule: CommandRule) => void;
   /** Codex 会话的事件日志目录（同自研内核 eventLogDir；不给不落盘） */
   eventLogDir?: string;
   /** 看一眼 codex 在哪（不拉进程），给设置页显示 */
@@ -71,7 +73,7 @@ export class EngineRouter implements ServerKernel {
   constructor(o: EngineRouterOptions) {
     this.opts = o;
     this.kite = o.kite;
-    this.codex = o.codexConnect ? new CodexKernel(o.codexConnect, { ...(o.commandRules ? { commandRules: o.commandRules } : {}), ...(o.eventLogDir ? { eventLogDir: o.eventLogDir } : {}) }) : undefined;
+    this.codex = o.codexConnect ? new CodexKernel(o.codexConnect, { ...(o.commandRules ? { commandRules: o.commandRules } : {}), ...(o.eventLogDir ? { eventLogDir: o.eventLogDir } : {}), ...(o.onCommandRuleAdded ? { onCommandRuleAdded: o.onCommandRuleAdded } : {}) }) : undefined;
     this.preferred = o.engine ?? "codex";
     this.timeoutMs = o.codexTimeoutMs ?? 20_000;
     this.codexPathValue = o.codexPath?.trim() || undefined;

@@ -189,14 +189,17 @@ export class CodexKernel {
   private readonly connect: CodexConnect;
   /** 配置里的预置命令前缀规则：每个新会话都带上（会话里点“总是允许”再往上加） */
   private readonly presetRules: CommandRule[];
+  /** “总是允许”新增的规则回调（宿主持久化写 config.json 用） */
+  private readonly onCommandRuleAdded: ((rule: CommandRule) => void) | undefined;
   /** 事件日志目录（同自研内核的 eventLogDir，格式见 core replay.ts；不给不落盘） */
   private readonly eventLogDir: string | undefined;
   private readonly recorders = new Map<string, ExternalEventRecorder>();
   private eventLogPruned = false;
-  constructor(connect: CodexConnect, o: { commandRules?: readonly CommandRule[]; eventLogDir?: string } = {}) {
+  constructor(connect: CodexConnect, o: { commandRules?: readonly CommandRule[]; eventLogDir?: string; onCommandRuleAdded?: (rule: CommandRule) => void } = {}) {
     this.connect = connect;
     this.presetRules = addRules([], o.commandRules ?? []);
     this.eventLogDir = o.eventLogDir;
+    this.onCommandRuleAdded = o.onCommandRuleAdded;
   }
 
   private recorderOf(s: CSession): ExternalEventRecorder | undefined {
@@ -599,7 +602,13 @@ export class CodexKernel {
         ...(kind === "command" && command && !danger ? { remember: suggestRules(command).map((r) => `${r.prefix.join(" ")} 开头`).join("、") } : {}) });
     });
     if (allowed.allow && allowed.always && !danger) {
-      if (kind === "command") { if (command) s.commandRules = addRules(s.commandRules, suggestRules(command)); }
+      if (kind === "command") {
+        if (command) {
+          const add = suggestRules(command);
+          s.commandRules = addRules(s.commandRules, add);
+          for (const r of add) { try { this.onCommandRuleAdded?.(r); } catch { /* 写配置失败不影响本会话已记的规则 */ } }
+        }
+      }
       else s.alwaysAllow.add(kind);
     }
     // 危险命令不把 acceptForSession 交给 Codex（它会按原命令整会话放行）

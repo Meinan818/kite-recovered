@@ -62,6 +62,17 @@ test("旧行为回归：点过一次“总是允许”后，不再放行所有�
   assert.equal(t.approvals().length, 2);
 });
 
+test("总是允许写回回调：新增的命令前缀规则逐条交给宿主（config.json 持久化用）", async () => {
+  const added: unknown[] = [];
+  const t = await setup([
+    [call("c1", "run_command", { command: 'node -e "console.log(1)"' }), done("tool_use")],
+    say("完"),
+  ], { permission: "ask", reply: () => ({ allow: true, always: true }), opts: { onCommandRuleAdded: (r) => added.push(r) } });
+  await t.run();
+  assert.deepEqual(added, [{ prefix: ["node", "-e"], decision: "allow" }]);
+  assert.ok(t.events.some((e) => e.type === "notice" && /以后也生效/.test(e.text)));
+});
+
 test("用户规则 deny：命中即拒，full-auto 也绕不过；复合命令里任一段命中就拒", async () => {
   const t = await setup([
     [call("c1", "run_command", { command: "echo ok && node -v" }), done("tool_use")],

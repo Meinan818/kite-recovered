@@ -270,6 +270,8 @@ function control(id: string, p: SettingsProps): { ctl?: ReactNode; below?: React
           </div>
         ),
       };
+    case "commandRules":
+      return { below: <CommandRulesEditor base={p.base} token={p.token} /> };
     case "theme":
       return { ctl: <Seg label="主题" items={[["dark", "深色"], ["light", "浅色"]] as const} value={p.theme} onPick={p.onTheme} /> };
     case "seasonal":
@@ -320,6 +322,43 @@ function control(id: string, p: SettingsProps): { ctl?: ReactNode; below?: React
       };
   }
   return {};
+}
+
+/** 设置 → 权限 → 命令允许规则：读 config.json 的 commandRules，可逐条删除（“本会话都允许”写回的那些） */
+function CommandRulesEditor(p: { base: string; token?: string | undefined }) {
+  const [rules, setRules] = useState<Record<string, string> | null>(null);
+  const [err, setErr] = useState("");
+  const q = p.token ? `?token=${encodeURIComponent(p.token)}` : "";
+  useEffect(() => {
+    let live = true;
+    fetch(`${p.base}/api/config/rules${q}`).then((r) => (r.ok ? r.json() as Promise<{ rules?: Record<string, string> }> : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((j) => { if (live) setRules(j.rules ?? {}); })
+      .catch((e) => { if (live) setErr(`读不到规则：${e instanceof Error ? e.message : e}`); });
+    return () => { live = false; };
+  }, [p.base, q]);
+  const del = async (key: string) => {
+    setErr("");
+    try {
+      const r = await fetch(`${p.base}/api/config/rules${q}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key, decision: null }) });
+      const j = await r.json().catch(() => ({})) as { rules?: Record<string, string>; error?: string };
+      if (!r.ok) { setErr(j.error ?? `删除失败（${r.status}）`); return; }
+      setRules(j.rules ?? {});
+    } catch (e) { setErr(`删除失败：${e instanceof Error ? e.message : e}`); }
+  };
+  const label = (d: string) => d === "allow" ? "允许" : d === "deny" ? "禁止" : "先问";
+  return (
+    <div className="kqk">
+      {rules === null && !err && <div className="kset-note">正在读…</div>}
+      {err && <div className="kset-msg err">{err}</div>}
+      {rules && Object.keys(rules).length === 0 && <div className="kset-note">还没有记住的规则。审批卡点“本会话都允许”的命令会写到这里。</div>}
+      {rules && Object.entries(rules).map(([key, d]) => (
+        <div className="kqk-row" key={key}>
+          <span className="kin">{key} 开头 · {label(d)}</span>
+          <Btn onClick={() => void del(key)}>删除</Btn>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 /** 设置 → 模型与引擎 → Codex 位置：留空 = 自动（安装包自带 → 用户目录 → PATH）；填了就只用它，指错了新对话会回退并说明 */

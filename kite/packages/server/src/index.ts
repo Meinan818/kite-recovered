@@ -44,6 +44,10 @@ export interface ServerOptions {
    * 之后 GET /api/models 的 default 就是它。不给就 404（桌面版走 Electron IPC 改同一份配置）。
    */
   setDefaultModel?: (ref: { provider: string; model: string }) => Promise<void> | void;
+  /** 设置页“记住的规则”：读 config.json 的 commandRules 原表 */
+  getCommandRules?: () => Record<string, string> | undefined;
+  /** 设置页“记住的规则”：整表写回 config.json（删一条就传少一条的表） */
+  setCommandRules?: (rules: Record<string, string>) => Promise<void> | void;
   /** 会话存盘目录，GET /api/sessions 列出 */
   store?: SessionStore;
 }
@@ -282,6 +286,24 @@ export function createServer(opts: ServerOptions): http.Server {
         const models = typeof opts.models === "function" ? opts.models() : opts.models ?? [];
         const def = typeof opts.defaultModel === "function" ? opts.defaultModel() : opts.defaultModel;
         return json(200, { ok: true, models, ...(def ? { default: def } : {}) });
+      }
+      // 设置页“记住的规则”：看/删 config.json 的 commandRules（“本会话都允许”现在也会写回这里）
+      if (url.pathname === "/api/config/rules") {
+        if (!opts.getCommandRules) return json(404, { error: "not found" });
+        if (req.method === "GET") return json(200, { rules: opts.getCommandRules() ?? {} });
+        if (req.method === "POST") {
+          if (!opts.setCommandRules) return json(404, { error: "not found" });
+          const body = JSON.parse(await readBody(req) || "{}") as { key?: unknown; decision?: unknown };
+          const key = typeof body.key === "string" ? body.key.trim() : "";
+          if (!key) return json(400, { error: "要给 key" });
+          const decision = body.decision;
+          if (decision !== null && decision !== undefined && decision !== "allow" && decision !== "ask" && decision !== "deny")
+            return json(400, { error: "decision 只能是 allow / ask / deny，或 null 删除" });
+          const cur = { ...(opts.getCommandRules() ?? {}) };
+          if (decision === null || decision === undefined) delete cur[key]; else cur[key] = decision;
+          try { await opts.setCommandRules(cur); } catch (e) { return json(400, { error: e instanceof Error ? e.message : String(e) }); }
+          return json(200, { ok: true, rules: cur });
+        }
       }
       // 引擎：GET 看偏好与 Codex 是否可用；POST { engine } 改偏好（只影响之后新建的会话）
       if (url.pathname === "/api/engine" || url.pathname === "/api/config/engine") {

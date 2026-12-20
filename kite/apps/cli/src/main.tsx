@@ -8,7 +8,7 @@ import type { CommandRule } from "@kite/tools";
 import type { KernelLike } from "@kite/core";
 import { connectShared } from "./shared.ts";
 import { App } from "./app.tsx";
-import { parseArgs, resolveFromDisk, kiteHome, eventLogOpt, HELP } from "./config.ts";
+import { parseArgs, resolveFromDisk, kiteHome, eventLogOpt, HELP, configPath, addCommandRuleToConfigFile } from "./config.ts";
 import { demoProvider, demoRegistry, demoRecent, makeDemoProject } from "./demo.ts";
 import { wireMcp, discoverSkillsSafe, runMcpCmd, runWorktree, type McpWiring } from "./mcp.ts";
 import { withSkillsAppendix } from "./extras.ts";
@@ -75,6 +75,7 @@ if (process.argv[2] === "exec") {
   k ??= new Kernel({
     providers, ...(ea.demo ? { registry: demoRegistry() } : mcp?.registry ? { registry: mcp.registry } : {}),
     ...(compactModel ? { compactModel } : {}), ...(commandRules.length ? { commandRules } : {}),
+    ...(!ea.demo ? { onCommandRuleAdded: (rule: CommandRule) => { try { addCommandRuleToConfigFile(configPath(), rule); } catch { /* 写配置失败不影响本会话 */ } } } : {}),
     ...(ea.demo ? {} : { cacheLedgerDir: join(kiteHome(), "cache-ledger"), hooks: true, ...eventLogOpt() }),
   });
   // 技能清单拼在任务前面（appendix 增量，不进系统提示词）
@@ -130,6 +131,7 @@ if (!kernel && !args.demo) mcp = await wireMcp(mcpServers, { configErrors: mcpCo
 kernel ??= new Kernel({
   providers, ...(contextLimit ? { contextLimit } : {}), ...(args.demo ? { registry: demoRegistry() } : mcp?.registry ? { registry: mcp.registry } : {}),
   ...(compactModel ? { compactModel } : {}), ...(commandRules.length ? { commandRules } : {}),
+  ...(args.demo ? {} : { onCommandRuleAdded: (rule: CommandRule) => { try { addCommandRuleToConfigFile(configPath(), rule); } catch { /* 写配置失败不影响本会话 */ } } }),
   ...(args.demo ? {} : { cacheLedgerDir: join(kiteHome(), "cache-ledger"), hooks: true, ...eventLogOpt() }),
 });
 const skills = args.demo ? [] : await discoverSkillsSafe(cwd);

@@ -78,6 +78,8 @@ export interface KernelOptions {
    * 用户在会话里点“总是允许”再往上加。见 @kite/tools exec-policy。
    */
   commandRules?: CommandRule[];
+  /** 用户在会话里点“总是允许”新增的规则（宿主持久化用：写回 config.json）。 */
+  onCommandRuleAdded?: (rule: CommandRule) => void;
   /**
    * 事件日志落盘目录（每个主会话一个 `<会话id>.jsonl`：回合输入、模型流事件、审批回复、全部事件），
    * 用 replayTurn 能重现任一回合（见 replay.ts）。不给不落盘。
@@ -202,7 +204,10 @@ export class Kernel implements KernelLike {
             else {
               const add = suggestRules(p.command);
               owner.commandRules.splice(0, owner.commandRules.length, ...addRules(owner.commandRules, add));
-              if (add.length) this.emit(owner, { type: "notice", level: "info", text: `已记住：${add.map(describeRule).join("；")}（本会话有效）` });
+              if (add.length) {
+                this.emit(owner, { type: "notice", level: "info", text: `已记住：${add.map(describeRule).join("；")}（以后也生效，可在 设置 → 权限 → 记住的规则 里删）` });
+                for (const r of add) { try { this.opts.onCommandRuleAdded?.(r); } catch { /* 写配置失败不影响本会话已记的规则 */ } }
+              }
             }
           } else owner.alwaysAllow.add(p.tool);
         }
