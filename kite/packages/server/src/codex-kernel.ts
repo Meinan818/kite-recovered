@@ -153,6 +153,10 @@ function commandKind(item: any): StepKind {
   const acts: any[] = Array.isArray(item?.commandActions) ? item.commandActions : [];
   if (acts.length && acts.every((a) => a?.type === "read" || a?.type === "listFiles")) return "read";
   if (acts.length && acts.every((a) => a?.type === "search")) return "search";
+  if (acts.length && acts.every((a) => a?.type === "unknown")) {
+    const keys = powershellReadKeys(item?.command);
+    if (keys.length) return keys.every((k) => k.startsWith("q:search:")) ? "search" : "read";
+  }
   return "run";
 }
 
@@ -166,7 +170,33 @@ export function codexReadKeys(item: any): string[] {
     else if (a?.type === "listFiles") keys.push(`f:${str(a.path) ?? "."}`);
     else if (a?.type === "search") keys.push(`q:search:${str(a.query) ?? ""}:${str(a.path) ?? ""}`);
   }
+  // Windows 的 PowerShell 命令：codex 的 commandActions 一律是 unknown（它只认得 bash 语法）。
+  // 从命令文本兜底认最常见的只读命令，别让回合尾“读 0”骗人（2026-12-20 真机实测 19 条 actions 全是 unknown）。
+  if (!keys.length) keys.push(...powershellReadKeys(item?.command));
   return keys;
+}
+
+/** 从一条 PowerShell 命令里猜“看了哪几处”（只认最常见的只读命令，宁可少算不乱算）。 */
+export function powershellReadKeys(command: unknown): string[] {
+  if (typeof command !== "string" || !command.trim()) return [];
+  const out: string[] = [];
+  for (const seg of command.split(/\s*(?:;|\|\||&&|\||\r?\n)\s*/)) {
+    const m = /\b(Get-Content|Get-ChildItem|Select-String|Get-Item)\b/i.exec(seg);
+    if (!m) continue;
+    const rest = seg.slice((m.index ?? 0) + m[0]!.length);
+    const q = /\s*(?:-(?:LiteralPath|Path)\s+)?(['"])([^'"]+)\1/i.exec(rest);
+    const bare = !q ? rest.trim().split(/\s+/).find((t) => t && !t.startsWith("-"))?.replace(/^['"]|['"]$/g, "") : undefined;
+    const arg = q?.[2] ?? bare;
+    if (!arg) continue;
+    const name = m[1]!.toLowerCase();
+    if (name === "get-content" || name === "get-item") out.push(`f:${arg}`);
+    else if (name === "get-childitem") out.push(`f:${arg}`);
+    else if (name === "select-string") {
+      const pm = /\s(?:-Pattern\s+)?(['"])([^'"]+)\1/i.exec(q ? rest.replace(q[0], "") : rest);
+      out.push(`q:search:${pm?.[2] ?? ""}:${arg}`);
+    }
+  }
+  return out;
 }
 
 const short = (s: string, n = 80) => { const one = s.replace(/\s*\n\s*/g, " ").trim(); return one.length > n ? one.slice(0, n) + "…" : one; };
