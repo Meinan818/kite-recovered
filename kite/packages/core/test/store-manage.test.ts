@@ -37,3 +37,26 @@ test("SessionStore：同一会话并发存盘不会抢临时文件/写坏主文�
     assert.equal(got!.messages.length, 1);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("SessionStore.search：全文命中、片段、排序，工具结果不搜", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kite-store-search-"));
+  const store = new SessionStore(dir);
+  try {
+    const a = snap("a", "修登录 bug");
+    a.messages = [
+      { role: "user", content: "登录时 token 过期了" },
+      { role: "assistant", content: "token 刷新逻辑有问题，token 没续期" },
+      { role: "tool", content: "token token token", toolCallId: "c1" } as never,
+    ];
+    const b = snap("b", "写文档");
+    b.messages = [{ role: "user", content: "提一句 Token 就好" }];
+    await store.save(a); await store.save(b);
+    const hits = await store.search("token");
+    assert.equal(hits.length, 2);
+    assert.equal(hits[0]!.id, "a", "命中多的排前");
+    assert.equal(hits[0]!.matches, 3, "工具结果里的不算");
+    assert.ok(hits[0]!.snippets[0]!.includes("token"));
+    assert.deepEqual(await store.search("不存在的词"), []);
+    assert.deepEqual(await store.search("  "), []);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

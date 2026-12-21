@@ -72,6 +72,18 @@ if (process.argv[2] === "rules") {
   console.error("用法：kite rules | kite rules delete <前缀>");
   process.exit(2);
 }
+if (process.argv[2] === "search") {
+  // 会话全文搜索：kite search <关键词>
+  const q = process.argv.slice(3).join(" ").trim();
+  if (!q) { console.error("用法：kite search <关键词>"); process.exit(2); }
+  const hits = await new SessionStore(join(kiteHome(), "sessions")).search(q);
+  if (!hits.length) console.log(`没有会话提到「${q}」`);
+  for (const h of hits) {
+    console.log(`${new Date(h.savedAt).toLocaleString()}  ${h.title}（命中 ${h.matches} 处）`);
+    for (const sn of h.snippets) console.log(`  ${sn}`);
+  }
+  process.exit(0);
+}
 if (process.argv[2] === "exec") {
   const { parseExecArgs, runExec } = await import("./exec.ts");
   let ea; try { ea = parseExecArgs(process.argv.slice(3)); } catch (e) { console.error(e instanceof Error ? e.message : e); process.exit(2); }

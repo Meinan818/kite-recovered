@@ -35,7 +35,7 @@ export {
   type DeltaKind, type PendingDelta, type Warmth, type AdvisorInput, type AdvisorDecision,
   type FrozenSnapshot, type CacheLedgerEntry,
 } from "./cache.ts";
-export { SessionStore, cleanSessionTitle, titleOf, metaOf, type SessionSnapshot, type SessionMeta } from "./store.ts";
+export { SessionStore, cleanSessionTitle, titleOf, metaOf, type SessionSnapshot, type SessionMeta, type SessionSearchHit } from "./store.ts";
 export { agentsMdFiles, loadAgentsMd, AGENTS_MD_LIMIT } from "./agents-md.ts";
 export { planTool, normalizePlan, thoughtTitle, latestThoughtTitle, PLAN_TOOL, planBlockReason, enterPlan, leavePlan, rejectPlan, markPlanProposed, inheritPlan } from "./plan.ts";
 export { readImages, isImagePath, MAX_IMAGE_BYTES } from "./images.ts";

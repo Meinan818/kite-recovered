@@ -370,6 +370,11 @@ export function createServer(opts: ServerOptions): http.Server {
         const list = opts.store ? await opts.store.listMeta(url.searchParams.get("cwd") ?? undefined) : [];
         return json(200, { sessions: list.map((x) => ({ id: x.id, title: x.title, cwd: x.cwd, model: x.model, savedAt: x.savedAt, turns: x.turns, ...(x.forkedFrom ? { forkedFrom: x.forkedFrom } : {}) })) });
       }
+      if (req.method === "GET" && url.pathname === "/api/sessions/search") {
+        const q = url.searchParams.get("q") ?? "";
+        const hits = opts.store ? await opts.store.search(q) : [];
+        return json(200, { hits });
+      }
       if (req.method === "POST" && url.pathname === "/api/session/rename") {
         if (!opts.store) return json(400, { error: "会话存盘未开启" });
         const body = JSON.parse(await readBody(req)) as { sessionId?: unknown; title?: unknown };

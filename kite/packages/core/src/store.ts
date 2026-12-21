@@ -104,6 +104,10 @@ export function cleanSessionTitle(title: string): string {
   return title.trim().slice(0, 120) || "未命名会话";
 }
 
+export interface SessionSearchHit {
+  id: string; title: string; cwd: string; savedAt: number; matches: number; snippets: string[];
+}
+
 export class SessionStore {
   private readonly dir: string;
   /** 同一进程内按会话串行写：自动存盘和手动改名同时发生时不会互相覆盖/抢临时文件 */
@@ -262,6 +266,37 @@ export class SessionStore {
     await rm(this.frozenFile(id), { force: true });
     await rm(this.metaFile(id), { force: true });
     return true;
+  }
+
+  /**
+   * 会话全文搜索（对标 GPT/Codex 搜历史对话）：标题+用户/助手消息正文，不分大小写；
+   * 每会话至多 3 条命中片段，命中多的排前、同数最近的排前。工具结果不搜（噪音大）。
+   */
+  async search(query: string, limit = 30): Promise<SessionSearchHit[]> {
+    const q = query.trim().toLowerCase();
+    if (!q) return [];
+    const snaps = await this.list();
+    const hits: SessionSearchHit[] = [];
+    for (const s of snaps) {
+      const snippets: string[] = [];
+      let count = 0;
+      const scan = (text: string) => {
+        const lower = text.toLowerCase();
+        let at = lower.indexOf(q);
+        while (at >= 0) {
+          count++;
+          if (snippets.length < 3) {
+            const from = Math.max(0, at - 40);
+            snippets.push((from > 0 ? "…" : "") + text.slice(from, at + q.length + 60).replace(/\s+/g, " ") + "…");
+          }
+          at = lower.indexOf(q, at + q.length);
+        }
+      };
+      scan(s.title ?? "");
+      for (const m of s.messages) if (m.role === "user" || m.role === "assistant") scan(String(m.content));
+      if (count) hits.push({ id: s.id, title: s.title, cwd: s.cwd, savedAt: s.savedAt, matches: count, snippets });
+    }
+    return hits.sort((a, b) => b.matches - a.matches || b.savedAt - a.savedAt).slice(0, limit);
   }
 
   /** 重命名会话标题并立即存盘；不存在返回 false */
