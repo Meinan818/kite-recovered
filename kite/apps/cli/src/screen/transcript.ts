@@ -350,6 +350,14 @@ export function contextRows(row: (s?: Seg[], o?: Omit<Row, "segs">) => void, b: 
   const est = contextEstimated(b);
   if (b.measured !== undefined && Math.abs(b.measured - est) > Math.max(2000, b.measured * 0.25))
     wrapSegs([S(`分段按字数估算（合计 ${fmtTokens(est)}），和真实值有出入属正常`, C.t4)], width - 6).forEach((l) => row(l, { indent: 2 }));
+  if (b.largestToolOutputs?.length) {
+    row([S("最大的工具输出：", C.t4)], { indent: 2 });
+    for (const t of b.largestToolOutputs) {
+      const label = t.hint ? `${t.name} ${t.hint}` : t.name;
+      const max = Math.max(8, width - 26);
+      row([S("· ", C.t4), S((label.length > max ? label.slice(0, max - 1) + "…" : label).padEnd(max), C.t2), S(fmtTokens(t.tokens).padStart(8), C.t1), S(pctOf(t.tokens, b.limit).padStart(8), C.t3)], { indent: 4 });
+    }
+  }
   if (b.note) wrapSegs([S(b.note, C.t4)], width - 6).forEach((l) => row(l, { indent: 2 }));
 }
 

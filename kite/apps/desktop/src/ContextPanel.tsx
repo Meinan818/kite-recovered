@@ -61,6 +61,19 @@ export function ContextPanel({ breakdown, loading, onClose, onCompact }: {
               <span className="p">{pctOf(free, b.limit)}</span>
             </div>
           </div>
+          {!!b.largestToolOutputs?.length && (
+            <div className="ctxp-big">
+              <div className="ctxp-big-t">最大的工具输出</div>
+              {b.largestToolOutputs.map((t, i) => (
+                <div key={i} className="ctxp-r big" title={t.hint ?? t.name}>
+                  <b />
+                  <span className="l">{t.name}{t.hint ? <i> {t.hint}</i> : null}</span>
+                  <span className="v">{fmtTokens(t.tokens)}</span>
+                  <span className="p">{pctOf(t.tokens, b.limit)}</span>
+                </div>
+              ))}
+            </div>
+          )}
           <div className="ctxp-ft">
             <span>{b.measured !== undefined ? "已用取上一次请求的真实值；分段按字数估算" : "按字数估算（发第一条消息后会有真实值）"}{gap ? `，分段合计 ${fmtTokens(est)}` : ""}</span>
             {b.note && <span>{b.note}</span>}

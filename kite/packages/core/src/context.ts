@@ -5,7 +5,7 @@
  * 冻结后改了 AGENTS.md 也如实显示“发出去的是旧的那份”。
  */
 import type { ChatMessage, ToolSpec } from "@kite/providers";
-import type { ContextBreakdown, ContextPart } from "@kite/protocol";
+import type { ContextBreakdown, ContextPart, LargestToolOutput } from "@kite/protocol";
 import { estimateTokens } from "./cache.ts";
 import { isSummary } from "./compact.ts";
 import { AGENTS_MD_LEAD } from "./prompt.ts";
@@ -29,16 +29,39 @@ export interface ContextInput {
   measured?: number;
 }
 
+/** 调用参数里挑最能认出是哪次的一小段：路径/命令/查询/地址，压成一行截断 */
+function callHint(args: unknown): string | undefined {
+  if (!args || typeof args !== "object") return undefined;
+  const o = args as Record<string, unknown>;
+  for (const k of ["path", "file", "command", "query", "url", "pattern", "name"]) {
+    const v = o[k];
+    if (typeof v === "string" && v.trim()) {
+      const one = v.replace(/\s+/g, " ").trim();
+      return one.length > 48 ? one.slice(0, 47) + "…" : one;
+    }
+  }
+  return undefined;
+}
+
 export function contextBreakdown(x: ContextInput): ContextBreakdown {
   const cut = x.systemPrompt.indexOf(AGENTS_MD_LEAD);
   const sysChars = cut >= 0 ? cut : x.systemPrompt.length;
   const agentsChars = cut >= 0 ? x.systemPrompt.length - cut : 0;
   let hist = 0, sum = 0, images = 0;
+  const callById = new Map<string, { name: string; hint?: string }>();
+  const toolOutputs: LargestToolOutput[] = [];
   for (const m of x.messages) {
     if (isSummary(m)) sum += messageChars(m);
     else hist += messageChars(m);
     if (m.role === "user" && m.images?.length) images += m.images.length;
+    if (m.role === "assistant" && m.toolCalls?.length)
+      for (const c of m.toolCalls) callById.set(c.id, { name: c.name, hint: callHint(c.args) });
+    if (m.role === "tool") {
+      const call = callById.get(m.callId);
+      toolOutputs.push({ name: call?.name ?? "工具结果", tokens: estimateTokens(messageChars(m)), ...(call?.hint ? { hint: call.hint } : {}) });
+    }
   }
+  const largestToolOutputs = toolOutputs.filter((t) => t.tokens > 0).sort((a, b) => b.tokens - a.tokens).slice(0, 5);
   const parts: ContextPart[] = [
     { key: "system", tokens: estimateTokens(sysChars) },
     { key: "tools", tokens: estimateTokens(x.tools.length ? JSON.stringify(x.tools).length : 0) },
@@ -46,5 +69,5 @@ export function contextBreakdown(x: ContextInput): ContextBreakdown {
     { key: "history", tokens: estimateTokens(hist) + images * IMAGE_TOKENS },
     { key: "summary", tokens: estimateTokens(sum) },
   ];
-  return { parts, limit: Math.max(0, x.limit), ...(x.measured && x.measured > 0 ? { measured: x.measured } : {}) };
+  return { parts, limit: Math.max(0, x.limit), ...(x.measured && x.measured > 0 ? { measured: x.measured } : {}), ...(largestToolOutputs.length ? { largestToolOutputs } : {}) };
 }

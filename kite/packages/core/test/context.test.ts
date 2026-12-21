@@ -68,3 +68,19 @@ test("内核 session.context：回 context.breakdown（AGENTS.md 单列、带真
   assert.ok(second.breakdown.parts.find((p) => p.key === "history")!.tokens > 0);
   assert.ok((second.breakdown.measured ?? 0) > 0, "请求过之后带真实用量");
 });
+
+test("contextBreakdown：最大的工具输出降序至多 5 条，带工具名和参数提示；找不到调用的如实标", () => {
+  const msgs: Parameters<typeof contextBreakdown>[0]["messages"] = [];
+  for (let i = 0; i < 7; i++) {
+    msgs.push({ role: "assistant", content: "", toolCalls: [{ id: `c${i}`, name: i % 2 ? "run_command" : "read_file", args: i % 2 ? { command: `npm test ${i}` } : { path: `src/f${i}.ts` } }] });
+    msgs.push({ role: "tool", callId: `c${i}`, content: "T".repeat((i + 1) * 1000) });
+  }
+  msgs.push({ role: "tool", callId: "gone", content: "X".repeat(100) });
+  const b = contextBreakdown({ systemPrompt: "x", tools: [], messages: msgs, limit: 100_000 });
+  assert.equal(b.largestToolOutputs?.length, 5);
+  assert.equal(b.largestToolOutputs?.[0]?.name, "read_file");
+  assert.equal(b.largestToolOutputs?.[0]?.hint, "src/f6.ts");
+  assert.ok((b.largestToolOutputs?.[0]?.tokens ?? 0) > (b.largestToolOutputs?.[4]?.tokens ?? 0));
+  const none = contextBreakdown({ systemPrompt: "x", tools: [], messages: [{ role: "user", content: "hi" }], limit: 1 });
+  assert.equal(none.largestToolOutputs, undefined);
+});

@@ -9,6 +9,15 @@ export type ContextPartKey = "system" | "tools" | "agents" | "history" | "summar
 
 export interface ContextPart { key: ContextPartKey; tokens: number }
 
+/** 历史里最大的一条工具输出（方便看出上下文被谁占了、手动精简时先动谁） */
+export interface LargestToolOutput {
+  /** 工具名（找不到对应调用时为「工具结果」） */
+  name: string;
+  tokens: number;
+  /** 调用参数里最能认出是哪次的一小段（路径/命令/查询），没有就不带 */
+  hint?: string;
+}
+
 export interface ContextBreakdown {
   /** 固定顺序：system, tools, agents, history, summary（拿不到的段不出现） */
   parts: ContextPart[];
@@ -18,6 +27,8 @@ export interface ContextBreakdown {
   measured?: number;
   /** 引擎给不全分段时的说明（例如 Codex：系统提示和工具在 Codex 内部） */
   note?: string;
+  /** 最大的几条工具输出（降序，至多 5 条；Codex 引擎拿不到就不带） */
+  largestToolOutputs?: LargestToolOutput[];
 }
 
 export const CONTEXT_PART_LABEL: Record<ContextPartKey, string> = {
@@ -63,7 +74,18 @@ export function normalizeContextBreakdown(v: unknown): ContextBreakdown | undefi
     if (typeof k === "string" && k in CONTEXT_PART_LABEL && t !== undefined) parts.push({ key: k as ContextPartKey, tokens: t });
   }
   const measured = num(o.measured);
-  return { parts, limit, ...(measured !== undefined && measured > 0 ? { measured } : {}), ...(typeof o.note === "string" && o.note ? { note: o.note } : {}) };
+  const largest: LargestToolOutput[] = [];
+  if (Array.isArray(o.largestToolOutputs)) {
+    for (const x of o.largestToolOutputs) {
+      const name = (x as { name?: unknown })?.name, t = num((x as { tokens?: unknown })?.tokens);
+      const hint = (x as { hint?: unknown })?.hint;
+      if (typeof name === "string" && name && t !== undefined && t > 0)
+        largest.push({ name: name.slice(0, 64), tokens: t, ...(typeof hint === "string" && hint ? { hint: hint.slice(0, 80) } : {}) });
+    }
+    largest.sort((a, b) => b.tokens - a.tokens);
+    largest.length = Math.min(largest.length, 5);
+  }
+  return { parts, limit, ...(measured !== undefined && measured > 0 ? { measured } : {}), ...(typeof o.note === "string" && o.note ? { note: o.note } : {}), ...(largest.length ? { largestToolOutputs: largest } : {}) };
 }
 
 /** 纯文本（CLI /context）：每段一行 + 一条按比例的格子条 */
@@ -84,6 +106,11 @@ export function formatContextBreakdown(b: ContextBreakdown, width = 40): string 
   ];
   if (b.measured !== undefined && Math.abs(b.measured - est) > Math.max(2000, b.measured * 0.25))
     lines.push(`  分段按字数估算，合计 ${fmtTokens(est)}，和真实值有出入属正常（中英文、代码的 token 密度不同）`);
+  if (b.largestToolOutputs?.length) {
+    lines.push("  最大的工具输出：");
+    for (const t of b.largestToolOutputs)
+      lines.push(`    ${t.name}${t.hint ? ` ${t.hint}` : ""}  ${fmtTokens(t.tokens)}  ${pctOf(t.tokens, b.limit)}`);
+  }
   if (b.note) lines.push(`  ${b.note}`);
   return lines.join("\n");
 }

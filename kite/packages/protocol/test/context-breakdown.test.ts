@@ -28,4 +28,9 @@ test("normalizeContextBreakdown：丢坏段、坏 limit 整体丢、measured 0 �
   assert.equal(normalizeContextBreakdown({ parts: [] }), undefined);
   assert.deepEqual(normalizeContextBreakdown({ limit: 10, measured: 0, parts: [{ key: "history", tokens: 3 }, { key: "nope", tokens: 1 }, { key: "tools", tokens: -1 }] }),
     { limit: 10, parts: [{ key: "history", tokens: 3 }] });
+  const n = normalizeContextBreakdown({ limit: 1000, parts: [], largestToolOutputs: [
+    { name: "read_file", tokens: 100, hint: "a.ts" }, { name: "", tokens: 9 }, { name: "x", tokens: 0 },
+    { name: "run_command", tokens: 500 }, { name: "a", tokens: 1 }, { name: "b", tokens: 2 }, { name: "c", tokens: 3 }, { name: "d", tokens: 4 }] });
+  assert.deepEqual(n?.largestToolOutputs?.map((t) => t.name), ["run_command", "read_file", "d", "c", "b"]);
+  assert.match(formatContextBreakdown({ ...B, largestToolOutputs: [{ name: "read_file", tokens: 9000, hint: "big.ts" }] }), /最大的工具输出：\n {4}read_file big\.ts {2}9\.0k/);
 });
