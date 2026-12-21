@@ -33,10 +33,21 @@ export class RemoteKernel implements KernelLike {
   }
 
   private async call<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
-    const r = await fetch(this.opts.baseUrl + path, {
-      method, headers: this.headers(body === undefined ? {} : { "content-type": "application/json" }),
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
+    // GET 撞上刚被掐断的连接（连接池里的死 socket、服务重启瞬间）重试几次；
+    // POST 不重试：指令可能已到服务端，重发会重复执行（如 message.send 发两遍）
+    let r: Response;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        r = await fetch(this.opts.baseUrl + path, {
+          method, headers: this.headers(body === undefined ? {} : { "content-type": "application/json" }),
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        });
+        break;
+      } catch (e) {
+        if (method !== "GET" || attempt >= 5) throw e;
+        await new Promise((res) => setTimeout(res, 50 * (attempt + 1)));
+      }
+    }
     const data = (await r.json().catch(() => ({}))) as T & { error?: string };
     if (!r.ok) throw new Error(`后台服务返回 ${r.status}：${data.error ?? ""}`);
     return data;

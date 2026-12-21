@@ -59,8 +59,9 @@ export async function startMockChat(): Promise<{ baseUrl: string; requests: Chat
       }
       const pick = tools.find((t) => ["exec_command", "shell", "shell_command", "local_shell"].includes(t.name)) ?? tools[0];
       const props = pick?.parameters?.properties ?? {};
-      // Windows 上 codex 用 PowerShell 跑命令：ls 是 Get-ChildItem 的别名、不认 -la（退出码 1）；dir 在 PowerShell/cmd 都能用
-      const ls = process.platform === "win32" ? "dir" : "ls -la";
+      // Windows 上 codex 用 PowerShell 跑命令：ls 是 Get-ChildItem 的别名、不认 -la（退出码 1）；
+      // dir /b 只列文件名：普通 dir 的卷标+长临时路径表头会把文件名挤出下面总结的 600 字截断外
+      const ls = process.platform === "win32" ? "dir /b" : "ls -la";
       const args = "cmd" in props ? { cmd: ls } : { command: props["command"]?.type === "array" ? (process.platform === "win32" ? ["cmd", "/c", "dir"] : ["bash", "-lc", ls]) : ls };
       send({ reasoning_content: "用户想知道目录里有什么，我先执行 ls。" });
       const a = JSON.stringify(args);
