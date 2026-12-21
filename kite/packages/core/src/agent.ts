@@ -131,7 +131,7 @@ export const MAX_TOOL_RESULT_CHARS = 40_000;
 
 /** 工具名 → 前端图标种类。没登记的归 other。 */
 const KIND_BY_TOOL: Record<string, StepKind> = {
-  read_file: "read", list_dir: "read", search: "search", find_files: "search",
+  read_file: "read", list_dir: "read", search: "search", find_files: "search", repo_map: "search",
   write_file: "edit", edit_file: "edit", apply_patch: "edit", run_command: "run", update_plan: "other",
   exec_start: "run", exec_poll: "run", exec_input: "run", exec_stop: "run",
   browser_open: "browse", browser_snapshot: "browse", browser_click: "browse", browser_type: "browse",

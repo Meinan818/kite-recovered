@@ -22,7 +22,7 @@ export const LOOP_REPEAT = 3;
 /** 这些工具同参数连发是正常等待，不计入、也不打断统计 */
 const WAIT_TOOLS = new Set(["exec_poll", "wait_agent"]);
 /** 纯只读工具：连续很多次都只读不动，可能在原地“调研”不收束 */
-const READONLY_TOOLS = new Set(["read_file", "list_dir", "search", "find_files", "web_fetch"]);
+const READONLY_TOOLS = new Set(["read_file", "list_dir", "search", "find_files", "repo_map", "web_fetch"]);
 /** 连续只读到这个次数，温和提醒一次（只提醒不停，调研类任务本来就多读） */
 export const READONLY_STALL = 12;
 
