@@ -145,3 +145,23 @@ test("上下文分段：context.breakdown 存进状态（坏数据丢）；Conte
   const empty = renderToStaticMarkup(React.createElement(ContextPanel, { loading: true, onClose: () => {} }));
   assert.ok(empty.includes("正在统计"));
 });
+
+test("会话状态：isolation 从 session.updated/sandbox.updated 存进状态（坏数据不覆盖）；StatusPanel 一屏画全", async () => {
+  const React = await import("react");
+  (globalThis as { React?: unknown }).React = React;
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { StatusPanel } = await import("../src/StatusPanel.tsx");
+  seq = 0;
+  let s = reduce(initial, ev({ type: "session.updated", cwd: "/w", model: { provider: "p", model: "m" }, effort: "high", permission: "ask",
+    isolation: { active: true, kind: "bwrap", label: "bubblewrap 沙箱（工作区外只读）" } }));
+  assert.equal(s.isolation?.label, "bubblewrap 沙箱（工作区外只读）");
+  s = reduce(s, ev({ type: "sandbox.updated", mode: "full-access", isolation: { active: false, kind: "none", label: "无沙箱（完全访问档）" } }));
+  assert.equal(s.sandbox, "full-access");
+  assert.equal(s.isolation?.active, false);
+  s = reduce(s, ev({ type: "sandbox.updated", mode: "workspace-write", isolation: { nope: 1 } }));
+  assert.equal(s.isolation?.label, "无沙箱（完全访问档）", "坏 isolation 不覆盖旧值");
+  const html = renderToStaticMarkup(React.createElement(StatusPanel, { onClose: () => {}, rows: [
+    { label: "模型", value: "DeepSeek V4" }, { label: "实际隔离", value: "内核未上报" }] }));
+  for (const l of ["会话状态", "模型", "DeepSeek V4", "实际隔离", "内核未上报"]) assert.ok(html.includes(l), l);
+  assert.doesNotMatch(html, /backdrop-filter|blur/);
+});

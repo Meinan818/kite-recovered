@@ -26,6 +26,7 @@ import { Elapsed } from "./Elapsed.tsx";
 import { drawMeter, drawMini, drawLogo, drawCursor, drawVial } from "./pixels.ts";
 import { TurnList, InlineDiff, CODEX_NO_REVERT } from "./Thread.tsx";
 import { ContextPanel } from "./ContextPanel.tsx";
+import { StatusPanel, type StatusRow } from "./StatusPanel.tsx";
 import { Counts } from "./DiffCard.tsx";
 import { APPROVAL_OPTIONS, approvalRememberHint } from "./process.ts";
 import { Panel, type TabIx } from "./Panel.tsx";
@@ -131,6 +132,8 @@ export function App() {
   const [usageOpen, setUsageOpen] = useState(false);
   /** 上下文分段面板（/context）：开着时回合结束自动刷新 */
   const [ctxOpen, setCtxOpen] = useState(false);
+  /** 会话状态一屏总览（/status）：与上下文面板互斥打开 */
+  const [statusOpen, setStatusOpen] = useState(false);
   const ctxOpenRef = useRef(false);
   ctxOpenRef.current = ctxOpen;
   /** 回合虚拟滚动窗口（perf.ts TurnWindow）：DOM 里最多挂 MAX_DOM_TURNS 个回合，两头随滚动移动 */
@@ -635,7 +638,7 @@ export function App() {
     }
     if (sid.current) send({ type: "session.context", sessionId: sid.current });
   };
-  const toggleContext = () => setCtxOpen((v) => { if (!v) askContext(); return !v; });
+  const toggleContext = () => { setStatusOpen(false); setCtxOpen((v) => { if (!v) askContext(); return !v; }); };
   const send = (c: Command) => {
     if (!api.current) { if (!DEMO) toast("还没连上内核，这条指令没发出去", true); return; }
     void api.current.send(c).catch((e) => toast(`指令没发出去：${e instanceof Error ? e.message : e}`, true));
@@ -1376,6 +1379,7 @@ export function App() {
     { id: "c-model", group: "命令", title: "切换模型", sub: model, icon: "model", run: () => openMenu() },
     { id: "c-settings", group: "命令", title: "设置", sub: "通用 / 模型与引擎 / 权限 / 外观与桌宠", icon: "gear", kbd: ["Ctrl", ","], run: () => openSettings() },
     { id: "c-effort", group: "命令", title: "思考强度", sub: LEVELS[li]![0], icon: "lightning", kbd: ["Tab"], run: () => openPop() },
+    { id: "c-status", group: "命令", title: "会话状态", sub: "/status · 模型/引擎/权限/沙箱/上下文/改动一屏看清", icon: "stack", run: () => { setCtxOpen(false); setStatusOpen(true); } },
     { id: "c-context", group: "命令", title: "上下文分段", sub: "/context · 系统提示/工具/AGENTS.md/历史/摘要各占多少", icon: "stack", run: () => { if (!ctxOpenRef.current) toggleContext(); else askContext(); } },
     { id: "c-compact", group: "命令", title: "压缩上下文", sub: "手动 /compact", icon: "file", run: () => { if (DEMO) toast("演示模式不能压缩"); else send({ type: "session.compact", sessionId: sid.current }); } },
     { id: "c-pets", group: "命令", title: "桌宠设置", sub: "设置 → 外观与桌宠", icon: "palette", run: () => openSettings("appearance", "pets") },
@@ -1690,6 +1694,24 @@ export function App() {
               <ContextPanel breakdown={s.context?.breakdown} loading={!s.context}
                 onClose={() => setCtxOpen(false)}
                 onCompact={s.engine === "codex" ? undefined : () => { if (DEMO) toast("演示模式不能压缩"); else send({ type: "session.compact", sessionId: sid.current }); }} />
+            )}
+            {statusOpen && (
+              <StatusPanel onClose={() => setStatusOpen(false)} rows={[
+                { label: "状态", value: s.approval ? "等你批准" : busy ? "运行中" : "空闲" },
+                { label: "模型", value: model, hint: s.model ? `${s.model.provider} / ${s.model.model}` : undefined },
+                { label: "引擎", value: s.engine === "codex" ? "Codex 内核" : "Kite 自研内核" },
+                { label: "思考强度", value: LEVELS[li]![0] },
+                { label: "项目", value: project, hint: s.cwd || undefined },
+                { label: "权限", value: ACCESS_INFO[access].label },
+                { label: "沙箱", value: s.sandbox === "read-only" ? "只读" : s.sandbox === "full-access" ? "完全访问" : "工作区可写" },
+                { label: "实际隔离", value: s.isolation?.label ?? "内核未上报", hint: s.isolation?.hint },
+                { label: "上下文", value: s.usage ? `${Math.round(ctxPct)}% · ${s.usage.used.toLocaleString()} / ${s.usage.limit.toLocaleString()} tok` : "还没有用量数据" },
+                { label: "缓存 / 速度", value: s.usage ? `命中 ${Math.round(s.usage.cache * 100)}% · ${s.usage.tps.toFixed(1)} tok/s` : "—" },
+                { label: "改动", value: s.changes.length ? `${s.changes.length} 个文件 · +${addSum} −${delSum}` : "无未提交改动" },
+                { label: "目标", value: s.goal ? `${s.goal.text.slice(0, 36)}（${GOAL_STATUS_LABEL[s.goal.status] ?? s.goal.status}）` : "未设" },
+                { label: "排队", value: s.queued.length ? `${s.queued.length} 条` : "无" },
+                { label: "技能", value: s.skills.length ? `${s.skills.length} 个` : "未发现" },
+              ] satisfies StatusRow[]} />
             )}
             {usageOpen && s.usage?.totals && (
               <div className="foot" style={{ opacity: footOpacity, flexWrap: "wrap", rowGap: 2 }}>

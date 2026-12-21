@@ -3,7 +3,7 @@
  * 做法同 Codex / OpenCode 的前端：事件只追加，界面状态由 reducer 推出，重连补发也安全（按 seq 去重）。
  * 每个动作可带 t（界面时钟，秒）：动画全部“由时间算样子”，所以要记下每件事发生的时刻。
  */
-import { normalizeTurnSummary, normalizeContextBreakdown, type TurnSummary, type ContextBreakdown, normalizeEffort, normalizeSessionMode, normalizeSandboxMode, type KiteEvent, StepKind, Effort, PermissionMode, ModelRef, FileChange, PlanItem, SessionMode, UsageTotals, SandboxMode } from "@kite/protocol";
+import { normalizeTurnSummary, normalizeContextBreakdown, type TurnSummary, type ContextBreakdown, normalizeEffort, normalizeSessionMode, normalizeSandboxMode, type KiteEvent, type IsolationInfo, StepKind, Effort, PermissionMode, ModelRef, FileChange, PlanItem, SessionMode, UsageTotals, SandboxMode } from "@kite/protocol";
 import { normalizeGoal, normalizeQueued, type GoalInfo, type SkillInfo } from "./extras.ts";
 
 /** 带时刻的一段（标题、思考原文、终端输出、回答片段都按段出现） */
@@ -62,6 +62,8 @@ export interface State {
   mode: SessionMode; planProposed: boolean;
   /** 沙箱档位（与审批档独立；默认 workspace-write） */
   sandbox: SandboxMode;
+  /** 内核报的实际 OS 隔离情况（session.updated/sandbox.updated 带；旧内核不发 = 未上报） */
+  isolation?: IsolationInfo;
   /** 当前目标（goal.updated 更新） */
   goal?: GoalInfo;
   /** 忙时排队的话（queue.updated 更新） */
@@ -176,6 +178,15 @@ export function appendLines(lines: Stamped[], text: string, at: number, split: "
 
 const newTurn = (id: string, t: number, user?: string): Turn => ({ id, user, steps: [], answer: "", answerParts: [], finished: false, userAt: t });
 
+/** 防御式读取内核报的隔离信息（坏数据 → undefined，界面如实写未上报） */
+export function normalizeIsolation(v: unknown): IsolationInfo | undefined {
+  if (!v || typeof v !== "object") return undefined;
+  const o = v as Record<string, unknown>;
+  if (typeof o.label !== "string" || !o.label) return undefined;
+  return { active: o.active === true, kind: typeof o.kind === "string" ? o.kind : "none", label: o.label,
+    ...(typeof o.hint === "string" && o.hint ? { hint: o.hint } : {}) };
+}
+
 export function reduce(s: State, a: Action): State {
   if (a.type === "reset") {
     return {
@@ -217,7 +228,7 @@ export function reduce(s: State, a: Action): State {
   const raw = e as unknown as Record<string, unknown>;
   if (e.type === "goal.updated") return { ...s, goal: normalizeGoal(raw.goal) };
   if (e.type === "queue.updated") return { ...s, queued: normalizeQueued(raw.queued) };
-  if (e.type === "sandbox.updated") return { ...s, sandbox: normalizeSandboxMode(raw.mode) };
+  if (e.type === "sandbox.updated") return { ...s, sandbox: normalizeSandboxMode(raw.mode), ...(normalizeIsolation(raw.isolation) ? { isolation: normalizeIsolation(raw.isolation) } : {}) };
   if (e.type === "session.forked") return { ...s, ...(typeof raw.title === "string" && raw.title ? { title: raw.title } : {}) };
   switch (e.type) {
     case "session.updated": {
@@ -227,6 +238,7 @@ export function reduce(s: State, a: Action): State {
         ...(raw.sandboxMode !== undefined || raw.sandbox !== undefined ? { sandbox: normalizeSandboxMode(raw.sandboxMode ?? raw.sandbox) } : {}),
         ...(raw.goal !== undefined ? { goal: normalizeGoal(raw.goal) } : {}),
         ...(raw.queued !== undefined ? { queued: normalizeQueued(raw.queued) } : {}),
+        ...(normalizeIsolation(raw.isolation) ? { isolation: normalizeIsolation(raw.isolation) } : {}),
         engine: raw.engine === "codex" ? "codex" : "kite" };
     }
     case "session.history": {
