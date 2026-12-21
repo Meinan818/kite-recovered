@@ -48,9 +48,16 @@ export interface ServerOptions {
   getCommandRules?: () => Record<string, string> | undefined;
   /** 设置页“记住的规则”：整表写回 config.json（删一条就传少一条的表） */
   setCommandRules?: (rules: Record<string, string>) => Promise<void> | void;
+  /** 设置页“项目钩子”：按项目目录列钩子（生效中/待信任/配置错误） */
+  getHooks?: (cwd: string) => { active: HookView[]; untrusted: HookView[]; errors: string[] };
+  /** 设置页“项目钩子”：信任一条待审阅的项目钩子（按定义哈希） */
+  trustHook?: (cwd: string, hash: string) => Promise<void> | void;
   /** 会话存盘目录，GET /api/sessions 列出 */
   store?: SessionStore;
 }
+
+/** 设置页展示的一条钩子 */
+export interface HookView { hash: string; event: string; matcher?: string; command: string; source: string; scope: string }
 
 /** 列目录：只给名字和是否目录，目录在前，隐藏 node_modules/.git，最多 500 项 */
 export function listDir(dir: string): { name: string; dir: boolean }[] {
@@ -303,6 +310,24 @@ export function createServer(opts: ServerOptions): http.Server {
           if (decision === null || decision === undefined) delete cur[key]; else cur[key] = decision;
           try { await opts.setCommandRules(cur); } catch (e) { return json(400, { error: e instanceof Error ? e.message : String(e) }); }
           return json(200, { ok: true, rules: cur });
+        }
+      }
+      // 设置页“项目钩子”：列当前项目的钩子；POST { cwd, hash } 信任一条待审阅的
+      if (url.pathname === "/api/config/hooks") {
+        if (!opts.getHooks) return json(404, { error: "not found" });
+        if (req.method === "GET") {
+          const cwd = url.searchParams.get("cwd") ?? "";
+          if (!cwd) return json(400, { error: "要给 cwd" });
+          return json(200, opts.getHooks(cwd));
+        }
+        if (req.method === "POST") {
+          if (!opts.trustHook) return json(404, { error: "not found" });
+          const body = JSON.parse(await readBody(req) || "{}") as { cwd?: unknown; hash?: unknown };
+          const cwd = typeof body.cwd === "string" ? body.cwd : "";
+          const hash = typeof body.hash === "string" ? body.hash : "";
+          if (!cwd || !hash) return json(400, { error: "要给 cwd 和 hash" });
+          try { await opts.trustHook(cwd, hash); } catch (e) { return json(400, { error: e instanceof Error ? e.message : String(e) }); }
+          return json(200, opts.getHooks(cwd));
         }
       }
       // 引擎：GET 看偏好与 Codex 是否可用；POST { engine } 改偏好（只影响之后新建的会话）

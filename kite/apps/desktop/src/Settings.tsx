@@ -272,6 +272,8 @@ function control(id: string, p: SettingsProps): { ctl?: ReactNode; below?: React
       };
     case "commandRules":
       return { below: <CommandRulesEditor base={p.base} token={p.token} /> };
+    case "hooks":
+      return { below: <HooksEditor base={p.base} token={p.token} cwd={p.cwd} /> };
     case "theme":
       return { ctl: <Seg label="主题" items={[["dark", "深色"], ["light", "浅色"]] as const} value={p.theme} onPick={p.onTheme} /> };
     case "seasonal":
@@ -357,6 +359,51 @@ function CommandRulesEditor(p: { base: string; token?: string | undefined }) {
           <Btn onClick={() => void del(key)}>删除</Btn>
         </div>
       ))}
+    </div>
+  );
+}
+
+interface HookView { hash: string; event: string; matcher?: string; command: string; source: string; scope: string }
+interface HooksState { active: HookView[]; untrusted: HookView[]; errors: string[] }
+
+/** 设置 → 权限 → 项目钩子：列当前项目的钩子，待信任的审阅后点「信任」才运行 */
+function HooksEditor(p: { base: string; token?: string | undefined; cwd: string }) {
+  const [st, setSt] = useState<HooksState | null>(null);
+  const [err, setErr] = useState("");
+  const q = p.token ? `?token=${encodeURIComponent(p.token)}` : "";
+  useEffect(() => {
+    if (!p.cwd) return;
+    let live = true;
+    fetch(`${p.base}/api/config/hooks${q}${q ? "&" : "?"}cwd=${encodeURIComponent(p.cwd)}`)
+      .then((r) => (r.ok ? r.json() as Promise<HooksState> : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((j) => { if (live) setSt(j); })
+      .catch((e) => { if (live) setErr(`读不到钩子：${e instanceof Error ? e.message : e}`); });
+    return () => { live = false; };
+  }, [p.base, q, p.cwd]);
+  const trust = async (hash: string) => {
+    setErr("");
+    try {
+      const r = await fetch(`${p.base}/api/config/hooks${q}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cwd: p.cwd, hash }) });
+      const j = await r.json().catch(() => ({})) as HooksState & { error?: string };
+      if (!r.ok) { setErr(j.error ?? `信任失败（${r.status}）`); return; }
+      setSt(j);
+    } catch (e) { setErr(`信任失败：${e instanceof Error ? e.message : e}`); }
+  };
+  if (!p.cwd) return <div className="kqk"><div className="kset-note">还没选项目文件夹，选了项目再看它的钩子。</div></div>;
+  const row = (h: HookView, trusted: boolean) => (
+    <div className="kqk-row" key={h.hash + h.source}>
+      <span className="kin">{h.event}{h.matcher ? ` · ${h.matcher}` : ""} · {h.command}</span>
+      {trusted ? <span className="kset-note">生效中</span> : <Btn onClick={() => void trust(h.hash)}>信任并启用</Btn>}
+    </div>
+  );
+  return (
+    <div className="kqk">
+      {st === null && !err && <div className="kset-note">正在读…</div>}
+      {err && <div className="kset-msg err">{err}</div>}
+      {st && st.active.length === 0 && st.untrusted.length === 0 && <div className="kset-note">这个项目没有钩子（.kite/hooks.json 或 .codex/hooks.json）。</div>}
+      {st?.untrusted.map((h) => row(h, false))}
+      {st?.active.map((h) => row(h, true))}
+      {st?.errors.map((e) => <div className="kset-msg err" key={e}>{e}</div>)}
     </div>
   );
 }

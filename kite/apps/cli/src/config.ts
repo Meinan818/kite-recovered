@@ -63,6 +63,8 @@ export interface ConfigFile {
    * 改 default / 界面里切主模型都不动它；不配就同主模型。环境变量 KITE_COMPACT_MODEL 优先。
    */
   compactModel?: string;
+  /** 自动压缩触发比例 0.5–0.95（如 0.8 = 用到窗口 80% 就压）；不写按窗口大小分档 */
+  compactRatio?: number;
   /**
    * 命令前缀规则（两个引擎都生效）：{"npm test": "allow", "git push": "ask", "rm": "deny"}。
    * 按命令词前缀匹配，复合命令（&& ; |）拆开逐段判、最严的说了算；deny 任何档位都不执行，
@@ -86,6 +88,8 @@ export interface Resolved {
   usableDefault?: ModelRef;
   /** 压缩专用模型（单独配置才有；没有 = 同主模型） */
   compactModel?: ModelRef;
+  /** 自动压缩触发比例（校验后 0.5–0.95）；写坏记进 mcpConfigErrors 并忽略 */
+  compactRatio?: number;
   /** 已校验的 MCP 服务表（写坏的条目不在这里，原因在 mcpConfigErrors） */
   mcpServers: Record<string, McpServerEntry>;
   /** mcpServers 里写坏的条目说明（人话）；不抛错，免得一个 MCP 写坏整个起不来。commandRules 写坏的也记在这（带“commandRules：”前缀） */
@@ -268,12 +272,16 @@ export function resolveConfig(file: ConfigFile | undefined, env: NodeJS.ProcessE
   const compactWant = env.KITE_COMPACT_MODEL ?? file?.compactModel;
   const compactModel = compactWant ? parseModelRef(compactWant, models) : undefined;
   if (compactWant && !compactModel) throw new Error(`compactModel 指向的模型 ${compactWant} 不在 providers 里`);
+  const ratioRaw = env.KITE_COMPACT_RATIO !== undefined ? Number(env.KITE_COMPACT_RATIO) : file?.compactRatio;
+  const compactRatio = typeof ratioRaw === "number" && ratioRaw >= 0.5 && ratioRaw <= 0.95 ? ratioRaw : undefined;
+  const ratioError = ratioRaw !== undefined && compactRatio === undefined
+    ? [`compactRatio：应是 0.5–0.95 之间的小数（如 0.8），写的是 ${JSON.stringify(ratioRaw)}，已忽略`] : [];
   const mcp = parseMcpServers(file?.mcpServers);
   const cr = parseCommandRules(file?.commandRules);
   const model = want ?? fromFile ?? models[0]!;
   const usableDefault = usable.find((m) => m.provider === model.provider && m.model === model.model) ?? usable[0];
-  return { providers, models, model, usable, ...(usableDefault ? { usableDefault } : {}), ...(compactModel ? { compactModel } : {}),
-    mcpServers: mcp.servers, mcpConfigErrors: [...mcp.errors, ...cr.errors], commandRules: cr.rules };
+  return { providers, models, model, usable, ...(usableDefault ? { usableDefault } : {}), ...(compactModel ? { compactModel } : {}), ...(compactRatio ? { compactRatio } : {}),
+    mcpServers: mcp.servers, mcpConfigErrors: [...mcp.errors, ...cr.errors, ...ratioError], commandRules: cr.rules };
 }
 
 /** 入口用：读文件 + 合并（keystore 里存的 key 先解进一份环境变量副本，不污染 process.env，免得漏给工具子进程） */

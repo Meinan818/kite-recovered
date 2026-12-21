@@ -63,6 +63,8 @@ export interface TurnDeps {
    */
   compactProvider?: Provider;
   compactModel?: string;
+  /** 自动压缩触发比例（0.5–0.95，用户配置 compactRatio）；不给按窗口大小分档 */
+  compactRatio?: number;
   /** 缓存 ledger 落盘回调（内核注入；不给只记会话内存） */
   onCacheLedger?: (entry: CacheLedgerEntry) => void;
   /**
@@ -922,7 +924,7 @@ async function maybeCompact(deps: TurnDeps, signal: AbortSignal): Promise<void> 
   const decision = adviseCompaction({
     estimatedTokens: used, contextWindow: limit,
     ...(s.cacheHitRate === undefined ? {} : { hitRate: s.cacheHitRate }),
-    warmth, reclaimTokens, triggerRatio: compactPolicy(limit).ratio,
+    warmth, reclaimTokens, triggerRatio: deps.compactRatio ?? compactPolicy(limit).ratio,
   });
   recordLedger(deps, {
     kind: "decision", action: decision.action, pressure: decision.pressure, tier: decision.tier,

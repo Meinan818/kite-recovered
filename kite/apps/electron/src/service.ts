@@ -7,7 +7,7 @@
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import type http from "node:http";
-import { Kernel, SessionStore, contextLimitForModel } from "@kite/core";
+import { Kernel, SessionStore, contextLimitForModel, loadHooks, trustHooks } from "@kite/core";
 import { createServer, discover, writeLock, removeLock, lockPath, EngineRouter, codexConnector, probeCodex, normalizeEngine, type DaemonInfo, type CodexConnectOptions } from "@kite/server";
 import { addCommandRuleToConfigFile, readCommandRulesMap, resolveConfig, loadConfigFile, setCommandRulesInConfigFile } from "@kite/cli/src/config.ts";
 import { wireMcp, type McpStatus } from "@kite/cli/src/mcp.ts";
@@ -72,6 +72,7 @@ export async function startLocalService(o: LocalOptions): Promise<ServiceHandle>
   let models: { provider: string; model: string }[] = [];
   let model: { provider: string; model: string } | undefined;
   let compactModel: { provider: string; model: string } | undefined;
+  let compactRatio: number | undefined;
   let configError: string | undefined;
   let mcpServers: Parameters<typeof wireMcp>[0] = {};
   let mcpConfigErrors: string[] = [];
@@ -88,7 +89,7 @@ export async function startLocalService(o: LocalOptions): Promise<ServiceHandle>
     // 界面只列有 key 的模型；默认模型也只在它能用时才带给界面（否则界面显示“还没配置模型”）。
     // 内核也只拿有 key 的服务：没填 key 时两个引擎都回同一句“去 设置 → 模型与引擎 填 key”，不去打一个必然 401 的请求
     providers = Object.fromEntries(Object.entries(r.providers).filter(([id]) => r.usable.some((m) => m.provider === id)));
-    models = r.usable; model = r.usableDefault; compactModel = r.compactModel;
+    models = r.usable; model = r.usableDefault; compactModel = r.compactModel; compactRatio = r.compactRatio;
     mcpServers = r.mcpServers; mcpConfigErrors = r.mcpConfigErrors; commandRules = r.commandRules;
   } catch (e) { configError = e instanceof Error ? e.message : String(e); }
 
@@ -97,7 +98,7 @@ export async function startLocalService(o: LocalOptions): Promise<ServiceHandle>
   const token = randomBytes(16).toString("hex");
   const kernel = new Kernel({
     providers, ...(mcp.registry ? { registry: mcp.registry } : {}),
-    ...(compactModel ? { compactModel } : {}),
+    ...(compactModel ? { compactModel } : {}), ...(compactRatio ? { compactRatio } : {}),
     ...(commandRules.length ? { commandRules } : {}),
     onCommandRuleAdded: rememberCommandRule,
     cacheLedgerDir: path.join(o.home, "cache-ledger"),
@@ -137,7 +138,9 @@ export async function startLocalService(o: LocalOptions): Promise<ServiceHandle>
   });
   const server: http.Server = createServer({ kernel: router, models, ...(model ? { defaultModel: model } : {}), store, token,
     getCommandRules: () => readCommandRulesMap(o.configFile),
-    setCommandRules: (rules) => { setCommandRulesInConfigFile(o.configFile, rules); } });
+    setCommandRules: (rules) => { setCommandRulesInConfigFile(o.configFile, rules); },
+    getHooks: (cwd) => { const s = loadHooks(cwd, o.home); const view = (h: typeof s.active[number]) => ({ hash: h.hash, event: h.event, ...(h.matcher ? { matcher: h.matcher } : {}), command: h.handler.command ?? h.handler.commandWindows ?? "", source: h.source, scope: h.scope }); return { active: s.active.map(view), untrusted: s.untrusted.map(view), errors: s.errors }; },
+    trustHook: (cwd, hash) => { const s = loadHooks(cwd, o.home); const h = s.untrusted.find((x) => x.hash === hash); if (!h) throw new Error("这条钩子不在待信任列表里（可能已信任或定义已变）"); trustHooks(o.home, [h]); } });
   const listen = (port: number) => new Promise<void>((ok, bad) => {
     server.once("error", bad);
     server.listen(port, host, () => { server.off("error", bad); ok(); });

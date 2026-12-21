@@ -51,6 +51,8 @@ export interface KernelOptions {
    * 不给就同主模型。指向的服务不在 providers 里时回落主模型，不让压缩先崩。
    */
   compactModel?: ModelRef;
+  /** 自动压缩触发比例（0.5–0.95，配置 compactRatio）；不给按窗口大小分档 */
+  compactRatio?: number;
   /** 缓存 ledger 落盘目录（每会话一个 JSONL，`kite cache` 查）；不给只记内存 */
   cacheLedgerDir?: string;
   /** 检查点存储目录（每会话一个子目录）；不给用 ~/.kite/checkpoints（KITE_HOME 可改） */
@@ -834,6 +836,7 @@ export class Kernel implements KernelLike {
       ...(this.opts.maxRounds ? { maxRounds: this.opts.maxRounds } : {}),
       emit: (d) => this.emit(s, d), newId: (p) => `${p}_${randomUUID().slice(0, 8)}`,
       ...(compactProvider && cm ? { compactProvider, compactModel: migrateRef(cm).model } : {}),
+      ...(this.opts.compactRatio ? { compactRatio: this.opts.compactRatio } : {}),
       ...(this.opts.archivePruned !== false ? { archivePrunedOutput: makePruneArchiver(s.cwd, s.id) } : {}),
       backgroundTasks: () => this.backgroundTasksOf(s),
       ...(this.opts.cacheLedgerDir ? {

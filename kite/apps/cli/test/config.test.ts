@@ -190,3 +190,13 @@ test("commandRules 写回：总是允许加一条 allow（去重），设置页�
   assert.deepEqual(readCommandRulesMap(f), {});
   assert.equal(loadConfigFile(f)!.commandRules, undefined);
 });
+
+test("compactRatio：合法值透传，写坏忽略并说明，环境变量优先", () => {
+  const base = { providers: { deepseek: { preset: "deepseek", apiKey: "k", models: ["deepseek-flash"] } } };
+  assert.equal(resolveConfig({ ...base, compactRatio: 0.7 }, {}).compactRatio, 0.7);
+  const bad = resolveConfig({ ...base, compactRatio: 1.5 }, {});
+  assert.equal(bad.compactRatio, undefined);
+  assert.ok(bad.mcpConfigErrors.some((e) => e.includes("compactRatio")));
+  assert.equal(resolveConfig({ ...base, compactRatio: 0.7 }, { KITE_COMPACT_RATIO: "0.6" }).compactRatio, 0.6);
+  assert.equal(resolveConfig(base, {}).compactRatio, undefined);
+});

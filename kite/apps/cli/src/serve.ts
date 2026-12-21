@@ -8,7 +8,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { Kernel, SessionStore, contextLimitForModel } from "@kite/core";
+import { Kernel, SessionStore, contextLimitForModel, loadHooks, trustHooks } from "@kite/core";
 import { createServer, writeLock, removeLock, discover, lockPath, EngineRouter, codexConnector, normalizeEngine } from "@kite/server";
 import { addCommandRuleToConfigFile, readCommandRulesMap, resolveFromDisk, kiteHome, eventLogOpt, configPath, saveKeyToConfigFile, setDefaultInConfigFile, loadConfigFile, setCommandRulesInConfigFile, type Resolved } from "./config.ts";
 import type { CommandRule } from "@kite/tools";
@@ -57,6 +57,7 @@ export async function runServe(argv: string[]): Promise<void> {
   const kernel = new Kernel({
     providers, ...(a.demo ? { registry: demoRegistry() } : mcp?.registry ? { registry: mcp.registry } : {}),
     ...(resolved?.compactModel ? { compactModel: resolved.compactModel } : {}),
+    ...(resolved?.compactRatio ? { compactRatio: resolved.compactRatio } : {}),
     ...(resolved?.commandRules.length ? { commandRules: resolved.commandRules } : {}),
     ...(!a.demo ? { onCommandRuleAdded: (rule: CommandRule) => { try { addCommandRuleToConfigFile(configPath(), rule); } catch { /* 写配置失败不影响本会话 */ } } } : {}),
     ...(a.demo ? {} : { cacheLedgerDir: join(kiteHome(), "cache-ledger"), hooks: true, ...eventLogOpt() }),
@@ -108,6 +109,10 @@ export async function runServe(argv: string[]): Promise<void> {
     ...(saveApiKey ? { saveApiKey, keyStorage: () => keyNote } : {}),
     ...(setDefaultModel ? { setDefaultModel } : {}),
     ...(!a.demo ? { getCommandRules: () => readCommandRulesMap(configPath()), setCommandRules: (rules: Record<string, string>) => { setCommandRulesInConfigFile(configPath(), rules); } } : {}),
+    ...(!a.demo ? {
+      getHooks: (cwd: string) => { const s = loadHooks(cwd, kiteHome()); const view = (h: typeof s.active[number]) => ({ hash: h.hash, event: h.event, ...(h.matcher ? { matcher: h.matcher } : {}), command: h.handler.command ?? h.handler.commandWindows ?? "", source: h.source, scope: h.scope }); return { active: s.active.map(view), untrusted: s.untrusted.map(view), errors: s.errors }; },
+      trustHook: (cwd: string, hash: string) => { const s = loadHooks(cwd, kiteHome()); const h = s.untrusted.find((x) => x.hash === hash); if (!h) throw new Error("这条钩子不在待信任列表里（可能已信任或定义已变）"); trustHooks(kiteHome(), [h]); },
+    } : {}),
     ...(token ? { token } : {}), ...(a.origin ? { allowOrigin: a.origin } : {}),
   });
   const listen = (port: number) => new Promise<void>((ok, bad) => { server.once("error", bad); server.listen(port, a.host, () => { server.off("error", bad); ok(); }); });
