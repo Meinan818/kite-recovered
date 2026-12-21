@@ -762,7 +762,11 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal, 
         type: "approval.request", approvalId, description,
         ...(typeof args.command === "string" ? { command: args.command } : {}),
         ...(sandbox.dangerous ? { danger: true } : {}),
-        ...(command !== undefined && !sandbox.dangerous ? { remember: suggestRules(command).map((r) => `${r.prefix.join(" ")} 开头`).join("、") } : {}),
+        ...((): { remember?: string } => {
+          if (command === undefined || sandbox.dangerous) return {};
+          const sug = suggestRules(command);
+          return sug.length ? { remember: sug.map((r) => `${r.prefix.join(" ")} 开头`).join("、") } : {};
+        })(),
       });
     });
     s.pending.delete(approvalId);

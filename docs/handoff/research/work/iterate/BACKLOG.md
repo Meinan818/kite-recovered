@@ -91,7 +91,7 @@
 
 - [部分已做] 压缩后附最近动过的≤5个文件路径（compact.ts recentFilePaths）；压缩后提醒仍在跑的后台命令/子agent + SessionStart 钩子 source=compact（2026-12-22 自动/手动压缩都接，compact-manual.test 覆盖）；剩：压缩阈值进设置（research/claude-code-compaction.md）
 
-- [研究·12-15 03:10] 权限对比已读（research/claude-code-permissions.md）：新增三条待办——批准卡附备注回传模型；包装命令只给一次性批准；项目级 allow 规则需信任才生效（均无需真模型，P2）
+- [研究·12-15 03:10] 权限对比已读（research/claude-code-permissions.md）：新增三条待办——批准卡附备注回传模型（2026-12-22 已做 f2b5445）；包装命令只给一次性批准（2026-12-22 已做：suggestRules 对包装命令不给规则、两引擎审批卡不给 remember、Codex 不传 acceptForSession）；项目级 allow 规则需信任才生效（现状无项目级规则加载，规则只在用户 config.json，此项暂无对象）
 - [已做] 窄窗口让位：打开一侧/拖窗口变窄跨阈值/启动两栏都开已收（12-20 真机修）；拖宽侧栏挤窄对话区松手让另一侧让位 2026-12-22 补
 - [部分已做 2026-12-22] Linux bwrap 真包 run_command 已在 InstaBox 服务器真测（抓到容器挂不上 /proc 的 bug 并修 f1a493f，复测全量 843 败 0）；macOS Seatbelt 仍没测；钩子 updatedInput 改写后 osSandbox 跟随重算的 forceAsk——没有专门测试；int-1 本地 node_modules 的 koffi 是从 safe-1 拷的（没重跑 npm ci）
 - [P1·新发现 12-15 int-1 第 3 轮] safe-1 分支本身有同样的隐患：run_command / exec 会话在 spawn 之后才 attachJob，进程里头一次用 Job 要加载 koffi（Windows CI 上百毫秒），cmd 先起的子孙不在 Job 里，超时只杀 cmd、子孙变孤儿（int-1 CI run 49392233156 暴露，靠 hooks-1 的 kill-tree.test）。int-1 已修（f53df19：proc-isolation.prepareJob()，spawn 前建 Job）；safe-1 单独合 master 要带上

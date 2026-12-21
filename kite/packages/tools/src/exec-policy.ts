@@ -14,7 +14,7 @@
  * - 程序名不分大小写、去掉路径与 .exe/.cmd 后缀（Windows 上 C:\x\npm.cmd test 与 npm test 同判）。
  * - 危险/灾难命令不归这里管：沙箱检查先判，规则放不过它们。
  */
-import { commandSegments } from "./sandbox.ts";
+import { commandSegments, isWrappedCommand } from "./sandbox.ts";
 
 export type RuleDecision = "allow" | "ask" | "deny";
 export interface CommandRule { prefix: string[]; decision: RuleDecision }
@@ -61,6 +61,8 @@ const INTERPRETERS = new Set(["python", "python3", "py", "node", "deno", "ruby",
  * `ls -la` → ls。npm run 记到脚本名（npm run build）。
  */
 export function suggestRules(command: string): CommandRule[] {
+  // 包装命令（bash -c "…" 等）只给一次性批准：记成规则等于放行包装层里的任意命令
+  if (isWrappedCommand(command)) return [];
   const out: CommandRule[] = [];
   const seen = new Set<string>();
   for (const seg of commandSegments(command)) {

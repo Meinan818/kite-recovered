@@ -23,7 +23,7 @@ import { join as joinPath, resolve as resolvePath } from "node:path";
 import { TurnFacts, recordTurnSummary, contextBreakdown, contextLimitForModel, historyEvent, historyTurnsOf, pageOf, type HistoryPage, titleOf, cleanSessionTitle, latestThoughtTitle, ExternalEventRecorder, pruneEventLogs, type Listener, type SessionSnapshot } from "@kite/core";
 import { migrateModelId, normalizeEffort, normalizeSandboxMode, type Command, type Effort, type FileChange, type KiteEvent, type ModelRef, type PermissionMode, type SandboxMode, type StepKind, type IsolationInfo } from "@kite/protocol";
 import type { ChatMessage } from "@kite/providers";
-import { evaluateCommand, suggestRules, addRules, matchDangerous, describeRule, type CommandRule } from "@kite/tools";
+import { evaluateCommand, suggestRules, addRules, matchDangerous, describeRule, isWrappedCommand, type CommandRule } from "@kite/tools";
 
 /** 去掉 Base 字段的事件草稿 */
 type Draft = KiteEvent extends infer E ? E extends KiteEvent ? Omit<E, "sessionId" | "seq" | "at"> : never : never;
@@ -639,7 +639,11 @@ export class CodexKernel {
     const allowed = await new Promise<{ allow: boolean; always: boolean }>((resolve) => {
       s.approvals.set(approvalId, { kind, resolve: (allow, always) => resolve({ allow, always }) });
       this.emit(s, { type: "approval.request", approvalId, description, ...(command ? { command } : {}), ...(danger ? { danger: true } : {}),
-        ...(kind === "command" && command && !danger ? { remember: suggestRules(command).map((r) => `${r.prefix.join(" ")} 开头`).join("、") } : {}) });
+        ...((): { remember?: string } => {
+          if (kind !== "command" || !command || danger) return {};
+          const sug = suggestRules(command);
+          return sug.length ? { remember: sug.map((r) => `${r.prefix.join(" ")} 开头`).join("、") } : {};
+        })() });
     });
     if (allowed.allow && allowed.always && !danger) {
       if (kind === "command") {
@@ -651,8 +655,8 @@ export class CodexKernel {
       }
       else s.alwaysAllow.add(kind);
     }
-    // 危险命令不把 acceptForSession 交给 Codex（它会按原命令整会话放行）
-    return reply(allowed.allow, allowed.always && !danger);
+    // 危险命令/包装命令不把 acceptForSession 交给 Codex（它会按原命令整会话放行）
+    return reply(allowed.allow, allowed.always && !danger && !(command && isWrappedCommand(command)));
   }
 
   private finishTurn(s: CSession, reason: "done" | "interrupted" | "error", error?: string) {

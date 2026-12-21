@@ -203,6 +203,7 @@ export class Kernel implements KernelLike {
             if (p.danger) this.emit(owner, { type: "notice", level: "info", text: "危险命令不记“总是允许”，下次遇到还会问你" });
             else {
               const add = suggestRules(p.command);
+              if (!add.length) this.emit(owner, { type: "notice", level: "info", text: "包装命令（bash -c / cmd /c 这类）只批准这一次，不记“总是允许”，下次还会问你" });
               owner.commandRules.splice(0, owner.commandRules.length, ...addRules(owner.commandRules, add));
               if (add.length) {
                 this.emit(owner, { type: "notice", level: "info", text: `已记住：${add.map(describeRule).join("；")}（以后也生效，可在 设置 → 权限 → 记住的规则 里删）` });

@@ -130,6 +130,24 @@ function lex(command: string): (string | null)[] {
   return out;
 }
 
+/**
+ * 是不是包装命令（bash -c "…"、cmd /c、powershell -Command、sudo/env/timeout 前缀…）：
+ * 包装层后面的真命令可以任意变，批准只能一次性、不许记成“总是允许”规则（对标 CC）。
+ */
+export function isWrappedCommand(command: string): boolean {
+  const segs: string[][] = [];
+  let cur: string[] = [];
+  for (const t of lex(command)) { if (t === null) { if (cur.length) segs.push(cur); cur = []; } else cur.push(t); }
+  if (cur.length) segs.push(cur);
+  return segs.some((toks) => {
+    let i = 0;
+    while (i < toks.length && /^[a-z_][a-z0-9_]*=/i.test(toks[i]!)) i++;
+    if (i >= toks.length) return false;
+    const w = cmdName(toks[i]!);
+    return WRAPPERS.has(w) || w === "sudo" || w === "doas" || w === "runas";
+  });
+}
+
 /** 把命令拆成段，每段取首个真实命令词（跳过 VAR=val 前缀与包装层；bash -c "a && b" 的里层递归再拆） */
 export function commandSegments(command: string, depth = 0): string[][] {
   const segs: string[][] = [];

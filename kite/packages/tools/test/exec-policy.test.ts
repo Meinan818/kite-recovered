@@ -56,3 +56,13 @@ test("合并规则：同前缀后来的覆盖", () => {
   assert.equal(r.length, 2);
   assert.equal(evaluateCommand("npm test", r).decision, "deny");
 });
+
+test("包装命令只给一次性批准：suggestRules 不给规则", () => {
+  for (const c of [
+    'bash -c "npm test"', "sh -lc 'git status'", "cmd /c npm test",
+    "powershell -Command npm test", "pwsh -c npm test", "sudo npm test",
+    "env FOO=1 npm test", "timeout 10 npm test", "npm test && bash -c 'ls'",
+  ]) assert.deepEqual(suggestRules(c), [], c);
+  assert.ok(suggestRules("npm test").length > 0, "普通命令照常给规则");
+  assert.ok(suggestRules("git status -s").length > 0);
+});
