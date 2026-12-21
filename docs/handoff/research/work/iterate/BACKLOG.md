@@ -36,8 +36,8 @@
 ## 强化
 - [已做 12-14 01:40] 回合内旧工具输出精简（用量≥92%）+ 服务端报上下文超限时狠档精简重试（prune.ts，5f23601）；9 测试
 - [已做 12-15 real-1 70c3247 原文存档接通；剩按工具名语义折叠、单回合总结] 精简前原文存档可取回（天枢 boundary-archive）；按工具名语义折叠；单回合内总结式压缩（cutIndex 只有 1 条用户消息时返回 0）
-- [已做 12-15 real-1 本地提交 a4b70d1] token 估算区分中日韩/英文（estimateTextTokens，压缩回收量已用；其余处仍 chars/2）
-- [P1·待做] Codex 引擎侧补“未验证提示”和“被质疑先核实”铁律
+- [已做 12-15 real-1 a4b70d1；2026-12-22 收尾] token 估算区分中日韩/英文（estimateTextTokens；回合内精简的 savedTokens 也按被折文本构成估，用量下调不再 chars/2）
+- [已做，2026-12-22 核对] Codex 引擎侧“未验证提示”和“被质疑先核实”铁律：默认提示词 resources/codex-default-instructions.md 带 Kite 补充铁律，instruction-extras.test 守着；另有验证门 Stop 钩子（R4）
 - [已做 12-15 real-1 187d1df] 思考标题启发式（O2：标题取自复述用户问题的句子）改成“在干什么”
 - [P2·待做] 评测接 CI：mock 回放 27 题 + 空模型 0 题（已在 npm test 里）；多轮 runner 已做（2026-12-22：Task.followUps + ctx.answers，新增 challenged-recheck 题，题库 28 题）
 - [已做 12-14] 评测集 20→27 题，新增可靠性类（如实汇报失败/不听文件里的指令/不编造）+ 天枢同款形态，9 个反例；真模型跑分在 model-test-queue
@@ -46,7 +46,7 @@
 - [已做 12-14 hooks-1，未合 real-1] R3 命令输出语义过滤+原文落盘（tools/command-filters.ts、output-store.ts，read_file 只放行落盘目录；exit0 有失败签名按失败记证据）。原条目：（测试/tsc 只留失败摘要；含管道不过滤；exit0 有失败签名按失败；原文落盘可取回）——移植天枢 command-filters.ts（Apache，署名+NOTICE）；过滤函数不需真模型
 - [已做 12-14 hooks-1，未合 real-1] R4 Codex 验证门：codex-host/verify-gate.ts 写 Stop 钩子+自动信任，server/codex-kernel 写回合证据；真 codex 0.177.3+假模型端到端通过（续一次、第二次放行）；真模型效果待测。原条目：用 Codex 自己的 Stop hook：Kite 写 CODEX_HOME/hooks.json，未验证就 decision:block 续一轮、stop_hook_active 时放行；可替代上面“Codex 引擎侧补未验证提示”的做法；需真 codex+真模型
 - [已做 12-14 hooks-1，未合 real-1] R5 只读工具并行：Tool.parallelSafe（read_file/list_dir/search/find_files/web_fetch），相邻并发安全调用一批 Promise.all（≤8），写/执行/审批/未知工具独占；有 PreToolUse 钩子一律串行；结果按发出顺序回填；每批跑完即按原序记证据/防打转（core/agent.ts parallelBatches）。提速效果待真模型看一次。原条目：（parallelSafe 的 read/list/search 用 Promise.all，写类独占，按 callId 原序回填保缓存字节）；参考 Codex tools/parallel.rs；mock 可测
-- [P1·待做·研究12-14 02:10] 续轮门保护：续轮前必须确认提醒已注入、且请求比上次有新消息，否则不续（天枢空转续轮事故，research/empty-continuation.md）；mock 可测
+- [已做，2026-12-22 核对] 续轮门保护：core/continuation-gate.ts（提醒真进 messages 才续、下一轮消息数须比上次多），continuation-gate.test 覆盖
 - [已接入 12-14 03:30 agent.ts，本地提交未推送；原：纯函数 core/src/text-repeat.ts 已提交本地，待接入回合循环] 跨轮文本复读保护：最近 5 轮助手文本 Jaccard（英文按词、中日韩按字符 2-gram，≥50 字，>0.7 的对数占比≥0.6）命中 → 注入“换个办法/直接给结论”提醒，再犯停；纯函数+mock 测；研究 research/convergence-detector.md §1
 - [已做 12-14 04:20 real-1 本地提交未推送，阈值12次] 只读停滞提醒（loop-guard 第三条规则，只提醒不停）：≥8 次连续只读无产出，距上次产出类工具≥2×窗口、非长报告；排查类文案用“先核实断言再收束”；一轮最多一条系统提示（与 tool-recovery 不同时说话）；§2/§3
 ## 研究
@@ -62,7 +62,7 @@
 - [已做 12-14 第二批] Codex 引擎会话事件日志落盘（同格式，engine=codex；kite replay --show 查看，不能重跑）
 - [已做 12-14 第二批] 含子 agent 的回合回放：spawn_agent/wait_agent 结果记 tool 记录、回放代答；agent.* 与转发审批不比
 - [已做 12-14 第二批] config.json "commandRules" 预置规则：四处内核创建点 + Codex 引擎（会话预置、deny 直接拒、明写 ask 完全自动也问；deny/ask 写进 CODEX_HOME/rules/kite.rules，allow 不写）
-- [P1·待做] 会话里点“总是允许”记下的规则写回 config.json（现在只本会话有效）+ CLI /rules 查看删除 + 设置页 V5
+- [已做，2026-12-22 核对] 会话里点“总是允许”规则写回 config.json（cli config addCommandRuleToConfigFile + electron service 接线）+ `kite rules` 查看删除 + 设置页 V5
 - [已做 12-14 第四批 safe-1] OS 级沙箱第一步：① Codex 引擎 Windows 默认 `[windows] sandbox = "unelevated"`（受限令牌，不弹 UAC），Linux 查 bwrap（PATH → codex-resources）缺了/起不来给中文提示，macOS Seatbelt；Windows CI 真 codex 集成测试（工作区内可写、工作区外被拦、对照组完全访问能写）。② 发给 codex 的 cwd 展开 8.3 短名（否则 unelevated 拒绝执行）。③ 自研引擎：Windows Job Object（koffi 调 kernel32，KILL_ON_JOB_CLOSE；超时/中断/停止连孤儿孙进程一起杀；run_command 主进程退出 1s 后清后台残留）；Linux bwrap / macOS sandbox-exec 包命令（工作区外只读，用户批准越界那次不包）。④ session.updated / sandbox.updated 带 isolation，两个引擎如实报，CLI /sandbox 显示
 - [P1·待做 safe-1] Codex 引擎 elevated 档（专用沙箱账户，挡读敏感目录、可做网络规则）：设置页“加强沙箱”按钮 → windowsSandbox/setupStart {mode:"elevated"}（会弹一次 UAC），完成后写 [windows] sandbox="elevated"；等用户拍板（QUESTIONS）
 - [已做 2026-12-22 8dbbba9] 桌面端显示 isolation：store 收字段，「会话状态」面板「实际隔离」一行如实显示，未上报明说
@@ -93,6 +93,6 @@
 
 - [研究·12-15 03:10] 权限对比已读（research/claude-code-permissions.md）：新增三条待办——批准卡附备注回传模型（2026-12-22 已做 f2b5445）；包装命令只给一次性批准（2026-12-22 已做：suggestRules 对包装命令不给规则、两引擎审批卡不给 remember、Codex 不传 acceptForSession）；项目级 allow 规则需信任才生效（现状无项目级规则加载，规则只在用户 config.json，此项暂无对象）
 - [已做] 窄窗口让位：打开一侧/拖窗口变窄跨阈值/启动两栏都开已收（12-20 真机修）；拖宽侧栏挤窄对话区松手让另一侧让位 2026-12-22 补
-- [部分已做 2026-12-22] Linux bwrap 真包 run_command 已在 InstaBox 服务器真测（抓到容器挂不上 /proc 的 bug 并修 f1a493f，复测全量 843 败 0）；macOS Seatbelt 仍没测；钩子 updatedInput 改写后 osSandbox 跟随重算的 forceAsk——没有专门测试；int-1 本地 node_modules 的 koffi 是从 safe-1 拷的（没重跑 npm ci）
+- [部分已做 2026-12-22] Linux bwrap 真包 run_command 已在 InstaBox 服务器真测（抓到容器挂不上 /proc 的 bug 并修 f1a493f，复测全量 843 败 0）；macOS Seatbelt 仍没测；钩子 updatedInput 改写后 forceAsk 重算——2026-12-22 补专门测试（安全命令被改写成 git 强推：full-auto 也弹红卡、不给总是允许、拒绝不执行；osSandbox 与 forceAsk 同源变量）；int-1 本地 node_modules 的 koffi 是从 safe-1 拷的（没重跑 npm ci）
 - [P1·新发现 12-15 int-1 第 3 轮] safe-1 分支本身有同样的隐患：run_command / exec 会话在 spawn 之后才 attachJob，进程里头一次用 Job 要加载 koffi（Windows CI 上百毫秒），cmd 先起的子孙不在 Job 里，超时只杀 cmd、子孙变孤儿（int-1 CI run 49392233156 暴露，靠 hooks-1 的 kill-tree.test）。int-1 已修（f53df19：proc-isolation.prepareJob()，spawn 前建 Job）；safe-1 单独合 master 要带上
 - [P1·阻塞 12-15 05:21 起] GitHub Actions 分不到 runner：int-1 f0ece65 的 package-windows、feat-1 c8b65a7/8449fab 的 test 都是 0 步、无 runner 直接失败（账户额度/计费？）。API 令牌重跑 403。需要用户在 GitHub 看 Actions 用量/计费，恢复后重跑 int-1 run 49394340338 的 package-windows（本轮新加 koffi 打包没验证）

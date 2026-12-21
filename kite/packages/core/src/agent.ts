@@ -11,7 +11,7 @@ import type { KiteEvent, PermissionMode, StepKind } from "@kite/protocol";
 import type { Session } from "./session.ts";
 import { systemPrompt, permissionDeltaText, renderAppendixDelta } from "./prompt.ts";
 import { compactMessages, compactPolicy, cutIndex, estimateReclaimTokens } from "./compact.ts";
-import { adviseCompaction, warmthOf, CACHE_PRESERVING, estimateTokens, type CacheLedgerEntry } from "./cache.ts";
+import { adviseCompaction, warmthOf, CACHE_PRESERVING, type CacheLedgerEntry } from "./cache.ts";
 import { beginUsageTurn, normalizeUsage, recordSessionUsage } from "./usage.ts";
 import { PLAN_TOOL, normalizePlan, latestThoughtTitle, planBlockReason, markPlanProposed } from "./plan.ts";
 import { sandboxDecision } from "./sandbox.ts";
@@ -903,7 +903,7 @@ function pruneInTurn(deps: TurnDeps, hard: boolean): boolean {
   s.messages = r.messages;
   s.readCache.clear();
   s.cacheHitRate = undefined;
-  s.contextUsed = Math.max(0, (s.contextUsed ?? 0) - estimateTokens(r.savedChars));
+  s.contextUsed = Math.max(0, (s.contextUsed ?? 0) - r.savedTokens);
   emit({ type: "notice", level: "info", text: hard
     ? `上下文超出模型上限，已把 ${r.pruned} 条较早的长输出折叠后重试`
     : `上下文快满了，已把 ${r.pruned} 条较早的长输出折叠（省约 ${Math.round(r.savedChars / 1000)}K 字）` });

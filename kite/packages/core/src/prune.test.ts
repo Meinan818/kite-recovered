@@ -76,3 +76,13 @@ test("精简时可存档原文：说明行带位置；存档抛错则退回普�
   assert.equal(bad.pruned, r.pruned);
   assert.ok(bad.messages.some((x) => x.role === "tool" && x.content.includes("需要细节请重新读取或重跑")));
 });
+
+test("savedTokens 按中英文构成估：纯英文约 4 字 1 token、纯中文约 1 字 1 token（不再一刀切 2 字 1 token）", () => {
+  const tail: ChatMessage[] = Array.from({ length: 12 }, () => ({ role: "user", content: "." }));
+  const en = pruneStaleToolResults([tool("a", big(6000)), ...tail]);
+  assert.ok(en.savedTokens > 0 && en.savedTokens < en.savedChars / 3, `英文 savedTokens=${en.savedTokens} savedChars=${en.savedChars}`);
+  const zh = pruneStaleToolResults([tool("a", "汉".repeat(6000)), ...tail]);
+  assert.ok(zh.savedTokens > zh.savedChars * 0.8, `中文 savedTokens=${zh.savedTokens} savedChars=${zh.savedChars}`);
+  const none = pruneStaleToolResults(tail);
+  assert.equal(none.savedTokens, 0);
+});

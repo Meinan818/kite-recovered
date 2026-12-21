@@ -12,6 +12,7 @@
  */
 import type { ChatMessage } from "@kite/providers";
 import { ProviderError } from "@kite/providers";
+import { estimateTextTokens } from "./cache.ts";
 
 /** 精简过的输出带这个开头的说明行，既告诉模型“被折叠了”，也让重复精简幂等 */
 export const PRUNED_MARK = "〔旧输出已精简";
@@ -38,6 +39,8 @@ export interface PruneResult {
   pruned: number;
   /** 省下的字数 */
   savedChars: number;
+  /** 省下的 token 估计（按被折掉文本的中英文构成估，见 cache.ts estimateTextTokens；只用于用量下调，不报账） */
+  savedTokens: number;
 }
 
 /** 温和档：用量过紧急线时用 */
@@ -50,7 +53,7 @@ export function pruneStaleToolResults(messages: ChatMessage[], opts: PruneOption
   const o = { ...PRUNE_SOFT, ...opts };
   const archive = opts.archive;
   const boundary = Math.max(0, messages.length - o.keepRecent);
-  let pruned = 0, savedChars = 0;
+  let pruned = 0, savedChars = 0, savedTokens = 0;
   const out = messages.map((m, i) => {
     if (i >= boundary || m.role !== "tool") return m;
     const text = m.content;
@@ -63,9 +66,10 @@ export function pruneStaleToolResults(messages: ChatMessage[], opts: PruneOption
     const hint = where ? `完整原文已存：${where}，可用 read_file 取回` : "需要细节请重新读取或重跑";
     const next = `${head}\n${PRUNED_MARK}：中间省略 ${dropped} 字（原长 ${text.length} 字）。${hint}〕\n${tail}`;
     pruned++; savedChars += text.length - next.length;
+    savedTokens += Math.max(0, estimateTextTokens(text) - estimateTextTokens(next));
     return { ...m, content: next };
   });
-  return pruned ? { messages: out, pruned, savedChars } : { messages, pruned: 0, savedChars: 0 };
+  return pruned ? { messages: out, pruned, savedChars, savedTokens } : { messages, pruned: 0, savedChars: 0, savedTokens: 0 };
 }
 
 /** 服务端“上下文超限”的各家说法（OpenAI/DeepSeek/Anthropic/OpenRouter/Codex 桥） */
