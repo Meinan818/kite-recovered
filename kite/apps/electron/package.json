@@ -81,6 +81,7 @@
       "artifactName": "${productName}-${version}-setup.${ext}"
     },
     "win": {
+      "icon": "build/icon.ico",
       "extraResources": [
         {
           "from": "../../.codex-bundle/win32-x64",
