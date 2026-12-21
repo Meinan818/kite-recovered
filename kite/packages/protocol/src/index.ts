@@ -89,7 +89,7 @@ export type Command =
   | { type: "session.create"; cwd: string; model: ModelRef; effort: Effort; engine?: EngineId }
   | { type: "message.send"; sessionId: string; text: string; attachments?: string[] }
   | { type: "turn.interrupt"; sessionId: string }
-  | { type: "approval.reply"; sessionId: string; approvalId: string; allow: boolean; always?: boolean }
+  | { type: "approval.reply"; sessionId: string; approvalId: string; allow: boolean; always?: boolean; /** 附给模型的一句话（允许时是补充要求，拒绝时是换个做法）；内核在下一步注入当前回合 */ note?: string }
   | { type: "session.setModel"; sessionId: string; model: ModelRef }
   | { type: "session.setEffort"; sessionId: string; effort: Effort }
   | { type: "session.setPermission"; sessionId: string; mode: PermissionMode }

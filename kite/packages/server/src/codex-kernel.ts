@@ -301,7 +301,17 @@ export class CodexKernel {
       case "turn.interrupt": this.interrupt(s); return;
       case "approval.reply": {
         const p = s.approvals.get(cmd.approvalId);
-        if (p) { s.approvals.delete(cmd.approvalId); this.recorderOf(s)?.approval(cmd.approvalId, cmd.allow, !!cmd.always); p.resolve(cmd.allow, !!cmd.always); }
+        if (p) {
+          s.approvals.delete(cmd.approvalId); this.recorderOf(s)?.approval(cmd.approvalId, cmd.allow, !!cmd.always);
+          p.resolve(cmd.allow, !!cmd.always);
+          const note = typeof cmd.note === "string" ? cmd.note.trim().slice(0, 2000) : "";
+          if (note) {
+            const text = cmd.allow ? `（我批准了刚才的操作，补充一句）${note}` : `（我拒绝了刚才的操作）${note}`;
+            if (s.running && s.threadId && s.conn) void s.conn.rpc.request("turn/start", { threadId: s.threadId, input: [{ type: "text", text, text_elements: [] }] })
+              .catch((e) => this.emit(s, { type: "notice", level: "error", text: `审批备注没送到 Codex：${errText(e)}` }));
+            else s.queue.push(text);
+          }
+        }
         return;
       }
       case "session.setModel": s.model = migrateRef(cmd.model); this.emitSettings(s); return;

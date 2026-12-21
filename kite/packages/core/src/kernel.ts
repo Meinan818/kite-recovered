@@ -211,6 +211,8 @@ export class Kernel implements KernelLike {
             }
           } else owner.alwaysAllow.add(p.tool);
         }
+        const note = typeof cmd.note === "string" ? cmd.note.trim().slice(0, 2000) : "";
+        if (note) owner.steerPending.push(cmd.allow ? `（我批准了刚才的操作，补充一句）${note}` : `（我拒绝了刚才的操作）${note}`);
         p.resolve(cmd.allow);
         return;
       }

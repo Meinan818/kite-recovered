@@ -141,3 +141,30 @@ test("预置 ask 规则（配置写 \"node\": \"ask\"）：完全自动档也每
   assert.match(asks[0]!.command ?? "", /^node -e/);
   assert.ok(t.events.some((e) => e.type === "terminal.output" && /plain/.test(e.chunk)));
 });
+
+test("审批附备注回传模型：允许/拒绝的附言都进下一步请求（不再靠界面 steer 拼）", async () => {
+  const seen: string[] = [];
+  let round = 0;
+  const provider: Provider = { id: "fake", async *stream(req) {
+    seen.push(JSON.stringify(req.messages));
+    round++;
+    if (round === 1) { yield call("c1", "run_command", { command: "echo hi" }); yield done("tool_use"); }
+    else if (round === 2) { yield call("c2", "run_command", { command: "echo yo" }); yield done("tool_use"); }
+    else { yield { type: "text", text: "完" }; yield done("end"); }
+  } };
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "kite-note-"));
+  const kernel = new Kernel({ providers: { fake: provider }, checkpoints: false, subagents: false });
+  const { sessionId } = (await kernel.handle({ type: "session.create", cwd: root, model: { provider: "fake", model: "m" }, effort: "high" }))!;
+  let n = 0;
+  kernel.subscribe((e) => {
+    if (e.type !== "approval.request") return;
+    n++;
+    void kernel.handle({ type: "approval.reply", sessionId, approvalId: e.approvalId,
+      allow: n === 1, note: n === 1 ? "跑完把输出贴给我" : "别跑这个，改读文件" });
+  });
+  await kernel.handle({ type: "session.setPermission", sessionId, mode: "ask" });
+  await kernel.handle({ type: "message.send", sessionId, text: "go" });
+  await kernel.idle(sessionId);
+  assert.ok(seen[1]?.includes("我批准了刚才的操作，补充一句）跑完把输出贴给我"), "允许附言进第二轮请求");
+  assert.ok(seen[2]?.includes("我拒绝了刚才的操作）别跑这个，改读文件"), "拒绝附言进第三轮请求");
+});

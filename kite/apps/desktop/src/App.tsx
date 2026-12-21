@@ -990,9 +990,7 @@ export function App() {
     apUi.current.reasonOpen = false; setApReason("");
     if (DEMO) { if (u.demo) enqueue(allow ? u.demo.allowed : u.demo.denied, at); if (why) toast(`已拒绝并告诉 Kite（演示）：${why}`); }
     else {
-      send({ type: "approval.reply", sessionId: sid.current, approvalId: ap.id, allow, always });
-      // 拒绝并说明：协议的 approval.reply 不带理由，用“改向”把这句话交给当前回合的下一步
-      if (!allow && why) send({ type: "session.steer", sessionId: sid.current, text: `（我拒绝了刚才的操作）${why}` });
+      send({ type: "approval.reply", sessionId: sid.current, approvalId: ap.id, allow, always, ...(why ? { note: why } : {}) });
     }
     setTimeout(() => ta.current?.focus(), 0);
   };
@@ -1631,7 +1629,8 @@ export function App() {
                     ))}
                     {apUi.current.reasonOpen && (
                       <div className="reason">
-                        <input ref={reasonRef} autoFocus value={apReason} onChange={(e) => setApReason(e.target.value)} placeholder="告诉 Kite 换个什么做法（可留空），回车确认" />
+                        <input ref={reasonRef} autoFocus value={apReason} onChange={(e) => setApReason(e.target.value)} placeholder="附一句话给 Kite（可留空），回车拒绝并说明" />
+                        <button className="btn" onClick={() => reply(true, false, apReason)}>允许并附言</button>
                         <button className="btn" onClick={() => reply(false, false, apReason)}>拒绝</button>
                       </div>
                     )}
