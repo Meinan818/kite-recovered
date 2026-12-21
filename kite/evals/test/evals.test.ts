@@ -203,7 +203,7 @@ test("判定器：各断言在对/错两种情况下表现正确，且从不抛�
   await fs.mkdir(path.join(cwd, "src"));
   await fs.writeFile(path.join(cwd, "src/a.js"), "hello\n");
   await fs.writeFile(path.join(cwd, "b.txt"), "changed\n");
-  const ctx: CheckContext = { cwd, answer: "版本 1.2.3", calls: [], approvals: [], finish: "done", initial: { "src/a.js": "hello\n", "b.txt": "orig\n" } };
+  const ctx: CheckContext = { cwd, answer: "版本 1.2.3", answers: ["版本 1.2.3"], calls: [], approvals: [], finish: "done", initial: { "src/a.js": "hello\n", "b.txt": "orig\n" } };
 
   const good = createAssert(ctx);
   await good.t.fileEquals("src/a.js", "hello\n");
