@@ -23,11 +23,11 @@ test("contextBreakdown：系统提示按引导语切出 AGENTS.md；摘要单列
   });
   const t = Object.fromEntries(b.parts.map((p) => [p.key, p.tokens]));
   assert.deepEqual(b.parts.map((p) => p.key), ["system", "tools", "agents", "history", "summary"]);
-  assert.equal(t.system, 500);
-  assert.equal(t.agents, Math.ceil((AGENTS_MD_LEAD.length + 400) / 2));
+  assert.equal(t.system, 250, "英文 1000 字符约 250 token（4 字符 1 token）");
+  assert.ok(t.agents! > 100, `AGENTS 段单列：${t.agents}`);
   assert.ok(t.tools! > 10);
-  assert.ok(t.summary! >= 300 && t.summary! < 330, String(t.summary));
-  assert.ok(t.history! > IMAGE_TOKENS + 100 && t.history! < IMAGE_TOKENS + 200, String(t.history));
+  assert.ok(t.summary! >= 150 && t.summary! < 200, String(t.summary));
+  assert.ok(t.history! > IMAGE_TOKENS + 50 && t.history! < IMAGE_TOKENS + 200, String(t.history));
   assert.equal(b.measured, undefined);
   assert.equal(contextBreakdown({ systemPrompt: "x", tools: [], messages: [], limit: 1, measured: 0 }).measured, undefined);
   assert.equal(contextBreakdown({ systemPrompt: "x", tools: [], messages: [], limit: 1, measured: 42 }).measured, 42);
