@@ -807,6 +807,16 @@ export function App() {
   const sendText = (raw: string, opts: { queue?: boolean } = {}) => {
     const atts = attachRef.current;
     const msg = raw.trim() || (atts.length ? "看一下这张图" : ""); if (!msg) return;
+    // 本地斜杠命令（不发给模型）：/status 会话状态、/context 上下文分段、/compact 手动压缩
+    if (!atts.length && (msg === "/status" || msg === "/context" || msg === "/compact")) {
+      setText(""); act();
+      if (msg === "/status") { setCtxOpen(false); setStatusOpen(true); }
+      else if (msg === "/context") { if (!ctxOpenRef.current) toggleContext(); else askContext(); }
+      else if (DEMO) toast("演示模式不能压缩");
+      else if (!sid.current) toast("还没连上内核，压缩没发出去", true);
+      else send({ type: "session.compact", sessionId: sid.current });
+      return;
+    }
     const blocked = sendBlock();
     if (blocked) { toast(blocked, true); return; } // 文字留在输入框里，不上屏
     const decision = decideSend({ busy: sRef.current.busy, queue: opts.queue });
