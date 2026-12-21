@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { reduce, initial, decodeDisplayText } from "../src/store.ts";
-import { resize, reset, toggle, parse, DEFAULT_LAYOUT } from "../src/layout.ts";
+import { resize, reset, toggle, parse, squeezeAfterDrag, DEFAULT_LAYOUT } from "../src/layout.ts";
 import type { KiteEvent } from "@kite/protocol";
 
 let seq = 0;
@@ -164,4 +164,12 @@ test("会话状态：isolation 从 session.updated/sandbox.updated 存进状态�
     { label: "模型", value: "DeepSeek V4" }, { label: "实际隔离", value: "内核未上报" }] }));
   for (const l of ["会话状态", "模型", "DeepSeek V4", "实际隔离", "内核未上报"]) assert.ok(html.includes(l), l);
   assert.doesNotMatch(html, /backdrop-filter|blur/);
+});
+
+test("拖宽侧栏挤窄对话区：松手让另一侧让位；够宽或只开一侧不让", () => {
+  const both = { left: 380, right: 720, leftOpen: true, rightOpen: true };
+  assert.equal(squeezeAfterDrag(both, "right", 1500), "left");
+  assert.equal(squeezeAfterDrag(both, "left", 1500), "right");
+  assert.equal(squeezeAfterDrag(both, "right", 1900), null);
+  assert.equal(squeezeAfterDrag({ ...both, leftOpen: false }, "right", 1100), null);
 });

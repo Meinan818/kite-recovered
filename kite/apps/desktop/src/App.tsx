@@ -15,7 +15,7 @@ import type { CheckpointInfo, Command, Effort, KiteEvent } from "@kite/protocol"
 import { EFFORT_ORDER } from "@kite/assets";
 import { reduce, initial, usageLine, type State } from "./store.ts";
 import { peekEarlyPreview, previewOf, takeEarlyOpen, type EarlyOpen, type OpenReply, type OpenResult } from "./early.ts";
-import { DEFAULT_LAYOUT, LIMITS, clamp as clampW, parse, squeezeOther, type Layout } from "./layout.ts";
+import { DEFAULT_LAYOUT, LIMITS, clamp as clampW, parse, squeezeOther, squeezeAfterDrag, type Layout } from "./layout.ts";
 import { connect } from "./client.ts";
 import { demoScript, DEMO_PROMPT, DEMO_WORKSPACE, MODELS, modelName, type ModelInfo, type Timed, type DemoRun } from "./demo.ts";
 import { now, setVirtual } from "./clock.ts";
@@ -1033,7 +1033,10 @@ export function App() {
       u.layout = { ...u.layout, [side]: w, [side === "left" ? "leftOpen" : "rightOpen"]: true };
       (side === "left" ? u.L : u.R).set(w);
     };
-    const up = () => { u.drag = undefined; removeEventListener("pointermove", mv); removeEventListener("pointerup", up); save(); };
+    const up = () => { u.drag = undefined; removeEventListener("pointermove", mv); removeEventListener("pointerup", up); save();
+      // 拖宽把对话区挤太窄：松手后让另一侧让位（拖动中不打断手感）
+      const other = squeezeAfterDrag(u.layout, side, innerWidth - WIN_INSET.side * 2);
+      if (other) toggleSide(other, false); };
     addEventListener("pointermove", mv); addEventListener("pointerup", up);
   };
   const resetSide = (side: Side) => {

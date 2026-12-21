@@ -16,7 +16,7 @@
 - [研究·12-14·P1] V1 上下文分段面板（对标 CC /context）：usage 拆系统提示/工具定义/对话/工具输出/摘要，试管浮层+CLI /context 画分段+建议；不需真模型。详见 research/harness-gap.md §4
 - [部分已做 12-14 safe-1] V2 审批卡第 2 项说明改成“npm test 开头的命令不再询问”/危险操作“不会记住”；危险操作卡标红。“拒绝并说明理由”原本就有。按钮文案“本会话都允许”未改（等用户看）
 - [已做 12-14 feat-1] V3 回合尾“读X·改Y·验证✓/✗/未验证·用时”：自研+Codex 两引擎都带 turn.finished.summary，桌面一行（Phosphor Fill，未验证/没过橙）+ CLI 汇总条下一行 + kite exec stderr。真 codex 协议 CommandAction 形状已对照（12-14）。summary 随会话存盘已做（12-14 feat-1 第 4 轮，远端 e158b10：记在回合开头用户原话的 turnSummary 字段，发模型前去掉；桌面/CLI 重开旧会话都有；纯问答回合不再画“读 0 · 改 0”）。待做：真 codex 跑一回合核对 commandActions 实际出现；合 real-1/int-1 时 core/agent.ts 冲突处要保留 messagesForModel(s.messages) 那一行（字段在 agent 层就去掉，Gemini 等 provider 不用各自管）；合 real-1 时和 hooks-1 的 Codex 验证门（同改 codex-kernel 的 commandExecution/fileChange 分支）对一下冲突
-- [已做 12-14 feat-1] 上下文分段（对标 CC /context）：session.context → context.breakdown，桌面面板（底栏“上下文 N%”/试管/命令面板）+ CLI /context；Codex 只给历史段。待做：按服务商 tokenizer 校准估算（现按 2 字符≈1 token）；分段里列出最大的几条工具输出（方便手动精简）
+- [已做 12-14 feat-1] 上下文分段（对标 CC /context）：session.context → context.breakdown，桌面面板（底栏“上下文 N%”/试管/命令面板）+ CLI /context；Codex 只给历史段。待做：按服务商 tokenizer 校准估算（现按 2 字符≈1 token）；分段里列出最大的几条工具输出（2026-12-22 已做 a760e6d：内核统计最大 5 条+桌面/CLI 显示）
 - [研究·12-14·P2] V4 倒带菜单四选项：代码+对话/只对话/只代码/从这里总结（CC checkpointing、Cline）；不需真模型
 - [研究·12-14·P2] V5 设置页“规则与 Hooks”：规则来源文件、hook 按定义哈希待审阅（依赖 F1/F2）；不需真模型
 ## 功能
@@ -27,7 +27,7 @@
 - [已做 12-15 feat-1 第 5 轮] 网页版选项目文件夹：FolderPicker（内核 /api/dir?dirs=1 列子目录 + 上一级/主目录，范围不放宽；可粘贴完整路径打开范围外的盘）；设置页/命令面板/欢迎页/左栏＋网页版都能用；演示模式假目录树。截图 work/feat-1/shots/pick-*.png
 - [P1·待做] Windows 真机核对：设置页改默认模型后 config.json default 变、终端 kite 也用它、新会话用它
 - [已做 12-14 feat-1] CODEX_PARITY 清单按仓库现状更新（MCP 配置/worktree ✅、skills/沙箱 🟡）；补 /status 一屏总览（对标 Codex /status）
-- [P2·待做] 对标 Codex 还缺：桌面端 /status 等价入口（命令面板）、插件、Windows 系统级受限执行、Code Mode、手机端
+- [P2·部分已做] 对标 Codex 还缺：插件、Windows 系统级受限执行、Code Mode、手机端（桌面端 /status 等价入口 2026-12-22 已做 8dbbba9：命令面板「会话状态」+实际隔离存状态）
 - [已做 12-14 safe-1] F1 命令前缀规则引擎 allow/ask/deny（tools/exec-policy.ts），复合命令拆开逐条判、最严格胜出；“总是允许”改存前缀规则，自研+Codex 两个引擎都改；Kernel 选项 commandRules 可预置。config.json "commandRules" 预置已接通两个引擎（12-14 第二批）；待做：会话里“总是允许”写回配置 + 设置页查看/删除（V5）
 - [已做 12-14 hooks-1，未合 real-1] F2 Lifecycle hooks：core/hooks.ts 6 事件（SessionStart/UserPromptSubmit/PreToolUse/PostToolUse/Stop/PreCompact），兼容 Codex hooks.json，exit 2/decision/permissionDecision/updatedInput/additionalContext，commandWindows，默认 600s 超时杀进程树，项目级按定义哈希信任，CLI /hooks、/hooks trust；桌面端信任界面未做（并入 V5）。原条目：（兼容 Codex/CC hooks.json 子集：SessionStart/UserPromptSubmit/PreToolUse/PostToolUse/Stop/PreCompact，exit 2 阻断，哈希信任，commandWindows）；Codex 引擎直接写进 CODEX_HOME；Stop 续轮效果需真模型看一次
 - [已做 12-14 hooks-1，未合 real-1] F3 编辑门：tools/syntax-check.ts（TS 解析器在 worker+软超时+熔断，JSON 自带定位/允许 jsonc，Python ast.parse），错误附在工具结果；通过率 A/B 待真模型。原条目：（TS transpileModule / JSON / py_compile，错误附在工具结果）；参考 Aider lint、SWE-agent ACI、天枢 syntax-check（Windows 杀软卡主线程的坑）；提升效果需真模型 A/B
@@ -65,7 +65,7 @@
 - [P1·待做] 会话里点“总是允许”记下的规则写回 config.json（现在只本会话有效）+ CLI /rules 查看删除 + 设置页 V5
 - [已做 12-14 第四批 safe-1] OS 级沙箱第一步：① Codex 引擎 Windows 默认 `[windows] sandbox = "unelevated"`（受限令牌，不弹 UAC），Linux 查 bwrap（PATH → codex-resources）缺了/起不来给中文提示，macOS Seatbelt；Windows CI 真 codex 集成测试（工作区内可写、工作区外被拦、对照组完全访问能写）。② 发给 codex 的 cwd 展开 8.3 短名（否则 unelevated 拒绝执行）。③ 自研引擎：Windows Job Object（koffi 调 kernel32，KILL_ON_JOB_CLOSE；超时/中断/停止连孤儿孙进程一起杀；run_command 主进程退出 1s 后清后台残留）；Linux bwrap / macOS sandbox-exec 包命令（工作区外只读，用户批准越界那次不包）。④ session.updated / sandbox.updated 带 isolation，两个引擎如实报，CLI /sandbox 显示
 - [P1·待做 safe-1] Codex 引擎 elevated 档（专用沙箱账户，挡读敏感目录、可做网络规则）：设置页“加强沙箱”按钮 → windowsSandbox/setupStart {mode:"elevated"}（会弹一次 UAC），完成后写 [windows] sandbox="elevated"；等用户拍板（QUESTIONS）
-- [P2·待做 safe-1] 桌面端显示 isolation（store 收字段 + 状态栏/设置页一行“OS 隔离：…”）——属界面，留给 look/feat 分支，协议字段已就绪
+- [已做 2026-12-22 8dbbba9] 桌面端显示 isolation：store 收字段，「会话状态」面板「实际隔离」一行如实显示，未上报明说
 - [P2·待做 safe-1] 自研引擎 Windows 低完整性/受限令牌：要 koffi 调 CreateProcessAsUserW + CreatePipe 自己接管 stdio，Node 的 spawn 做不到；工作量大，先不做（QUESTIONS 里问了）
 - [P2·待做 safe-1] 自研引擎 bwrap 下写 ~/.cache、~/.npm 的构建会失败（已在工具结果里注明是沙箱拦的）；可考虑默认放开常见缓存目录或做“失败后请求出沙箱重跑”（Codex 的做法）
 - [P2·新发现 safe-1] Job Object 有一个理论窗口：Node 的 spawn 不能挂起创建，进程起来到放进 Job 之间几十微秒内生出的子进程不在 Job 里（cmd.exe 解析命令要毫秒级，实测碰不到）
@@ -92,7 +92,7 @@
 - [P1·待做·研究12-15] 压缩后附最近动过的≤5个文件路径；压缩后提醒仍在跑的后台命令/子agent；SessionStart 钩子支持 source=compact；压缩阈值进设置（research/claude-code-compaction.md）
 
 - [研究·12-15 03:10] 权限对比已读（research/claude-code-permissions.md）：新增三条待办——批准卡附备注回传模型；包装命令只给一次性批准；项目级 allow 规则需信任才生效（均无需真模型，P2）
-- [P2·待做 12-15 look-1⑧] 窄窗口让位只在“打开一侧”时触发：拖窗口变窄、启动时存盘的布局两栏都开、拖宽侧栏把对话区挤窄，都还不会自动让位（需挂 resize 监听，注意别和用户手动打开打架）
-- [P2·待做 12-15 int-1 第 3 轮] 没覆盖：Linux bwrap / macOS Seatbelt 真包 run_command（CI 只有 Windows，macOS 完全没测）；钩子 updatedInput 改写后 osSandbox 跟随重算的 forceAsk——没有专门测试；int-1 本地 node_modules 的 koffi 是从 safe-1 拷的（没重跑 npm ci）
+- [已做] 窄窗口让位：打开一侧/拖窗口变窄跨阈值/启动两栏都开已收（12-20 真机修）；拖宽侧栏挤窄对话区松手让另一侧让位 2026-12-22 补
+- [部分已做 2026-12-22] Linux bwrap 真包 run_command 已在 InstaBox 服务器真测（抓到容器挂不上 /proc 的 bug 并修 f1a493f，复测全量 843 败 0）；macOS Seatbelt 仍没测；钩子 updatedInput 改写后 osSandbox 跟随重算的 forceAsk——没有专门测试；int-1 本地 node_modules 的 koffi 是从 safe-1 拷的（没重跑 npm ci）
 - [P1·新发现 12-15 int-1 第 3 轮] safe-1 分支本身有同样的隐患：run_command / exec 会话在 spawn 之后才 attachJob，进程里头一次用 Job 要加载 koffi（Windows CI 上百毫秒），cmd 先起的子孙不在 Job 里，超时只杀 cmd、子孙变孤儿（int-1 CI run 49392233156 暴露，靠 hooks-1 的 kill-tree.test）。int-1 已修（f53df19：proc-isolation.prepareJob()，spawn 前建 Job）；safe-1 单独合 master 要带上
 - [P1·阻塞 12-15 05:21 起] GitHub Actions 分不到 runner：int-1 f0ece65 的 package-windows、feat-1 c8b65a7/8449fab 的 test 都是 0 步、无 runner 直接失败（账户额度/计费？）。API 令牌重跑 403。需要用户在 GitHub 看 Actions 用量/计费，恢复后重跑 int-1 run 49394340338 的 package-windows（本轮新加 koffi 打包没验证）

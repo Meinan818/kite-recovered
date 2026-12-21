@@ -16,3 +16,8 @@ export function squeezeOther(l: Layout, opened: "left" | "right", winW: number, 
   if (!l.leftOpen || !l.rightOpen) return null;
   return winW - l.left - l.right < minCenter ? (opened === "left" ? "right" : "left") : null;
 }
+
+/** 拖宽一侧后对话区被挤窄于 MIN_CENTER：返回要让位的另一侧（拖动本身不打断，松手时收另一侧） */
+export function squeezeAfterDrag(l: Layout, dragged: "left" | "right", winW: number, minCenter = MIN_CENTER): "left" | "right" | null {
+  return squeezeOther(l, dragged, winW, minCenter);
+}
