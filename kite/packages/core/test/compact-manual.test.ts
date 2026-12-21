@@ -258,3 +258,39 @@ test("自动压缩行为不变：advisor 依旧按阈值/热度决策，手动�
   assert.match(String(t.provider.requests.at(-1)!.messages[1]!.content), /自动压缩触发/, "自动压缩摘要进历史");
   assert.ok(t.provider.requests.slice(0, 6).every((r) => r.model === "m1"), "前 5 回合内无压缩请求");
 });
+
+test("压缩后：提醒仍在跑的后台命令 + SessionStart source=compact 钩子注入上下文", async () => {
+  const { execSessions } = await import("@kite/tools");
+  const { HookEngine } = await import("../src/index.ts");
+  const long = "x".repeat(2000);
+  const hookCalls: string[] = [];
+  const engine = new HookEngine({
+    active: [{ event: "SessionStart", matcher: "compact", handler: { type: "command", command: "echo ctx" }, source: "/u", scope: "user", hash: "h1" }],
+    untrusted: [], errors: [],
+  }, {
+    runner: async (command, input) => {
+      hookCalls.push(input.input);
+      return { stdout: JSON.stringify({ hookSpecificOutput: { additionalContext: "压缩后注入的上下文" } }), stderr: "", exitCode: 0, durationMs: 1, timedOut: false };
+    },
+  });
+  const t = await setup([
+    [text("一"), usage(1000, 10, 900), done()],
+    [text("二"), usage(1100, 10, 1000), done()],
+    [text("三"), usage(1200, 10, 1100), done()],
+    [text("摘要：后台提醒测试"), usage(5000, 10, 100), done()],
+  ], { contextLimit: 128_000, hooks: () => engine });
+  for (let i = 1; i <= 3; i++) await t.send(`第${i}句 ${long}`);
+  const bg = execSessions.start("sleep 30", t.cwd, t.sessionId);
+  try {
+    await t.compact();
+    const messages = t.kernel.history(t.sessionId);
+    const remind = messages.find((m) => String(m.content).includes("后台任务仍在运行"));
+    assert.ok(remind, "压缩后历史里有后台任务提醒");
+    assert.match(String(remind!.content), /sleep 30/);
+    assert.ok(messages.some((m) => String(m.content).includes("压缩后注入的上下文")), "SessionStart compact 钩子上下文进历史");
+    assert.ok(hookCalls.some((c) => c.includes('"source":"compact"')), "钩子收到 source=compact");
+  } finally {
+    execSessions.stop(bg.id);
+    execSessions.closeAll(t.sessionId);
+  }
+});

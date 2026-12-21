@@ -89,7 +89,7 @@
 - [已做 12-15 int-1 第 3 轮] safe-1 新 HEAD 合进 int-1（远端 ca28e87 = 本地 623323a，含 OS 级沙箱 + 先提交推送的 worldWritableWarning 遗留改动）：shell.ts kill 先 job.terminate 再 killProcessTree 等 taskkill 兜底、3 秒不 close 关管道关 Job；exec-session 自动合；codex-connect/kernel 同带 verifyStateDir + isolation。另合 real-1 187d1df（=3557da5）。int-1 远端 f0ece65（e193296 Windows CI 红一次，修了 Job 建晚的问题；test 作业绿，打包作业没分到 runner）。状态 work/int-1/STATE.md
 - [P2·待做 12-14 int-1] 没覆盖：钩子 + 事件日志录制 + kite replay 同时开（钩子补的上下文能否原样回放）；Codex 引擎 commandRules(kite.rules) × 钩子同时生效的端到端；Electron 入口端到端
 
-- [P1·待做·研究12-15] 压缩后附最近动过的≤5个文件路径；压缩后提醒仍在跑的后台命令/子agent；SessionStart 钩子支持 source=compact；压缩阈值进设置（research/claude-code-compaction.md）
+- [部分已做] 压缩后附最近动过的≤5个文件路径（compact.ts recentFilePaths）；压缩后提醒仍在跑的后台命令/子agent + SessionStart 钩子 source=compact（2026-12-22 自动/手动压缩都接，compact-manual.test 覆盖）；剩：压缩阈值进设置（research/claude-code-compaction.md）
 
 - [研究·12-15 03:10] 权限对比已读（research/claude-code-permissions.md）：新增三条待办——批准卡附备注回传模型；包装命令只给一次性批准；项目级 allow 规则需信任才生效（均无需真模型，P2）
 - [已做] 窄窗口让位：打开一侧/拖窗口变窄跨阈值/启动两栏都开已收（12-20 真机修）；拖宽侧栏挤窄对话区松手让另一侧让位 2026-12-22 补

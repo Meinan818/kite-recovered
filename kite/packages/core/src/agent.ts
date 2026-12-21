@@ -77,6 +77,8 @@ export interface TurnDeps {
    * 不给就不存档，说明行只提示“重新读取”。抛错当没存。
    */
   archivePrunedOutput?: (fullText: string) => string | undefined;
+  /** 仍在跑的后台任务清单（后台命令/子 agent，内核注入）：压缩成功后附进历史提醒模型，别忘了它们 */
+  backgroundTasks?: () => string[];
   newId(prefix: string): string;
 }
 
@@ -959,6 +961,14 @@ async function maybeCompact(deps: TurnDeps, signal: AbortSignal): Promise<void> 
   const next = await compactMessages(tapped, compactModel, s.messages, signal, limit);
   if (next) {
     s.messages = next; s.contextUsed = 0;
+    // 压缩后提醒仍在跑的后台任务：摘要可能没提，模型容易忘了去收结果（对标 CC 压缩后回附）
+    const bg = deps.backgroundTasks?.() ?? [];
+    if (bg.length) s.messages.push({ role: "user", content: `<system-reminder>上下文刚被压缩。以下后台任务仍在运行，别忘了用对应工具查看/收取结果：\n${bg.map((x) => `- ${x}`).join("\n")}</system-reminder>` });
+    // SessionStart source=compact：让钩子有机会在压缩后重新注入上下文（对标 CC）
+    const agg = await runHooks(deps, "SessionStart", {
+      session_id: s.id, transcript_path: null, cwd: s.cwd, model: s.model.model, source: "compact",
+    }, { matchValue: "compact", signal });
+    if (agg?.context) s.messages.push({ role: "user", content: hookContextMessage("SessionStart", agg.context) });
     // 旧工具结果已被摘要替代：读去重缓存必须清空，否则短提示会指向模型看不到的内容
     s.readCache.clear();
     // 前缀已重写，旧命中率不再代表新前缀：清掉 EMA，Advisor 重新观测

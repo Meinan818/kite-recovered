@@ -7,10 +7,10 @@ import { randomUUID } from "node:crypto";
 import { makePruneArchiver } from "./prune-archive.ts";
 import type { ChatMessage, ImagePart, Provider } from "@kite/providers";
 import { readImages } from "./images.ts";
-import { closeExecSessions, createDefaultRegistry, suggestRules, addRules, describeRule, kiteIsolation, type ToolRegistry, type CommandRule } from "@kite/tools";
+import { closeExecSessions, execSessions, createDefaultRegistry, suggestRules, addRules, describeRule, kiteIsolation, type ToolRegistry, type CommandRule } from "@kite/tools";
 import { migrateModelId, normalizeEffort, normalizeSandboxMode, normalizeSessionMode, type Command, type KiteEvent, type ModelRef, type SandboxMode } from "@kite/protocol";
 import { runTurn, type Draft, type TurnOutcome } from "./agent.ts";
-import { HookEngine } from "./hooks.ts";
+import { HookEngine, hookContextMessage } from "./hooks.ts";
 import {
   newGoal, publicGoal, goalStartText, judgeGoalTurn,
   goalSetNote, goalPausedNote, goalClearedNote, goalDoneNote, goalStuckNote,
@@ -724,6 +724,17 @@ export class Kernel implements KernelLike {
       const before = s.messages.length;
       s.messages = next;
       s.contextUsed = 0;
+      const bg = this.backgroundTasksOf(s);
+      if (bg.length) s.messages.push({ role: "user", content: `<system-reminder>上下文刚被压缩。以下后台任务仍在运行，别忘了用对应工具查看/收取结果：\n${bg.map((x) => `- ${x}`).join("\n")}</system-reminder>` });
+      const hooks = this.hooksFor(s.cwd);
+      if (hooks?.has("SessionStart")) {
+        try {
+          const agg = await hooks.run("SessionStart", {
+            session_id: s.id, transcript_path: null, cwd: s.cwd, model: s.model.model, source: "compact",
+          }, { cwd: s.cwd, matchValue: "compact", signal: abort.signal });
+          if (agg.context) s.messages.push({ role: "user", content: hookContextMessage("SessionStart", agg.context) });
+        } catch { /* 钩子出错不挡压缩 */ }
+      }
       s.readCache.clear();       // 旧工具结果已被摘要替代：读去重缓存作废
       s.cacheHitRate = undefined; // 前缀已重写，旧命中率不再代表新前缀
       this.emit(s, { type: "step.finished", stepId, summary: `已压缩上下文：${before} 条 → ${next.length} 条`, ok: true, durationMs: Date.now() - t0 });
@@ -793,6 +804,18 @@ export class Kernel implements KernelLike {
     for (const s of this.sessions.values()) this.recorders.get(s)?.flush();
   }
 
+  /** 仍在跑的后台任务清单（后台命令 + 子 agent）：压缩后附进历史提醒模型别忘了收结果 */
+  private backgroundTasksOf(s: Session): string[] {
+    const out: string[] = [];
+    try {
+      for (const e of execSessions.listFor(s.id)) if (e.status === "running")
+        out.push(`后台命令 [${e.id}] ${e.command.slice(0, 120)}（用 exec_poll 查看输出、exec_stop 停止）`);
+    } catch { /* 清单拿不到不挡压缩 */ }
+    for (const r of this.agentsOf(s.id)) if (r.status === "running")
+      out.push(`子 agent [${r.id}] ${r.title}（用 wait_agent 收结果）`);
+    return out;
+  }
+
   private runOneTurn(s: Session, provider: Provider, text: string, images: ImagePart[], label?: string): Promise<TurnOutcome> {
     const contextLimit = this.opts.contextLimit ?? contextLimitForModel(s.model.model);
     const rec = this.recorderOf(s);
@@ -811,6 +834,7 @@ export class Kernel implements KernelLike {
       emit: (d) => this.emit(s, d), newId: (p) => `${p}_${randomUUID().slice(0, 8)}`,
       ...(compactProvider && cm ? { compactProvider, compactModel: migrateRef(cm).model } : {}),
       ...(this.opts.archivePruned !== false ? { archivePrunedOutput: makePruneArchiver(s.cwd, s.id) } : {}),
+      backgroundTasks: () => this.backgroundTasksOf(s),
       ...(this.opts.cacheLedgerDir ? {
         onCacheLedger: (entry) => appendCacheLedger(this.opts.cacheLedgerDir!, entry),
       } : {}),

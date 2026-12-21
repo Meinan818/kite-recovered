@@ -179,6 +179,11 @@ export class ExecSessionManager {
 
   list(): ExecSessionInfo[] { return [...this.sessions.values()].map((s) => this.info(s)); }
 
+  /** 某会话归属的 exec 会话（压缩后提醒仍在跑的后台命令用） */
+  listFor(owner: string): ExecSessionInfo[] {
+    return [...this.sessions.values()].filter((s) => s.owner === owner).map((s) => this.info(s));
+  }
+
   /** 清理：owner 给了只清该会话归属的；不给清全部。已结束的记录也一并移除。 */
   closeAll(owner?: string): number {
     let n = 0;
