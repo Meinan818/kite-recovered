@@ -403,7 +403,7 @@ export class Kernel implements KernelLike {
         if (this.opts.checkpoints === false) { this.emit(s, { type: "notice", level: "error", text: "检查点已关闭" }); return; }
         if (s.running) { this.emit(s, { type: "notice", level: "error", text: "任务进行中不能倒带，先等它结束或中断" }); return; }
         if (this.rewinding.has(s)) { this.emit(s, { type: "notice", level: "error", text: "正在倒带，等它完成" }); return; }
-        await this.rewind(s, cmd.checkpointId);
+        await this.rewind(s, cmd.checkpointId, cmd.mode ?? "both");
         return;
       }
       case "session.compact": {
@@ -630,15 +630,58 @@ export class Kernel implements KernelLike {
    *   不许留着一段描述着已回滚工作的假历史让模型接着演。
    * 三种情况都在末尾追加一条系统说明，告诉模型文件已倒带、以当前工作区为准。
    */
-  private async rewind(s: Session, checkpointId: string): Promise<void> {
+  private async rewind(s: Session, checkpointId: string, mode: "both" | "code" | "conversation" = "both"): Promise<void> {
     const mgr = this.checkpointsOf(s);
     this.rewinding.add(s);
     try {
       const state = await mgr.historyState();
+      if (mode === "conversation") {
+        // 只截对话、文件不动：不建安全检查点（文件没动），历史按同一套分支规则处理
+        const target = await mgr.get(checkpointId);
+        if (!target) throw new Error("检查点不存在");
+        const marker = {
+          role: "user" as const,
+          content: `（系统提示：用户把对话倒带到检查点「${target.label}」的时刻（该回合开始前），工作区文件没有回滚、保持现状。此后对话中描述的改动可能已经在文件里，文件状态一律以当前工作区为准，需要时重新读文件确认。）`,
+        };
+        let history: "truncated" | "restored" | "reset";
+        const snapshot = target.hasHistory ? await mgr.readHistory(target.id) : undefined;
+        if (Array.isArray(snapshot)) {
+          s.messages = [...structuredClone(snapshot), marker];
+          history = "restored";
+          await mgr.saveHistoryState({ branch: target.generation, baseBranch: target.generation, baseIndex: null, nextBranch: state.nextBranch });
+        } else if (target.generation === state.branch || (target.generation === state.baseBranch && (state.baseIndex === null || target.messageIndex <= state.baseIndex))) {
+          s.messages = [...s.messages.slice(0, Math.min(target.messageIndex, s.messages.length)), marker];
+          history = "truncated";
+          await mgr.saveHistoryState({ branch: state.nextBranch, baseBranch: target.generation, baseIndex: target.messageIndex, nextBranch: state.nextBranch + 1 });
+        } else {
+          s.messages = [marker];
+          history = "reset";
+          await mgr.saveHistoryState({ branch: state.nextBranch, baseBranch: target.generation, baseIndex: 0, nextBranch: state.nextBranch + 1 });
+        }
+        s.readCache.clear();
+        this.emit(s, { type: "checkpoint.rewound", checkpointId: target.id, restored: 0, deleted: 0, kept: 0, history });
+        this.emit(s, { type: "checkpoints.updated", checkpoints: await mgr.list() });
+        this.emit(s, { type: "notice", level: "info", text: `已把对话倒带到「${target.label}」之前，文件没有动` });
+        return;
+      }
       const outcome = await mgr.rewind(checkpointId, {
         messageIndex: s.messages.length, generation: state.branch, historySnapshot: structuredClone(s.messages),
       });
       const { target, safety, restored, deleted, kept, errors } = outcome;
+      if (mode === "code") {
+        // 只回滚文件、对话保留：末尾加一条说明，模型知道文件已回滚
+        s.messages = [...s.messages, {
+          role: "user" as const,
+          content: `（系统提示：用户只把工作区文件倒带到检查点「${target.label}」的时刻（恢复 ${restored} 个、删除新增 ${deleted} 个），对话历史保留。此前对话描述的改动可能已被回滚，文件状态一律以当前工作区为准，需要时重新读文件确认。）`,
+        }];
+        s.changes.clear();
+        s.readCache.clear();
+        this.emit(s, { type: "changes.updated", files: [] });
+        this.emit(s, { type: "checkpoint.rewound", checkpointId: target.id, safetyCheckpointId: safety.id, restored, deleted, kept: kept.length, history: "kept" });
+        this.emit(s, { type: "checkpoints.updated", checkpoints: await mgr.list() });
+        this.emit(s, { type: "notice", level: errors.length ? "error" : "info", text: `已只回滚文件到「${target.label}」：恢复 ${restored} 个、删除新增 ${deleted} 个，对话保留。想撤销就倒带到「倒带前自动检查点」${errors.length ? `。有 ${errors.length} 处失败：${errors.slice(0, 3).join("；")}` : ""}` });
+        return;
+      }
       const marker = {
         role: "user" as const,
         content: `（系统提示：用户已把工作区倒带到检查点「${target.label}」的时刻（该回合开始前）：恢复 ${restored} 个文件、删除快照后新增的 ${deleted} 个文件${kept.length ? `、保留 ${kept.length} 个无法纳入快照的新增文件` : ""}${errors.length ? `，另有 ${errors.length} 处恢复失败` : ""}。此后对话中描述的改动可能已被回滚，文件状态一律以当前工作区为准，需要时重新读文件确认，不要凭记忆假设文件内容。）`,

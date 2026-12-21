@@ -979,16 +979,19 @@ export function App() {
   // 换会话 / 新会话（回合清空）：窗口回到最新一页
   useEffect(() => { if (!s.turns.length) setTurnWin(LATEST_WINDOW); }, [s.turns.length === 0]);
   /** 倒带二次确认：明说新增文件会被删、历史会截断；倒带前内核自动建安全检查点可撤销 */
-  const rewind = (cp: CheckpointInfo) => {
+  const rewind = (cp: CheckpointInfo, mode: "both" | "code" | "conversation" = "both") => {
     act();
     if (DEMO) { toast("演示模式不能倒带"); return; }
-    const ok = window.confirm(
-      `确认倒带到「${cp.label}」（该回合开始前）？\n\n` +
-      `· 被改/被删的文件恢复原样；\n` +
-      `· 那个时刻之后新增的文件会被删除（超大文件除外，会保留并报告）；\n` +
-      `· 对话历史截断到该回合之前；\n` +
-      `· 倒带前会自动建一个安全检查点，这次倒带可以撤销。`);
-    if (ok) send({ type: "checkpoint.rewind", sessionId: sid.current, checkpointId: cp.id });
+    const lines = mode === "conversation"
+      ? [`· 只把对话截断到该回合之前，文件一个不动；`]
+      : [
+          `· 被改/被删的文件恢复原样；`,
+          `· 那个时刻之后新增的文件会被删除（超大文件除外，会保留并报告）；`,
+          mode === "both" ? `· 对话历史截断到该回合之前；` : `· 对话历史保留，只在末尾加一条回滚说明；`,
+          `· 倒带前会自动建一个安全检查点，这次倒带可以撤销。`,
+        ];
+    const ok = window.confirm(`确认倒带到「${cp.label}」（该回合开始前）？\n\n` + lines.join("\n"));
+    if (ok) send({ type: "checkpoint.rewind", sessionId: sid.current, checkpointId: cp.id, mode });
   };
 
   /* ---------- 审批：Enter 允许 / Esc 拒绝 / Ctrl+Enter 总是允许 ---------- */

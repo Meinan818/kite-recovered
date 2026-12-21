@@ -39,7 +39,7 @@ export interface PanelProps {
   onRevert: (path?: string) => void; onCommit: () => void;
   /** 检查点清单（新到旧，每回合开始自动建）；改动标签顶部列出，可倒带 */
   checkpoints?: CheckpointInfo[];
-  onRewind?: (cp: CheckpointInfo) => void;
+  onRewind?: (cp: CheckpointInfo, mode: "both" | "code" | "conversation") => void;
   /** 文件查看器：点文件树/diff 文件名打开（内容来自服务端真读，演示模式无此入口数据） */
   fileView?: { path: string; content?: string; size?: number; binary?: boolean; truncated?: boolean; error?: string; loading?: boolean };
   onOpenFile?: (path: string) => void;
@@ -253,6 +253,7 @@ function BrowserView({ browser, browsing, t, demo }: Pick<PanelProps, "browser" 
 
 /** 检查点列表（最小入口）：每回合开始自动建，点倒带回该回合之前；确认文案在 App 里 */
 function Checkpoints({ checkpoints, onRewind }: Pick<PanelProps, "checkpoints" | "onRewind">) {
+  const [openId, setOpenId] = useState<string | null>(null);
   if (!checkpoints?.length) return null;
   return (
     <div style={{ padding: "6px 10px", borderBottom: "1px solid var(--line, rgba(128,128,128,.25))" }}>
@@ -263,7 +264,14 @@ function Checkpoints({ checkpoints, onRewind }: Pick<PanelProps, "checkpoints" |
             {c.kind === "pre-rewind" ? "↩ " : ""}{c.label}
             <span className="mute"> · {new Date(c.createdAt).toLocaleTimeString()} · {c.fileCount} 文件{c.status === "skipped" ? " · 未建起来" : c.status === "degraded" ? " · 不完整" : ""}</span>
           </span>
-          <button className="b sm" disabled={c.status === "skipped"} onClick={() => onRewind?.(c)}>倒带</button>
+          <button className="b sm" disabled={c.status === "skipped"} onClick={() => setOpenId(openId === c.id ? null : c.id)}>倒带</button>
+        </div>
+      ))}
+      {checkpoints.slice(0, 8).filter((c) => c.id === openId).map((c) => (
+        <div key={c.id + "-modes"} style={{ display: "flex", gap: 6, padding: "2px 0 6px", fontSize: 12 }}>
+          <button className="b sm" onClick={() => { setOpenId(null); onRewind?.(c, "both"); }}>代码+对话</button>
+          <button className="b sm" onClick={() => { setOpenId(null); onRewind?.(c, "code"); }}>只回滚代码</button>
+          <button className="b sm" onClick={() => { setOpenId(null); onRewind?.(c, "conversation"); }}>只截对话</button>
         </div>
       ))}
     </div>

@@ -104,7 +104,7 @@ export type Command =
    * 被改/被删的会恢复，对话历史截断到该回合之前——前端发之前必须二次确认并明说。
    * 内核倒带前自动建“倒带前”检查点，倒带本身可撤销。
    */
-  | { type: "checkpoint.rewind"; sessionId: string; checkpointId: string }
+  | { type: "checkpoint.rewind"; sessionId: string; checkpointId: string; /** both=代码+对话（默认）；code=只回滚文件、对话保留；conversation=只截对话、文件不动 */ mode?: "both" | "code" | "conversation" }
   /** 取消主会话派出的某个后台子 agent */
   | { type: "agent.cancel"; sessionId: string; agentId: string }
   /** 进入 Plan 模式（只读探索 + 出计划，写/执行被后端拦截） */
@@ -239,7 +239,7 @@ export type KiteEvent = Base & (
   /** session.context 的回答：上下文各段占多少（见 context-breakdown.ts） */
   | { type: "context.breakdown"; breakdown: ContextBreakdown }
   /** 倒带完成：恢复/删除/保留计数 + 历史怎么处理的（截断 / 恢复快照 / 分支不一致重置） */
-  | { type: "checkpoint.rewound"; checkpointId: string; safetyCheckpointId?: string; restored: number; deleted: number; kept: number; history: "truncated" | "restored" | "reset" }
+  | { type: "checkpoint.rewound"; checkpointId: string; safetyCheckpointId?: string; restored: number; deleted: number; kept: number; history: "truncated" | "restored" | "reset" | "kept" }
 );
 
 /** 一次模型调用的来源：主对话 / 压缩摘要 / 子 agent */

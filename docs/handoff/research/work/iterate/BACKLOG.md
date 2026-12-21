@@ -17,7 +17,7 @@
 - [部分已做 12-14 safe-1] V2 审批卡第 2 项说明改成“npm test 开头的命令不再询问”/危险操作“不会记住”；危险操作卡标红。“拒绝并说明理由”原本就有。按钮文案“本会话都允许”未改（等用户看）
 - [已做 12-14 feat-1] V3 回合尾“读X·改Y·验证✓/✗/未验证·用时”：自研+Codex 两引擎都带 turn.finished.summary，桌面一行（Phosphor Fill，未验证/没过橙）+ CLI 汇总条下一行 + kite exec stderr。真 codex 协议 CommandAction 形状已对照（12-14）。summary 随会话存盘已做（12-14 feat-1 第 4 轮，远端 e158b10：记在回合开头用户原话的 turnSummary 字段，发模型前去掉；桌面/CLI 重开旧会话都有；纯问答回合不再画“读 0 · 改 0”）。待做：真 codex 跑一回合核对 commandActions 实际出现；合 real-1/int-1 时 core/agent.ts 冲突处要保留 messagesForModel(s.messages) 那一行（字段在 agent 层就去掉，Gemini 等 provider 不用各自管）；合 real-1 时和 hooks-1 的 Codex 验证门（同改 codex-kernel 的 commandExecution/fileChange 分支）对一下冲突
 - [已做 12-14 feat-1] 上下文分段（对标 CC /context）：session.context → context.breakdown，桌面面板（底栏“上下文 N%”/试管/命令面板）+ CLI /context；Codex 只给历史段。待做：按服务商 tokenizer 校准估算（现按 2 字符≈1 token）；分段里列出最大的几条工具输出（2026-12-22 已做 a760e6d：内核统计最大 5 条+桌面/CLI 显示）
-- [研究·12-14·P2] V4 倒带菜单四选项：代码+对话/只对话/只代码/从这里总结（CC checkpointing、Cline）；不需真模型
+- [已做 2026-12-22 三选项] V4 倒带菜单：代码+对话/只回滚代码/只截对话（协议 mode + 内核 + 桌面右栏展开按钮，单测覆盖）；剩「从这里总结」需真模型，未做
 - [已做 2026-12-22] V5 设置页“规则与 Hooks”：命令规则查看/删除（此前已做）+ 项目钩子列表与信任按钮（设置→权限→项目钩子，/api/config/hooks，桌面+serve 接线；真机界面未点过）
 ## 功能
 - [已做 12-14 feat-1] 长对话虚拟滚动 + 1 万条正式测量：桌面 DOM 最多 48 回合、窗口两头随翻动移动、按元素钉视口；会话摘要旁车（列表不读全量）；打开会话与模型清单并发。真浏览器（work/feat-1/bench.py，假模型服务 + 5000 回合会话 + 120 个长会话）：1x 从导航到首屏中位 ~220ms（拿到历史→画出 ~45ms），4x 降速 ~700ms（~165ms）；/api/sessions 121 个会话 ~70ms。沙箱机器忙时波动大（同脚本见过 1x 1.1s）。

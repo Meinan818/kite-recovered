@@ -338,3 +338,26 @@ test("清单被改成 Windows 形态路径（反斜杠、盘符、UNC、..\\）�
   assert.equal(await read(cwd, "a.txt"), "a", "正常条目照样恢复");
   assert.equal(await exists(path.dirname(cwd), "evil.txt"), false);
 });
+
+test("倒带模式：只回滚代码保留对话 / 只截对话不动文件", async () => {
+  const t = await setup([
+    [call("c1", "write_file", { path: "a.txt", content: "changed\n" }), done("tool_use")],
+    text("改完了"),
+  ]);
+  await fs.writeFile(path.join(t.cwd, "a.txt"), "original\n");
+  await t.kernel.handle({ type: "message.send", sessionId: t.sessionId, text: "改 a" });
+  await t.kernel.idle(t.sessionId);
+  const list = await t.checkpoints();
+  // 只回滚代码：文件回来，对话保留（末尾多一条说明）
+  await t.kernel.handle({ type: "checkpoint.rewind", sessionId: t.sessionId, checkpointId: list[0]!.id, mode: "code" });
+  assert.equal(await read(t.cwd, "a.txt"), "original\n");
+  const rewound1 = t.events.filter((e) => e.type === "checkpoint.rewound").at(-1) as any;
+  assert.equal(rewound1.history, "kept");
+  // 再改文件，只截对话：文件保持改后样子
+  await fs.writeFile(path.join(t.cwd, "a.txt"), "changed-again\n");
+  await t.kernel.handle({ type: "checkpoint.rewind", sessionId: t.sessionId, checkpointId: list[0]!.id, mode: "conversation" });
+  assert.equal(await read(t.cwd, "a.txt"), "changed-again\n", "只截对话不动文件");
+  const rewound2 = t.events.filter((e) => e.type === "checkpoint.rewound").at(-1) as any;
+  assert.equal(rewound2.restored, 0);
+  assert.ok(t.notices().some((n) => n.includes("文件没有动")));
+});
