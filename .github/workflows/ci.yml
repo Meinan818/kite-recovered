@@ -48,8 +48,11 @@ jobs:
           key: codex-bundle-${{ hashFiles('kite/packages/codex-host/src/release.ts') }}
       - run: npm run fetch:codex -w @kite/electron
       - run: npm run pack:win -w @kite/electron
+      - run: npm run pack:win:nsis -w @kite/electron
       - uses: actions/upload-artifact@v4
         with:
           name: Kite-win-x64
-          path: kite/apps/electron/dist/*.zip
+          path: |
+            kite/apps/electron/dist/*.zip
+            kite/apps/electron/dist/*.exe
           if-no-files-found: error
