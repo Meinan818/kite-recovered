@@ -361,3 +361,21 @@ test("倒带模式：只回滚代码保留对话 / 只截对话不动文件", as
   assert.equal(rewound2.restored, 0);
   assert.ok(t.notices().some((n) => n.includes("文件没有动")));
 });
+
+test("倒带模式：从这里总结——之后对话并成摘要、文件不动", async () => {
+  const t = await setup([
+    [call("c1", "write_file", { path: "a.txt", content: "changed\n" }), done("tool_use")],
+    text("改完了"),
+    text("## 目标与约束\n- 改 a.txt"),
+  ]);
+  await fs.writeFile(path.join(t.cwd, "a.txt"), "original\n");
+  await t.kernel.handle({ type: "message.send", sessionId: t.sessionId, text: "改 a" });
+  await t.kernel.idle(t.sessionId);
+  const list = await t.checkpoints();
+  await t.kernel.handle({ type: "checkpoint.rewind", sessionId: t.sessionId, checkpointId: list[0]!.id, mode: "summarize" });
+  assert.equal(await read(t.cwd, "a.txt"), "changed\n", "总结不动文件");
+  const hist = t.kernel.history(t.sessionId);
+  assert.ok(hist.some((m) => String(m.content).includes("此前对话的摘要")), "历史里应有摘要");
+  assert.ok(hist.some((m) => String(m.content).includes("改 a")), "用户原话保留");
+  assert.ok(t.notices().some((n) => n.includes("总结成摘要")));
+});

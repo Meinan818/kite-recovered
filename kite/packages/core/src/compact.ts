@@ -150,3 +150,25 @@ export function estimateReclaimTokens(messages: ChatMessage[], limit = 0): numbe
   }
   return tokens;
 }
+
+/** 把一段对话总结成摘要消息（倒带「从这里总结」用）：五小节 + 用户原话；失败返回 null */
+export async function summarizeSegment(
+  provider: Provider, model: string, messages: ChatMessage[], signal?: AbortSignal,
+): Promise<ChatMessage | null> {
+  if (!messages.length) return null;
+  let summary = "";
+  try {
+    for await (const ev of provider.stream({
+      model, tools: [], effort: "low", signal,
+      messages: [
+        { role: "system", content: "你是负责压缩编程对话上下文的助手。" },
+        { role: "user", content: `${renderForSummary(messages, 120_000)}\n\n---\n${instruction(1000, messages.some(isSummary))}` },
+      ],
+    })) if (ev.type === "text") summary += ev.text;
+  } catch { return null; }
+  summary = summary.trim();
+  if (!summary) return null;
+  const quotes = userQuotes(messages);
+  const tail = quotes.length ? `\n\n## 用户原话（逐字保留）\n${quotes.map((q) => `- 「${q}」`).join("\n")}` : "";
+  return { role: "user", content: SUMMARY_PREFIX + summary + tail };
+}

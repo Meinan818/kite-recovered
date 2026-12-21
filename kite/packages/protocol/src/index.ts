@@ -104,7 +104,7 @@ export type Command =
    * 被改/被删的会恢复，对话历史截断到该回合之前——前端发之前必须二次确认并明说。
    * 内核倒带前自动建“倒带前”检查点，倒带本身可撤销。
    */
-  | { type: "checkpoint.rewind"; sessionId: string; checkpointId: string; /** both=代码+对话（默认）；code=只回滚文件、对话保留；conversation=只截对话、文件不动 */ mode?: "both" | "code" | "conversation" }
+  | { type: "checkpoint.rewind"; sessionId: string; checkpointId: string; /** both=代码+对话（默认）；code=只回滚文件、对话保留；conversation=只截对话、文件不动；summarize=从这里总结（之后对话并成摘要、文件不动） */ mode?: "both" | "code" | "conversation" | "summarize" }
   /** 取消主会话派出的某个后台子 agent */
   | { type: "agent.cancel"; sessionId: string; agentId: string }
   /** 进入 Plan 模式（只读探索 + 出计划，写/执行被后端拦截） */

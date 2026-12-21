@@ -25,7 +25,7 @@ import { contextLimitForModel } from "./model-limit.ts";
 import { contextBreakdown } from "./context.ts";
 import { systemPrompt } from "./prompt.ts";
 import { appendCacheLedger, sealFrozen, verifyFrozen } from "./cache.ts";
-import { compactMessages, compactPolicy, cutIndex } from "./compact.ts";
+import { compactMessages, compactPolicy, cutIndex, summarizeSegment } from "./compact.ts";
 import { ToolRegistry as Registry } from "@kite/tools";
 import { agentTools, childPrompt, summarize, type AgentRecord, SPAWN_AGENT, WAIT_AGENT } from "./subagents.ts";
 import { CheckpointManager, type CheckpointLimits } from "./checkpoint.ts";
@@ -630,11 +630,38 @@ export class Kernel implements KernelLike {
    *   不许留着一段描述着已回滚工作的假历史让模型接着演。
    * 三种情况都在末尾追加一条系统说明，告诉模型文件已倒带、以当前工作区为准。
    */
-  private async rewind(s: Session, checkpointId: string, mode: "both" | "code" | "conversation" = "both"): Promise<void> {
+  private async rewind(s: Session, checkpointId: string, mode: "both" | "code" | "conversation" | "summarize" = "both"): Promise<void> {
     const mgr = this.checkpointsOf(s);
     this.rewinding.add(s);
     try {
       const state = await mgr.historyState();
+      if (mode === "summarize") {
+        // 从这里总结：检查点之前的对话保留，之后的并成一份摘要；文件不动
+        const target = await mgr.get(checkpointId);
+        if (!target) throw new Error("检查点不存在");
+        const onBranch = target.generation === state.branch ||
+          (target.generation === state.baseBranch && (state.baseIndex === null || target.messageIndex <= state.baseIndex));
+        if (!onBranch) throw new Error("这个检查点不在当前对话分支上，不能从这里总结；先用「只截对话」倒带过去");
+        const provider = this.opts.providers[s.model.provider];
+        if (!provider) throw new Error("模型服务不可用，总结没做，历史未改动");
+        const idx = Math.min(target.messageIndex, s.messages.length);
+        const segment = s.messages.slice(idx);
+        if (!segment.length) throw new Error("检查点之后没有对话可总结");
+        const cm = this.opts.compactModel;
+        const cp = cm ? this.opts.providers[cm.provider] : undefined;
+        const summaryMsg = await summarizeSegment(cp ?? provider, cp && cm ? migrateRef(cm).model : s.model.model, segment);
+        if (!summaryMsg) throw new Error("总结失败：模型没返回有效摘要，历史未改动");
+        s.messages = [...s.messages.slice(0, idx), summaryMsg, {
+          role: "user" as const,
+          content: `（系统提示：用户把检查点「${target.label}」之后的对话总结成了上面的摘要，工作区文件没有回滚、保持现状。摘要里描述的改动可能已经在文件里，文件状态一律以当前工作区为准，需要时重新读文件确认。）`,
+        }];
+        s.readCache.clear();
+        s.cacheHitRate = undefined;
+        this.emit(s, { type: "checkpoint.rewound", checkpointId: target.id, restored: 0, deleted: 0, kept: 0, history: "truncated" });
+        this.emit(s, { type: "checkpoints.updated", checkpoints: await mgr.list() });
+        this.emit(s, { type: "notice", level: "info", text: `已把「${target.label}」之后的 ${segment.length} 条对话总结成摘要，文件没有动` });
+        return;
+      }
       if (mode === "conversation") {
         // 只截对话、文件不动：不建安全检查点（文件没动），历史按同一套分支规则处理
         const target = await mgr.get(checkpointId);

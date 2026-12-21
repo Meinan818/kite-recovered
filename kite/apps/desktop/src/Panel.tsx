@@ -39,7 +39,7 @@ export interface PanelProps {
   onRevert: (path?: string) => void; onCommit: () => void;
   /** 检查点清单（新到旧，每回合开始自动建）；改动标签顶部列出，可倒带 */
   checkpoints?: CheckpointInfo[];
-  onRewind?: (cp: CheckpointInfo, mode: "both" | "code" | "conversation") => void;
+  onRewind?: (cp: CheckpointInfo, mode: "both" | "code" | "conversation" | "summarize") => void;
   /** 文件查看器：点文件树/diff 文件名打开（内容来自服务端真读，演示模式无此入口数据） */
   fileView?: { path: string; content?: string; size?: number; binary?: boolean; truncated?: boolean; error?: string; loading?: boolean };
   onOpenFile?: (path: string) => void;
@@ -272,6 +272,7 @@ function Checkpoints({ checkpoints, onRewind }: Pick<PanelProps, "checkpoints" |
           <button className="b sm" onClick={() => { setOpenId(null); onRewind?.(c, "both"); }}>代码+对话</button>
           <button className="b sm" onClick={() => { setOpenId(null); onRewind?.(c, "code"); }}>只回滚代码</button>
           <button className="b sm" onClick={() => { setOpenId(null); onRewind?.(c, "conversation"); }}>只截对话</button>
+          <button className="b sm" onClick={() => { setOpenId(null); onRewind?.(c, "summarize"); }}>从这里总结</button>
         </div>
       ))}
     </div>

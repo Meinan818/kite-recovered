@@ -979,10 +979,12 @@ export function App() {
   // 换会话 / 新会话（回合清空）：窗口回到最新一页
   useEffect(() => { if (!s.turns.length) setTurnWin(LATEST_WINDOW); }, [s.turns.length === 0]);
   /** 倒带二次确认：明说新增文件会被删、历史会截断；倒带前内核自动建安全检查点可撤销 */
-  const rewind = (cp: CheckpointInfo, mode: "both" | "code" | "conversation" = "both") => {
+  const rewind = (cp: CheckpointInfo, mode: "both" | "code" | "conversation" | "summarize" = "both") => {
     act();
     if (DEMO) { toast("演示模式不能倒带"); return; }
-    const lines = mode === "conversation"
+    const lines = mode === "summarize"
+      ? [`· 该回合之后的对话并成一份摘要（要调一次模型），之前的保留；`, `· 文件一个不动。`]
+      : mode === "conversation"
       ? [`· 只把对话截断到该回合之前，文件一个不动；`]
       : [
           `· 被改/被删的文件恢复原样；`,
