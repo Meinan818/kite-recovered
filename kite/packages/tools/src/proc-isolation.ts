@@ -183,22 +183,37 @@ function which(name: string, env: NodeJS.ProcessEnv): string | undefined {
   return undefined;
 }
 
-let probed: { kind: OsSandboxKind; bin?: string; error?: string } | undefined;
+export interface OsSandboxSupport { kind: OsSandboxKind; bin?: string; error?: string; /** bwrap 能不能挂 /proc（容器里常被禁；不能时退到不挂 /proc 的沙箱，写保护照样在） */ proc?: boolean }
+
+let probed: OsSandboxSupport | undefined;
 
 /** 这台机器上能不能用 OS 沙箱包命令（结果缓存；测试可传 reset） */
-export function osSandboxSupport(opts: { reset?: boolean; env?: NodeJS.ProcessEnv; platform?: string } = {}): { kind: OsSandboxKind; bin?: string; error?: string } {
+export function osSandboxSupport(opts: { reset?: boolean; env?: NodeJS.ProcessEnv; platform?: string } = {}): OsSandboxSupport {
   if (opts.reset) probed = undefined;
   const env = opts.env ?? process.env;
   if (env["KITE_OS_SANDBOX"] === "0" || env["KITE_OS_SANDBOX"] === "false") return { kind: "none", error: "KITE_OS_SANDBOX=0 关掉了" };
   if (probed && !opts.env && !opts.platform) return probed;
   const platform = opts.platform ?? process.platform;
-  let r: { kind: OsSandboxKind; bin?: string; error?: string };
+  let r: OsSandboxSupport;
   if (platform === "linux") {
     const bin = env["KITE_BWRAP"] || which("bwrap", env);
     if (!bin) r = { kind: "none", error: "PATH 上没有 bwrap（Debian/Ubuntu：sudo apt install bubblewrap）" };
     else {
-      const t = spawnSync(bin, ["--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--die-with-parent", "--", "/bin/true"], { encoding: "utf8", timeout: 5000 });
-      r = !t.error && t.status === 0 ? { kind: "bwrap", bin } : { kind: "none", bin, error: `bwrap 试跑失败：${(t.error?.message ?? t.stderr ?? "").trim().slice(0, 200) || `退出码 ${t.status}`}（多半是系统关了非特权 user namespace）` };
+      // 试跑必须和真跑同形状（bwrapArgs）：容器里 --proc /proc 挂不上是常见事
+      // （InstaBox 免费机实测 "Can't mount proc on /newroot/proc: Operation not permitted"），
+      // 旧试跑不带 --proc 能过、真跑却每条命令都失败。挂不上就退到不挂 /proc 再试。
+      const probe = (proc: boolean) => spawnSync(bin,
+        ["--ro-bind", "/", "/", "--dev", "/dev", ...(proc ? ["--proc", "/proc"] : []),
+         "--unshare-pid", "--die-with-parent", "--new-session", "--", "/bin/true"],
+        { encoding: "utf8", timeout: 5000 });
+      const full = probe(true);
+      if (!full.error && full.status === 0) r = { kind: "bwrap", bin, proc: true };
+      else {
+        const bare = probe(false);
+        r = !bare.error && bare.status === 0
+          ? { kind: "bwrap", bin, proc: false }
+          : { kind: "none", bin, error: `bwrap 试跑失败：${(bare.error?.message ?? bare.stderr ?? "").trim().slice(0, 200) || `退出码 ${bare.status}`}（多半是系统关了非特权 user namespace）` };
+      }
     }
   } else if (platform === "darwin") {
     r = existsSync("/usr/bin/sandbox-exec") ? { kind: "seatbelt", bin: "/usr/bin/sandbox-exec" } : { kind: "none", error: "找不到 /usr/bin/sandbox-exec" };
@@ -236,8 +251,8 @@ export function writableRoots(root: string, env: NodeJS.ProcessEnv = process.env
 }
 
 /** bwrap 参数：根只读、可写目录 bind 回去、独立 PID 命名空间、父进程死了它也死 */
-export function bwrapArgs(bin: string, cmd: string, args: string[], o: { root: string; cwd: string; env?: NodeJS.ProcessEnv; pty?: boolean }): { cmd: string; args: string[] } {
-  const a = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"];
+export function bwrapArgs(bin: string, cmd: string, args: string[], o: { root: string; cwd: string; env?: NodeJS.ProcessEnv; pty?: boolean; proc?: boolean }): { cmd: string; args: string[] } {
+  const a = ["--ro-bind", "/", "/", "--dev", "/dev", ...(o.proc === false ? [] : ["--proc", "/proc"])];
   for (const w of writableRoots(o.root, o.env)) a.push("--bind", w, w);
   a.push("--unshare-pid", "--die-with-parent");
   // 非交互命令再加 --new-session（防 TIOCSTI 往外层终端塞按键）；PTY 会话要保留控制终端，不能加
@@ -272,7 +287,7 @@ export interface SandboxSpawnOptions {
 export function sandboxCommand(cmd: string, args: string[], o: SandboxSpawnOptions): { cmd: string; args: string[]; kind: OsSandboxKind } {
   if (o.mode !== "workspace-write") return { cmd, args, kind: "none" };
   const s = osSandboxSupport();
-  if (s.kind === "bwrap" && s.bin) return { ...bwrapArgs(s.bin, cmd, args, { root: o.root, cwd: o.cwd, ...(o.env ? { env: o.env } : {}), ...(o.pty ? { pty: true } : {}) }), kind: "bwrap" };
+  if (s.kind === "bwrap" && s.bin) return { ...bwrapArgs(s.bin, cmd, args, { root: o.root, cwd: o.cwd, proc: s.proc, ...(o.env ? { env: o.env } : {}), ...(o.pty ? { pty: true } : {}) }), kind: "bwrap" };
   if (s.kind === "seatbelt" && s.bin) return { cmd: s.bin, args: ["-p", seatbeltProfile(writableRoots(o.root, o.env)), cmd, ...args], kind: "seatbelt" };
   return { cmd, args, kind: "none" };
 }
@@ -292,7 +307,7 @@ export function kiteIsolation(mode: "read-only" | "workspace-write" | "full-acce
   if (mode === "full-access") return { active: false, kind: "none", label: "无沙箱（完全访问档）" };
   if (mode === "read-only") return { active: false, kind: "none", label: "无 OS 沙箱（只读档：写/执行由 Kite 直接拦下）" };
   const s = osSandboxSupport();
-  if (s.kind === "bwrap") return { active: true, kind: "bwrap", label: "bubblewrap 沙箱（工作区外只读）" };
+  if (s.kind === "bwrap") return { active: true, kind: "bwrap", label: s.proc === false ? "bubblewrap 沙箱（工作区外只读；这台机器不让挂 /proc，沙箱里没有 /proc）" : "bubblewrap 沙箱（工作区外只读）" };
   if (s.kind === "seatbelt") return { active: true, kind: "seatbelt", label: "macOS Seatbelt 沙箱（工作区外只读）" };
   if (process.platform === "win32" && jobObjectSupport().ok) {
     return { active: false, kind: "job-object", label: "无沙箱（Windows：只有 Job Object 管住进程树，文件靠命令审批）", hint: "要真隔离可以切到 Codex 引擎（带 Windows 受限令牌沙箱）。" };

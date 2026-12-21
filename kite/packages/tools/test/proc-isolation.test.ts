@@ -39,6 +39,11 @@ test("bwrapArgs：根只读、工作区/tmp 可写、独立 PID 命名空间、�
     assert.deepEqual(r.args.slice(-4), ["--", "/bin/sh", "-c", "echo hi"]);
     const p = bwrapArgs("/usr/bin/bwrap", "/bin/sh", [], { root, cwd: root, pty: true });
     assert.ok(!p.args.includes("--new-session"));
+    // 容器里挂不上 /proc 时的退路：proc:false 不带 --proc，其余保护都在
+    const bare = bwrapArgs("/usr/bin/bwrap", "/bin/sh", [], { root, cwd: root, env: { TMPDIR: "" }, proc: false });
+    assert.ok(!bare.args.includes("--proc"));
+    assert.match(bare.args.join(" "), /^--ro-bind \/ \/ --dev \/dev --bind /);
+    assert.ok(bare.args.includes("--unshare-pid"));
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
