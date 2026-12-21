@@ -83,7 +83,7 @@ test("注册表：未知工具、坏参数不抛异常；重名注册报错", as
   assert.equal((await reg.execute("nope", {}, { cwd })).isError, true);
   assert.equal((await reg.execute("read_file", { __raw: "{bad" }, { cwd })).isError, true);
   assert.throws(() => reg.register(reg.get("read_file")!), /重名/);
-  assert.equal(reg.specs().length, 21);
+  assert.equal(reg.specs().length, 22); // 含 repo_map
   assert.deepEqual(reg.list().filter((t) => t.risk === "exec").map((t) => t.name), ["run_command", "exec_start", "browser_click", "browser_type", "browser_press"]);
 });
 
