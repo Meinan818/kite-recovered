@@ -294,3 +294,35 @@ test("压缩后：提醒仍在跑的后台命令 + SessionStart source=compact �
     execSessions.closeAll(t.sessionId);
   }
 });
+
+test("压缩摘要：五小节指令 + 用户原话逐字保留", async () => {
+  const { compactMessages, userQuotes } = await import("../src/compact.ts");
+  let seen = "";
+  const provider: Provider = {
+    id: "fake",
+    async *stream(req) {
+      seen = String(req.messages.at(-1)?.content ?? "");
+      yield text("## 目标与约束\n- 做成品");
+      yield done();
+    },
+  };
+  const msgs = [
+    { role: "user" as const, content: "我要对标 Codex 的产品，不要半成品" },
+    { role: "assistant" as const, content: "好" },
+    { role: "user" as const, content: "预算为零，只用免费模型" },
+    { role: "assistant" as const, content: "明白" },
+    { role: "user" as const, content: "继续" },
+    { role: "assistant" as const, content: "在干" },
+    { role: "user" as const, content: "再继续" },
+    { role: "assistant" as const, content: "好" },
+  ];
+  const out = await compactMessages(provider, "m", msgs);
+  assert.ok(out, "应压缩成功");
+  for (const h of ["## 目标与约束", "## 已完成", "## 未完成与下一步", "## 关键决定与发现", "## 待确认"])
+    assert.ok(seen.includes(h), `指令缺小节 ${h}`);
+  const summary = String(out![0]!.content);
+  assert.ok(summary.includes("用户原话（逐字保留）"));
+  assert.ok(summary.includes("「我要对标 Codex 的产品，不要半成品」"));
+  assert.ok(summary.includes("「预算为零，只用免费模型」"));
+  assert.deepEqual(userQuotes(msgs, 1), ["再继续"]);
+});

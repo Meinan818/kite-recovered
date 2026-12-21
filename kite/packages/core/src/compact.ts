@@ -73,8 +73,22 @@ export function renderForSummary(messages: ChatMessage[], maxChars = 60000): str
   return out;
 }
 
-const instruction = (words: number) =>
-  `请把上面这段编程对话压缩成一份交接摘要，供继续工作的你自己读。必须包含：1) 用户的目标与约束；2) 已完成的事（涉及的文件路径、关键改动）；3) 未完成/下一步；4) 重要发现（报错、决定、命令）。用中文，条目化，不超过 ${words} 字，不要寒暄。`;
+const instruction = (words: number, hasOldSummary: boolean) =>
+  `请把上面这段编程对话压缩成一份交接摘要，供继续工作的你自己读。严格按这五个小节写（标题照抄，没有内容的小节写“无”）：\n` +
+  `## 目标与约束\n## 已完成（文件路径、关键改动、验证结果）\n## 未完成与下一步\n## 关键决定与发现（报错、决定、命令、数字）\n## 待确认（等用户拍板或没验证的事）\n` +
+  (hasOldSummary ? `原料里已有一份旧摘要：在它的基础上增量更新，不要丢掉旧摘要里仍然成立的事实。\n` : ``) +
+  `用中文，条目化，不超过 ${words} 字，不要寒暄，不要编造原料里没有的事。`;
+
+/** 被摘要段里用户的原话（真回合消息，最新在后，最多 max 条、每条截 200 字）——压缩后逐字保留，防摘要转述走样 */
+export function userQuotes(messages: ChatMessage[], max = 8): string[] {
+  const out: string[] = [];
+  for (const m of messages) {
+    if (!isTurnStartMessage(m)) continue;
+    const text = String(m.content).trim();
+    if (text) out.push(text.length > 200 ? text.slice(0, 199) + "…" : text);
+  }
+  return out.slice(-max);
+}
 
 /** 从被摘要掉的那段历史里，取最近动过的文件路径（最新在前，去重，最多 max 个）——对标 Claude Code 压缩后回附最近文件 */
 export function recentFilePaths(messages: ChatMessage[], max = 5): string[] {
@@ -108,14 +122,17 @@ export async function compactMessages(
       model, tools: [], effort: "low", signal,
       messages: [
         { role: "system", content: "你是负责压缩编程对话上下文的助手。" },
-        { role: "user", content: `${renderForSummary(old, policy.summaryMaxChars)}\n\n---\n${instruction(policy.summaryWords)}` },
+        { role: "user", content: `${renderForSummary(old, policy.summaryMaxChars)}\n\n---\n${instruction(policy.summaryWords, old.some(isSummary))}` },
       ],
     })) if (ev.type === "text") summary += ev.text;
   } catch { return null; }
   summary = summary.trim();
   if (!summary) return null;
   const files = recentFilePaths(old);
-  const tail = files.length ? `\n\n最近动过的文件（可用 read_file 重读）：\n${files.map((f) => `- ${f}`).join("\n")}` : "";
+  const quotes = userQuotes(old);
+  const tail =
+    (quotes.length ? `\n\n## 用户原话（逐字保留）\n${quotes.map((q) => `- 「${q}」`).join("\n")}` : "") +
+    (files.length ? `\n\n最近动过的文件（可用 read_file 重读）：\n${files.map((f) => `- ${f}`).join("\n")}` : "");
   return [{ role: "user", content: SUMMARY_PREFIX + summary + tail }, ...recent];
 }
 
