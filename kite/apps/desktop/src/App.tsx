@@ -201,6 +201,21 @@ export function App() {
   // 演示模式的会话也能右键 / ⋯ 重命名、删除（只改本地，不连内核），方便看菜单和对话框
   const [demoSess, setDemoSess] = useState(() => DEMO_WORKSPACE.sessions.map((x, i) => ({ ...x, id: `demo-${i}` })));
   const [realSessions, setRealSessions] = useState<{ id: string; title: string; cwd: string; savedAt?: number; turns?: number }[]>([]);
+  // 命令面板全文搜索命中（服务端 /api/sessions/search，标题+正文）
+  const [searchHits, setSearchHits] = useState<{ id: string; title: string; snippets: string[] }[]>([]);
+  const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const palSearch = (q: string) => {
+    clearTimeout(searchTimer.current);
+    if (DEMO || q.trim().length < 2) { setSearchHits([]); return; }
+    searchTimer.current = setTimeout(() => {
+      const base = params.get("server") ?? "http://127.0.0.1:4317";
+      const token = params.get("token");
+      fetch(`${base}/api/sessions/search?q=${encodeURIComponent(q.trim())}${token ? `&token=${encodeURIComponent(token)}` : ""}`)
+        .then((r) => r.json())
+        .then((j: { hits?: { id: string; title: string; snippets: string[] }[] }) => setSearchHits(j.hits ?? []))
+        .catch(() => setSearchHits([]));
+    }, 250);
+  };
   const [realTree, setRealTree] = useState<string[]>([]);
   const [closedProjects, setClosedProjects] = useState<Set<string>>(new Set());
   /** 会话菜单：⋯ 按钮（anchor）或右键（at）打开，内容一样 */
@@ -1411,6 +1426,8 @@ export function App() {
     { id: "c-undo", group: "命令", title: "撤销全部改动", icon: "undo", run: () => (s.engine === "codex" ? toast(CODEX_NO_REVERT, true) : revert()) },
     { id: "s-cur", group: "会话", title, sub: busy ? "运行中" : "当前", icon: "clock", run: () => ta.current?.focus() },
     ...sessions.map((x: { id?: string; name: string; meta: string }) => ({ id: "s-" + (x.id ?? x.name), group: "会话" as const, title: x.name, sub: x.meta, icon: "clock" as const, run: () => { if (x.id) openSession(x.id); else toast(`「${x.name}」是演示数据，不能打开`); } })),
+    // 全文命中：标题没对上、正文对上的会话也出现，副标题给命中片段
+    ...searchHits.filter((h) => !sessions.some((x) => x.id === h.id)).map((h) => ({ id: "sh-" + h.id, group: "会话" as const, title: cleanTitle(h.title || "未命名会话") || "未命名会话", sub: h.snippets[0], icon: "search" as const, run: () => openSession(h.id) })),
     ...Array.from(new Set([...s.changes.map((c) => c.path), ...tree.filter((p) => !p.endsWith("/"))])).map((p) => ({
       id: "f-" + p, group: "文件" as const, title: basename(p), sub: p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : undefined, icon: "file" as const,
       run: () => { openSide("right"); const changed = s.changes.some((c) => c.path === p); u.focusFile = p; if (changed) setTab(2, now(), true); else openFile(p); },
@@ -1803,7 +1820,7 @@ export function App() {
       </div>
 
       <Palette st={u.pal} t={t} items={palItems}
-        onQuery={(q) => { u.pal.q = q; u.pal.sel = 0; u.pal.selAt = now(); kick(600); }}
+        onQuery={(q) => { u.pal.q = q; u.pal.sel = 0; u.pal.selAt = now(); palSearch(q); kick(600); }}
         onMove={(i) => { u.pal.sel = i; u.pal.selAt = now(); kick(600); }}
         onRun={(it) => { closePal(); it.run(); }} onClose={closePal} />
 
