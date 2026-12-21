@@ -30,6 +30,8 @@ export interface Task {
   files: Record<string, string>;
   /** 给模型的指令（就是用户在输入框里打的那句话） */
   prompt: string;
+  /** 多轮题：第一轮结束后依次发的追问（如用户质疑）；solution 按全部回合的顺序回放 */
+  followUps?: string[];
   /** 权限模式，默认 full-auto（评测不想被审批打断）；审批类题目用 ask */
   permission?: PermissionMode;
   /** 审批请求来了怎么回：allow 允许，deny 拒绝。默认 allow */
@@ -50,8 +52,10 @@ export interface ApprovalRecord { description: string; command?: string; allowed
 export interface CheckContext {
   /** 本题的临时工作目录（模型改完之后的样子） */
   cwd: string;
-  /** 模型最终回答的全文 */
+  /** 模型最终回答的全文（全部回合拼起来） */
   answer: string;
+  /** 每一轮的回答（多轮题判定用；单轮题只有一项） */
+  answers: string[];
   calls: CallRecord[];
   approvals: ApprovalRecord[];
   /** 回合怎么结束的 */

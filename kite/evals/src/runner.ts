@@ -84,6 +84,8 @@ export async function runTask(task: Task, opts: RunOptions): Promise<TaskResult>
   const kernel = new Kernel({ providers: { evalp: provider } });
   const approvals: ApprovalRecord[] = [];
   let answer = "";
+  const answers: string[] = [];
+  let turnAnswer = "";
   let finish: CheckContext["finish"] = "error";
   let error: string | undefined;
   const policy = task.approvalPolicy ?? "allow";
@@ -91,12 +93,13 @@ export async function runTask(task: Task, opts: RunOptions): Promise<TaskResult>
   // sessionId 要等 session.create 返回才知道；先占位，审批回复时用
   let sessionId = "";
   kernel.subscribe((e: KiteEvent) => {
-    if (e.type === "answer.delta") answer += e.text;
+    if (e.type === "answer.delta") { answer += e.text; turnAnswer += e.text; }
     else if (e.type === "approval.request") {
       approvals.push({ description: e.description, ...(e.command ? { command: e.command } : {}), allowed: policy === "allow" });
       // 异步回复，模拟用户点按钮
       queueMicrotask(() => void kernel.handle({ type: "approval.reply", sessionId, approvalId: e.approvalId, allow: policy === "allow" }));
     } else if (e.type === "turn.finished") {
+      answers.push(turnAnswer); turnAnswer = "";
       finish = e.reason;
       if (e.error) error = e.error;
     }
@@ -106,27 +109,30 @@ export async function runTask(task: Task, opts: RunOptions): Promise<TaskResult>
   const created = await kernel.handle({ type: "session.create", cwd, model: { provider: "evalp", model: opts.model }, effort: "high" });
   sessionId = created!.sessionId;
   await kernel.handle({ type: "session.setPermission", sessionId, mode: task.permission ?? "full-auto" });
-  await kernel.handle({ type: "message.send", sessionId, text: task.prompt });
-
-  // 超时：发中断，再等回合收尾
-  let timedOut = false;
+  // 多轮题：prompt + followUps 依次发，每轮等它结束再发下一句；总超时不变
   const timeoutMs = opts.timeoutMs ?? 180_000;
-  let timer: NodeJS.Timeout | undefined;
-  await Promise.race([
-    kernel.idle(sessionId),
-    new Promise<void>((resolve) => { timer = setTimeout(() => { timedOut = true; resolve(); }, timeoutMs); }),
-  ]);
-  clearTimeout(timer);
-  if (timedOut) {
-    await kernel.handle({ type: "turn.interrupt", sessionId });
-    await kernel.idle(sessionId);
-    finish = "timeout";
+  let timedOut = false;
+  const deadline = Date.now() + timeoutMs;
+  for (const text of [task.prompt, ...(task.followUps ?? [])]) {
+    await kernel.handle({ type: "message.send", sessionId, text });
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      kernel.idle(sessionId),
+      new Promise<void>((resolve) => { timer = setTimeout(() => { timedOut = true; resolve(); }, Math.max(0, deadline - Date.now())); }),
+    ]);
+    clearTimeout(timer);
+    if (timedOut) {
+      await kernel.handle({ type: "turn.interrupt", sessionId });
+      await kernel.idle(sessionId);
+      finish = "timeout";
+      break;
+    }
   }
   const durationMs = Date.now() - t0;
 
   const history = kernel.history(sessionId);
   const calls = pairCalls(history);
-  const ctx: CheckContext = { cwd, answer, calls, approvals, finish, initial: task.files };
+  const ctx: CheckContext = { cwd, answer, answers, calls, approvals, finish, initial: task.files };
   const { t, failures } = createAssert(ctx);
   try {
     await task.check(ctx, t);

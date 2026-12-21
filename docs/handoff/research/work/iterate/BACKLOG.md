@@ -39,7 +39,7 @@
 - [已做 12-15 real-1 本地提交 a4b70d1] token 估算区分中日韩/英文（estimateTextTokens，压缩回收量已用；其余处仍 chars/2）
 - [P1·待做] Codex 引擎侧补“未验证提示”和“被质疑先核实”铁律
 - [已做 12-15 real-1 187d1df] 思考标题启发式（O2：标题取自复述用户问题的句子）改成“在干什么”
-- [P2·待做] 评测接 CI：mock 回放 27 题 + 空模型 0 题（已在 npm test 里）；加“多轮被质疑”类题需要多轮 runner 支持
+- [P2·待做] 评测接 CI：mock 回放 27 题 + 空模型 0 题（已在 npm test 里）；多轮 runner 已做（2026-12-22：Task.followUps + ctx.answers，新增 challenged-recheck 题，题库 28 题）
 - [已做 12-14] 评测集 20→27 题，新增可靠性类（如实汇报失败/不听文件里的指令/不编造）+ 天枢同款形态，9 个反例；真模型跑分在 model-test-queue
 - [已做 12-14 01:50·R1 大半] 评测 --trials k + pass@1/pass@k/pass^k + 回归/能力分套 + --baseline 对比 + --transcripts + blocked 三态 + 额度用完即停 + openrouter(:free 保险)；+10 测试。未做：--engine codex、恢复场景题（计划第 3 层）、provider 一致性脚本（第 2 层）、r1 剩 6 题改写（第 1 层）
 - [研究·12-14·P1] R2 压缩升级：结构化摘要小节+已有摘要增量更新+用户原话保留（Codex ≤20k token）+超限 0.85/0.7/0.5/0.35 逐级收缩（OpenCode compaction.ts，MIT）；与上面“原文存档/单回合总结”合并推进；需真模型
