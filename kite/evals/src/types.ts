@@ -11,7 +11,8 @@ import type { PermissionMode } from "@kite/protocol";
 /** 题目类别，跑完按类别汇总 */
 export type Category =
   | "读文件问答" | "单处编辑" | "多文件编辑" | "搜索后修改" | "跑测试修bug"
-  | "新建文件" | "重命名" | "编辑失败重试" | "审批" | "长输出" | "可靠性" | "git 操作";
+  | "新建文件" | "重命名" | "编辑失败重试" | "审批" | "长输出" | "可靠性" | "git 操作"
+  | "多语言" | "大仓库检索";
 
 /** mock 回放脚本的一轮：模型这一轮吐出的流式事件 */
 export type ScriptRound = StreamEvent[];
