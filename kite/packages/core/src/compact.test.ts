@@ -119,3 +119,39 @@ test("recentFilePaths：最新在前、去重、最多 5 个", () => {
   assert.deepEqual(recentFilePaths(m as never), ["f.ts", "e.ts", "d.ts", "c.ts", "a.ts"]);
   assert.deepEqual(recentFilePaths([u("x")]), []);
 });
+
+test("单回合长任务也能压缩：中间过程进摘要，用户原话逐字留，最近 12 条原样，无孤儿工具结果", async () => {
+  const { canCompact, estimateReclaimTokens } = await import("./compact.ts");
+  const fake: any = { stream: async function* () { yield { type: "text", text: "中间做了很多步" }; } };
+  const m: any[] = [u("把整个项目重构完，不许停")];
+  for (let i = 0; i < 20; i++) { m.push(ac(`c${i}`)); m.push(tool(`c${i}`, "结果".repeat(300))); }
+  m.push(a("还在继续"));
+  assert.equal(cutIndex(m), 0); // 回合数不足，旧口径压不了
+  assert.equal(canCompact(m), true);
+  assert.ok(estimateReclaimTokens(m) > 2000);
+  const r = (await compactMessages(fake, "m", m))!;
+  assert.match(String(r[0]!.content), /中间做了很多步/);
+  assert.equal(r[1]!.content, "把整个项目重构完，不许停"); // 原话逐字保留
+  assert.equal(r[r.length - 1]!.content, "还在继续");
+  assert.ok(r.length < m.length / 2, `压缩后 ${r.length} 条，原 ${m.length} 条`);
+  const calls = new Set<string>();
+  for (const x of r) {
+    if (x.role === "assistant") for (const c of (x as any).toolCalls ?? []) calls.add(c.id);
+    if (x.role === "tool") assert.ok(calls.has((x as any).callId), `孤儿工具结果 ${(x as any).callId}`);
+  }
+});
+
+test("单回合压缩门槛：消息太少/中间太小不压；中间夹着别的真回合原话不压", async () => {
+  const { canCompact } = await import("./compact.ts");
+  const short: any[] = [u("小任务"), ac("c1"), tool("c1", "x".repeat(5000)), a("好了")];
+  assert.equal(canCompact(short), false);
+  const tiny: any[] = [u("任务")];
+  for (let i = 0; i < 15; i++) { tiny.push(a(`第${i}步`)); }
+  assert.equal(canCompact(tiny), false); // 中间段 token 不够，不值得调总结模型
+  const twoLong: any[] = [u("第一件大事")];
+  for (let i = 0; i < 10; i++) { twoLong.push(ac(`a${i}`)); twoLong.push(tool(`a${i}`, "果".repeat(400))); }
+  twoLong.push(u("第二件大事，也别忘"));
+  for (let i = 0; i < 10; i++) { twoLong.push(ac(`b${i}`)); twoLong.push(tool(`b${i}`, "果".repeat(400))); }
+  // 第二句原话落在中间段里 → 不走单回合压缩（等回合数够了正常切分，免得原话只剩摘要转述）
+  assert.equal(canCompact(twoLong), false);
+});

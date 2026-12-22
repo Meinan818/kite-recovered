@@ -107,15 +107,69 @@ export function recentFilePaths(messages: ChatMessage[], max = 5): string[] {
 }
 
 /**
- * 压缩 messages：返回新历史 [摘要, ...最近几轮]；无可压缩或总结失败返回 null（调用方原样继续）。
+ * 压缩计划：被摘要替代的 old、原样保留的 recent，以及单回合长任务时额外保留的
+ * systems（开头系统消息）与 keepUser（用户最初那句原话，逐字留，不靠摘要转述）。
+ */
+export interface CompactPlan {
+  systems: ChatMessage[];
+  keepUser: ChatMessage[];
+  old: ChatMessage[];
+  recent: ChatMessage[];
+}
+
+/** 单回合长任务的门槛：消息够多、中间段够大才值得调总结模型；尾巴保留最近 12 条 */
+const SINGLE_TURN_MIN_MESSAGES = 24;
+const SINGLE_TURN_KEEP_TAIL = 12;
+const SINGLE_TURN_MIN_MIDDLE_TOKENS = 2000;
+
+export function compactPlan(messages: ChatMessage[], keep = KEEP_USER_TURNS): CompactPlan | null {
+  const cut = cutIndex(messages, keep);
+  if (cut > 0) return { systems: [], keepUser: [], old: messages.slice(0, cut), recent: messages.slice(cut) };
+  // 单回合长任务：一句话跑了几百步，回合数不足 cutIndex 永远 0，以前只能靠精简工具输出硬撑，
+  // 助手的话和调用参数涨满了没人管。现在把“最初那句之后、最近 12 条之前”的中间过程总结掉。
+  if (messages.length < SINGLE_TURN_MIN_MESSAGES) return null;
+  const firstUser = messages.findIndex((m) => isTurnStartMessage(m) && !isSummary(m));
+  if (firstUser < 0) return null;
+  let tailStart = messages.length - SINGLE_TURN_KEEP_TAIL;
+  // 保留段不能以孤儿工具结果开头（接口会拒）：往后挪到助手/用户消息
+  while (tailStart < messages.length && messages[tailStart]!.role === "tool") tailStart++;
+  const middle = messages.slice(firstUser + 1, tailStart);
+  if (middle.length < 8) return null;
+  // 中间段里若还有别的真回合原话，说明是多个长回合叠在一起——那种情况等回合数够了走正常切分，
+  // 不在这里把用户后来的原话只靠摘要转述（逐字保留只保了第一句）
+  if (middle.some((m) => isTurnStartMessage(m) && !isSummary(m))) return null;
+  let middleTokens = 0;
+  for (const m of middle) {
+    middleTokens += estimateTextTokens(String(m.content));
+    if (m.role === "assistant") for (const c of m.toolCalls ?? []) middleTokens += estimateTextTokens(JSON.stringify(c.args ?? {}));
+  }
+  if (middleTokens < SINGLE_TURN_MIN_MIDDLE_TOKENS) return null;
+  // 开头的旧摘要并进 old 一起增量更新（不留在历史里叠第二条）；系统消息原样留
+  const systems = messages.slice(0, firstUser).filter((m) => m.role === "system");
+  const oldSummaries = messages.slice(0, firstUser).filter(isSummary);
+  return {
+    systems,
+    keepUser: [messages[firstUser]!],
+    old: [...oldSummaries, ...middle],
+    recent: messages.slice(tailStart),
+  };
+}
+
+/** 现在有没有可压缩的段（正常多回合切分，或单回合长任务中间段） */
+export const canCompact = (messages: ChatMessage[], keep = KEEP_USER_TURNS): boolean =>
+  compactPlan(messages, keep) !== null;
+
+/**
+ * 压缩 messages：返回新历史 [摘要, ...最近几轮]（单回合长任务为 [系统?, 摘要, 用户原话, ...最近 12 条]）；
+ * 无可压缩或总结失败返回 null（调用方原样继续）。
  */
 export async function compactMessages(
   provider: Provider, model: string, messages: ChatMessage[], signal?: AbortSignal, limit = 0,
 ): Promise<ChatMessage[] | null> {
   const policy = compactPolicy(limit);
-  const cut = cutIndex(messages, policy.keepUserTurns);
-  if (cut <= 0) return null;
-  const old = messages.slice(0, cut), recent = messages.slice(cut);
+  const plan = compactPlan(messages, policy.keepUserTurns);
+  if (!plan) return null;
+  const old = plan.old, recent = plan.recent;
   let summary = "";
   try {
     for await (const ev of provider.stream({
@@ -133,7 +187,7 @@ export async function compactMessages(
   const tail =
     (quotes.length ? `\n\n## 用户原话（逐字保留）\n${quotes.map((q) => `- 「${q}」`).join("\n")}` : "") +
     (files.length ? `\n\n最近动过的文件（可用 read_file 重读）：\n${files.map((f) => `- ${f}`).join("\n")}` : "");
-  return [{ role: "user", content: SUMMARY_PREFIX + summary + tail }, ...recent];
+  return [...plan.systems, { role: "user", content: SUMMARY_PREFIX + summary + tail }, ...plan.keepUser, ...recent];
 }
 
 /**
@@ -141,10 +195,10 @@ export async function compactMessages(
  * 被摘要替代的那段历史的粗估 token 数。无可压缩段返回 0。
  */
 export function estimateReclaimTokens(messages: ChatMessage[], limit = 0): number {
-  const cut = cutIndex(messages, compactPolicy(limit).keepUserTurns);
-  if (cut <= 0) return 0;
+  const plan = compactPlan(messages, compactPolicy(limit).keepUserTurns);
+  if (!plan) return 0;
   let tokens = 0;
-  for (const m of messages.slice(0, cut)) {
+  for (const m of plan.old) {
     tokens += estimateTextTokens(String(m.content));
     if (m.role === "assistant") for (const c of m.toolCalls ?? []) tokens += estimateTextTokens(JSON.stringify(c.args ?? {}));
   }

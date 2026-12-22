@@ -48,23 +48,52 @@ export const PRUNE_SOFT: Required<Omit<PruneOptions, "archive">> = { keepRecent:
 /** 狠档：服务端已报上下文超限后用——只留最近 4 条原文，旧输出只剩 300 字头 + 150 字尾 */
 export const PRUNE_HARD: Required<Omit<PruneOptions, "archive">> = { keepRecent: 4, minChars: 600, headChars: 300, tailChars: 150 };
 
+/** 命令类工具的结论/报错多在尾部，折叠时尾巴留得比头多；读文件/搜索类反之（默认头多尾少） */
+const TAIL_HEAVY = new Set(["run_command", "exec_start", "exec_poll", "exec_input"]);
+/** 被折掉的中间段里值得摘录留下的关键行（报错/失败签名），其余中间内容才真省略 */
+const KEY_LINE_RE = /error|fail|exception|traceback|denied|not found|✗|失败|错误|报错|不存在|拒绝|超时/i;
+
+/** 从被折掉的中间段摘录关键行：去重、最多 8 行、每行截 200 字、总长封顶约 1200 字 */
+export function keyLinesOf(middle: string): string[] {
+  const out: string[] = [];
+  let total = 0;
+  for (const raw of middle.split("\n")) {
+    const line = raw.trim();
+    if (!line || line.length < 4 || !KEY_LINE_RE.test(line) || out.includes(line)) continue;
+    const clipped = line.length > 200 ? line.slice(0, 199) + "…" : line;
+    if (total + clipped.length > 1200) break;
+    out.push(clipped); total += clipped.length;
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
 /** 返回新数组（不改入参）；没有可精简的返回原数组引用 + pruned=0 */
 export function pruneStaleToolResults(messages: ChatMessage[], opts: PruneOptions = {}): PruneResult {
   const o = { ...PRUNE_SOFT, ...opts };
   const archive = opts.archive;
   const boundary = Math.max(0, messages.length - o.keepRecent);
+  // 工具结果本身不带工具名，按 callId 回查前面助手消息的 toolCalls（语义折叠靠它分档）
+  const nameOf = new Map<string, string>();
+  for (const m of messages) if (m.role === "assistant") for (const c of m.toolCalls ?? []) nameOf.set(c.id, c.name);
   let pruned = 0, savedChars = 0, savedTokens = 0;
   const out = messages.map((m, i) => {
     if (i >= boundary || m.role !== "tool") return m;
     const text = m.content;
     if (text.length <= o.minChars || text.includes(PRUNED_MARK)) return m;
-    const head = text.slice(0, o.headChars), tail = text.slice(-o.tailChars);
+    const toolName = nameOf.get(m.callId);
+    const budget = o.headChars + o.tailChars;
+    const headChars = toolName && TAIL_HEAVY.has(toolName) ? Math.floor(budget * 0.4) : o.headChars;
+    const tailChars = budget - headChars;
+    const head = text.slice(0, headChars), tail = text.slice(-tailChars);
     const dropped = text.length - head.length - tail.length;
     if (dropped <= 200) return m; // 省不了几个字就不动，免得白白改前缀
     let where: string | undefined;
     try { where = archive?.(text) || undefined; } catch { where = undefined; }
     const hint = where ? `完整原文已存：${where}，可用 read_file 取回` : "需要细节请重新读取或重跑";
-    const next = `${head}\n${PRUNED_MARK}：中间省略 ${dropped} 字（原长 ${text.length} 字）。${hint}〕\n${tail}`;
+    const keys = keyLinesOf(text.slice(head.length, text.length - tail.length));
+    const keyBlock = keys.length ? `\n中间关键行（自动摘录）：\n${keys.map((k) => `- ${k}`).join("\n")}` : "";
+    const next = `${head}\n${PRUNED_MARK}${toolName ? `（${toolName}）` : ""}：中间省略 ${dropped} 字（原长 ${text.length} 字）。${hint}〕${keyBlock}\n${tail}`;
     pruned++; savedChars += text.length - next.length;
     savedTokens += Math.max(0, estimateTextTokens(text) - estimateTextTokens(next));
     return { ...m, content: next };

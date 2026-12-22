@@ -10,7 +10,7 @@ import { resolveInside, clipMiddle, syntaxReport, evaluateCommand, describeRule,
 import type { KiteEvent, PermissionMode, StepKind } from "@kite/protocol";
 import type { Session } from "./session.ts";
 import { systemPrompt, permissionDeltaText, renderAppendixDelta } from "./prompt.ts";
-import { compactMessages, compactPolicy, cutIndex, estimateReclaimTokens } from "./compact.ts";
+import { canCompact, compactMessages, compactPolicy, estimateReclaimTokens } from "./compact.ts";
 import { adviseCompaction, warmthOf, CACHE_PRESERVING, type CacheLedgerEntry } from "./cache.ts";
 import { beginUsageTurn, normalizeUsage, recordSessionUsage } from "./usage.ts";
 import { PLAN_TOOL, normalizePlan, latestThoughtTitle, planBlockReason, markPlanProposed } from "./plan.ts";
@@ -935,7 +935,7 @@ async function maybeCompact(deps: TurnDeps, signal: AbortSignal): Promise<void> 
   if (decision.action !== "compact") return;
   // 无可压缩段（轮次太少）或刚失败在退避期：内部检查而已，不发步骤、不调总结模型，
   // 更不许以红色“无需压缩”警告刷屏（用户真机反馈）。
-  if (cutIndex(s.messages, compactPolicy(limit).keepUserTurns) <= 0) return;
+  if (!canCompact(s.messages, compactPolicy(limit).keepUserTurns)) return;
   if ((s.compactCooldownTurns ?? 0) > 0) { s.compactCooldownTurns!--; return; }
   // PreCompact 钩子：continue:false（或阻断）= 这次不压缩
   const pre = await runHooks(deps, "PreCompact", {

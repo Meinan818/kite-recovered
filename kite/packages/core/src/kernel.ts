@@ -25,7 +25,7 @@ import { contextLimitForModel } from "./model-limit.ts";
 import { contextBreakdown } from "./context.ts";
 import { systemPrompt } from "./prompt.ts";
 import { appendCacheLedger, sealFrozen, verifyFrozen } from "./cache.ts";
-import { compactMessages, compactPolicy, cutIndex, summarizeSegment } from "./compact.ts";
+import { canCompact, compactMessages, compactPolicy, summarizeSegment } from "./compact.ts";
 import { ToolRegistry as Registry } from "@kite/tools";
 import { agentTools, childPrompt, summarize, type AgentRecord, SPAWN_AGENT, WAIT_AGENT } from "./subagents.ts";
 import { CheckpointManager, type CheckpointLimits } from "./checkpoint.ts";
@@ -762,8 +762,8 @@ export class Kernel implements KernelLike {
     if (!provider) { this.emit(s, { type: "notice", level: "error", text: `${missingProviderText(s.model.provider)}，压缩没做` }); return; }
     const limit = this.opts.contextLimit ?? contextLimitForModel(s.model.model);
     const policy = compactPolicy(limit);
-    if (cutIndex(s.messages, policy.keepUserTurns) <= 0) {
-      this.emit(s, { type: "notice", level: "info", text: `没有可压缩的历史（保留最近 ${policy.keepUserTurns} 轮原文，当前回合不足），未压缩` });
+    if (!canCompact(s.messages, policy.keepUserTurns)) {
+      this.emit(s, { type: "notice", level: "info", text: `没有可压缩的历史（保留最近 ${policy.keepUserTurns} 轮原文，当前历史还不够长），未压缩` });
       return;
     }
     // 压缩期间允许用户中断（turn.interrupt 会 abort 这个控制器）

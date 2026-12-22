@@ -86,3 +86,42 @@ test("savedTokens 按中英文构成估：纯英文约 4 字 1 token、纯中文
   const none = pruneStaleToolResults(tail);
   assert.equal(none.savedTokens, 0);
 });
+
+test("语义折叠：中间段的报错行被摘录留下，说明行带工具名；命令类尾巴留得比头多", () => {
+  const tail: ChatMessage[] = Array.from({ length: 12 }, () => ({ role: "user", content: "." }));
+  const filler = Array.from({ length: 200 }, (_, i) => `普通日志行 ${i} ${"x".repeat(30)}`).join("\n");
+  const cmdOut = `开始跑测试\n${filler}\nFAIL src/a.test.ts 断言失败\n${filler}\nError: 连接被拒绝 ECONNREFUSED\n${filler}\n结尾汇总行`;
+  const m: ChatMessage[] = [
+    { role: "assistant", content: "", toolCalls: [{ id: "c1", name: "run_command", args: { command: "npm test" } }] },
+    tool("c1", cmdOut),
+    ...tail,
+  ];
+  const r = pruneStaleToolResults(m);
+  assert.equal(r.pruned, 1);
+  const out = (r.messages[1] as { content: string }).content;
+  assert.ok(out.includes("〔旧输出已精简（run_command）"), out.slice(0, 200));
+  assert.ok(out.includes("中间关键行（自动摘录）"));
+  assert.ok(out.includes("FAIL src/a.test.ts 断言失败"));
+  assert.ok(out.includes("Error: 连接被拒绝 ECONNREFUSED"));
+  assert.ok(out.startsWith("开始跑测试") && out.endsWith("结尾汇总行"));
+  // 命令类尾重：保留的尾部比头部长（预算 1200 字，头 480 / 尾 720）
+  const headPart = out.split(PRUNED_MARK)[0]!;
+  const tailPart = out.split("\n").slice(-1)[0]!;
+  assert.ok(headPart.length <= 500, `head=${headPart.length}`);
+  assert.ok(tailPart.length > 0);
+  // 幂等：摘录行不会让它被二次精简
+  assert.equal(pruneStaleToolResults(r.messages).pruned, 0);
+});
+
+test("语义折叠：读文件类保持头多尾少；中间没有关键行就不加摘录块", () => {
+  const tail: ChatMessage[] = Array.from({ length: 12 }, () => ({ role: "user", content: "." }));
+  const m: ChatMessage[] = [
+    { role: "assistant", content: "", toolCalls: [{ id: "c1", name: "read_file", args: { path: "a.ts" } }] },
+    tool("c1", "文件头" + big(6000) + "文件尾"),
+    ...tail,
+  ];
+  const out = (pruneStaleToolResults(m).messages[1] as { content: string }).content;
+  assert.ok(out.includes("〔旧输出已精简（read_file）"));
+  assert.ok(!out.includes("中间关键行"));
+  assert.ok(out.split(PRUNED_MARK)[0]!.length > 700); // 头 800 字档
+});
