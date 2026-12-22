@@ -8,7 +8,7 @@
  *            传输重试通知；模型报错时记错误
  *   approval 用户对审批的回复（allow/always）
  *   event    内核发给前端的每个事件（截图帧除外）
- *   hook     钩子补进上下文的内容（回放原样塞回，不真跑钩子脚本；钩子的阻断/改写/Stop 续轮不复现，会如实报分歧）
+ *   hook     钩子补进上下文的内容与改变走向的决定（回放原样塞回/复现，不真跑钩子脚本；含提示拦截、工具拦截/改写/要求审批、Stop 续轮）
  * 一行一条 JSON，追加写；缓冲到回合结束/审批/256 行时同步落盘，断电最多丢半个回合。
  *
  * 回放（replayTurn）：拿日志里第 N 回合，在给定工作区（应是该回合开始前的状态，例如检查点倒带出来的副本）里
@@ -61,7 +61,7 @@ export type LogRecord =
   /** 结果不能靠重跑复现的工具（spawn_agent / wait_agent）：记下结果，回放按序代答 */
   | { kind: "tool"; name: string; result: ToolResult }
   | { kind: "event"; event: KiteEvent }
-  /** 钩子补进上下文的内容（SessionStart/UserPromptSubmit 上下文、Pre/PostToolUse 附工具结果的行）：回放原样塞回 */
+  /** 钩子补进上下文的内容与决定（上下文、拦截、改写、要求审批、Stop 续轮）：回放原样复现 */
   | { kind: "hook"; rec: HookContextRecord }
   /** Codex 引擎：app-server 发来的通知 / 服务端请求原文（item/… 完成、审批请求、turn/completed、error；*Delta 不记） */
   | { kind: "codex"; at: number; method: string; params: unknown };
@@ -481,9 +481,16 @@ export async function replayTurn(log: EventLog, turnIndex: number, opts: ReplayO
     }
   };
   const replayHookContext: ReplayHookContext = {};
+  const rebase = (v: string) => v.split(log.cwd).join(opts.cwd);
   for (const h of t.hookContexts) {
-    if (h.where === "tool") (replayHookContext.toolLines ??= {})[h.callId] = h.lines.map((l) => l.split(log.cwd).join(opts.cwd));
-    else replayHookContext[h.where] = h.content.split(log.cwd).join(opts.cwd);
+    if (h.where === "tool") (replayHookContext.toolLines ??= {})[h.callId] = h.lines.map(rebase);
+    else if (h.where === "session" || h.where === "prompt") replayHookContext[h.where] = rebase(h.content);
+    else if (h.where === "prompt-block") replayHookContext.promptBlock = rebase(h.reason);
+    else if (h.where === "tool-block") (replayHookContext.toolBlocks ??= {})[h.callId] = rebase(h.reason);
+    else if (h.where === "tool-input") (replayHookContext.toolInputs ??= {})[h.callId] =
+      JSON.parse(JSON.stringify(h.args).split(JSON.stringify(log.cwd).slice(1, -1)).join(JSON.stringify(opts.cwd).slice(1, -1))) as Record<string, unknown>;
+    else if (h.where === "tool-ask") (replayHookContext.toolAsks ??= {})[h.callId] = true;
+    else if (h.where === "stop") (replayHookContext.stopBlocks ??= []).push(rebase(h.reason));
   }
   await runTurn({
     session: s, provider, registry, emit, contextLimit: t.contextLimit,

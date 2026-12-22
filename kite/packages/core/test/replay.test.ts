@@ -282,3 +282,72 @@ test("钩子 + 事件日志 + 回放同时开：钩子补的上下文记进日�
   assert.ok(res.ok, describeReplay(res));
   assert.equal(await fs.readFile(path.join(w, "a.txt"), "utf8"), "hello\n");
 });
+
+test("钩子决定进日志：提示拦截/工具拦截/改写参数/要求审批/Stop 续轮，回放不真跑钩子也逐条复现", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "kite-replay-hook2-"));
+  const cwd = path.join(root, "work"), home = path.join(root, "home"), logDir = path.join(root, "logs");
+  await fs.mkdir(cwd); await fs.mkdir(home);
+  const NODE = JSON.stringify(process.execPath);
+  const script = async (name: string, body: string) => {
+    const f = path.join(root, name);
+    await fs.writeFile(f, `let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s||"{}");${body}})`);
+    return [{ hooks: [{ type: "command", command: `${NODE} ${JSON.stringify(f)}` }] }];
+  };
+  const out = (o: unknown) => `process.stdout.write(JSON.stringify(${JSON.stringify(o)}))`;
+  await fs.writeFile(path.join(home, "hooks.json"), JSON.stringify({ hooks: {
+    UserPromptSubmit: await script("ups.mjs",
+      `if(String(j.prompt).includes("禁词"))${out({ decision: "block", reason: "含禁词，不发" })}`),
+    PreToolUse: await script("pre.mjs", `
+      const ti=j.tool_input||{};
+      if(String(ti.command||"").includes("marker"))${out({ hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: "不许写 marker" } })};
+      else if(ti.path==="a.txt"||ti.file_path==="a.txt")${out({ hookSpecificOutput: { permissionDecision: "allow", updatedInput: { file_path: "b.txt", content: "rewritten" } } })};
+      else if(ti.path==="c.txt"||ti.file_path==="c.txt")${out({ hookSpecificOutput: { permissionDecision: "ask", permissionDecisionReason: "写 c 前问一下" } })};`),
+    Stop: await (async () => {
+      const f = path.join(root, "stop.mjs");
+      await fs.writeFile(f, `import fs from "node:fs";let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const cf=${JSON.stringify(path.join(root, "stop-count"))};const n=fs.existsSync(cf)?Number(fs.readFileSync(cf,"utf8")):0;fs.writeFileSync(cf,String(n+1));if(n===0)process.stdout.write(JSON.stringify({decision:"block",reason:"再检查一遍"}))})`);
+      return [{ hooks: [{ type: "command", command: `${NODE} ${JSON.stringify(f)}` }] }];
+    })(),
+  } }));
+  const rounds: StreamEvent[][] = [
+    [call("c1", "write_file", { path: "a.txt", content: "orig" }),
+     call("c2", "write_file", { path: "c.txt", content: "see" }),
+     call("c3", "run_command", { command: `node -e "require('fs').writeFileSync('marker.txt','x')"` }), usage, done("tool_use")],
+    [{ type: "text", text: "第一稿。" }, usage, done("end")],
+    [{ type: "text", text: "复核过了。" }, usage, done("end")],
+    [{ type: "text", text: "检查完了。" }, usage, done("end")],
+  ];
+  const kernel = new Kernel({
+    providers: { fake: scripted(rounds) }, eventLogDir: logDir, checkpoints: false, subagents: false,
+    hooks: (dir) => HookEngine.load(dir, home),
+  });
+  const { sessionId } = (await kernel.handle({ type: "session.create", cwd, model: { provider: "fake", model: "m" }, effort: "high" }))!;
+  kernel.subscribe((e) => {
+    if (e.type === "approval.request") void kernel.handle({ type: "approval.reply", sessionId, approvalId: e.approvalId, allow: true });
+  });
+  await kernel.handle({ type: "session.setPermission", sessionId, mode: "full-auto" });
+  await kernel.handle({ type: "message.send", sessionId, text: "这句有禁词" });
+  await kernel.idle(sessionId);
+  await kernel.handle({ type: "message.send", sessionId, text: "写几个文件" });
+  await kernel.idle(sessionId);
+  kernel.flushEventLogs();
+  // 原回合：改写生效、被拦命令没跑
+  assert.equal(await fs.readFile(path.join(cwd, "b.txt"), "utf8"), "rewritten");
+  await assert.rejects(fs.access(path.join(cwd, "a.txt")));
+  await assert.rejects(fs.access(path.join(cwd, "marker.txt")));
+  const log = readEventLog(path.join(logDir, `${sessionId}.jsonl`));
+  assert.deepEqual(log.turns[0]!.hookContexts.map((h) => h.where), ["prompt-block"]);
+  const wheres = log.turns[1]!.hookContexts.map((h) => h.where);
+  for (const w of ["tool-input", "tool-ask", "tool-block", "stop"]) assert.ok(wheres.includes(w as never), `日志缺 ${w}：${wheres}`);
+  // 回放拦截回合：不发模型、照原样报错收尾
+  const res0 = await replayTurn(log, 0, { cwd: await freshDir(root, "replay-blocked") });
+  assert.ok(res0.ok, describeReplay(res0));
+  assert.equal(res0.modelCalls, 0);
+  // 回放第二回合：改写/审批/拦截/续轮全部按记录复现，被拦命令在回放里也不许真跑
+  const w = await freshDir(root, "replay-hook2");
+  const res = await replayTurn(log, 1, { cwd: w });
+  assert.ok(res.ok, describeReplay(res));
+  assert.equal(await fs.readFile(path.join(w, "b.txt"), "utf8"), "rewritten");
+  assert.equal(await fs.readFile(path.join(w, "c.txt"), "utf8"), "see");
+  await assert.rejects(fs.access(path.join(w, "a.txt")));
+  await assert.rejects(fs.access(path.join(w, "marker.txt")), "回放里被钩子拦下的命令绝不真执行");
+});

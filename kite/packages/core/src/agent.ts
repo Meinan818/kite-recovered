@@ -91,16 +91,31 @@ export interface TurnDeps {
   newId(prefix: string): string;
 }
 
-/** 钩子补进上下文的一份记录（content/lines 都是当时实际进历史/工具结果的原文） */
+/** 钩子补进上下文/改变回合走向的一份记录（content/lines/reason/args 都是当时实际生效的原文） */
 export type HookContextRecord =
   | { where: "session" | "prompt"; content: string }
-  | { where: "tool"; callId: string; lines: string[] };
+  | { where: "tool"; callId: string; lines: string[] }
+  /** UserPromptSubmit 拦下这句话（不进历史、不发模型） */
+  | { where: "prompt-block"; reason: string }
+  /** PreToolUse 拦下这次工具调用（不执行） */
+  | { where: "tool-block"; callId: string; reason: string }
+  /** PreToolUse 改写后的实际参数（回放按它执行，不按模型原文） */
+  | { where: "tool-input"; callId: string; args: Record<string, unknown> }
+  /** PreToolUse 要求这次调用弹审批 */
+  | { where: "tool-ask"; callId: string }
+  /** Stop 钩子要求再干一轮（按发生顺序记，回放依次消费） */
+  | { where: "stop"; reason: string };
 
-/** 回放时要塞回去的钩子上下文（session 在用户原话前、prompt 在其后、toolLines 按 callId 附工具结果后） */
+/** 回放时要塞回去的钩子上下文与决定（session 在用户原话前、prompt 在其后、toolLines 按 callId 附工具结果后） */
 export interface ReplayHookContext {
   session?: string;
   prompt?: string;
   toolLines?: Record<string, string[]>;
+  promptBlock?: string;
+  toolBlocks?: Record<string, string>;
+  toolInputs?: Record<string, Record<string, unknown>>;
+  toolAsks?: Record<string, true>;
+  stopBlocks?: string[];
 }
 
 /** Stop 钩子单回合最多续几轮：脚本该看 stop_hook_active 自己放行，这里再兜一道防死循环 */
@@ -233,6 +248,7 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
     const agg = await runHooks(deps, "UserPromptSubmit", { ...hookCommon(deps, turnId), prompt: text }, { signal: abort.signal });
     if (agg?.block || agg?.stop) {
       const why = `这句话被 UserPromptSubmit 钩子拦下，没有发给模型：${agg.block ?? agg.stop}`;
+      deps.onHookContext?.({ where: "prompt-block", reason: agg.block ?? agg.stop! });
       emit({ type: "turn.finished", turnId, summary: facts.summary(), reason: "error", error: why });
       s.abort = undefined;
       return { kind: "error", error: why, ...stats };
@@ -247,6 +263,13 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
     // 回放：钩子上下文按记录原样塞回（位置与当时一致：session 在原话前、prompt 在其后）
     const rc = deps.replayHookContext;
     if (rc?.session) s.messages.push({ role: "user", content: rc.session });
+    if (rc?.promptBlock !== undefined) {
+      // 当时这句话被钩子拦下：不进历史、不发模型，回放照原样收尾
+      const why = `这句话被 UserPromptSubmit 钩子拦下，没有发给模型：${rc.promptBlock}`;
+      emit({ type: "turn.finished", turnId, summary: facts.summary(), reason: "error", error: why });
+      s.abort = undefined;
+      return { kind: "error", error: why, ...stats };
+    }
     s.messages.push({ role: "user", content: text, ...(images?.length ? { images } : {}) });
     if (rc?.prompt) s.messages.push({ role: "user", content: rc.prompt });
   }
@@ -347,14 +370,19 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
         }
         // Stop 钩子：用户脚本可要求再干一轮（decision:block / 退出码 2，理由当成续轮提示）；
         // stop_hook_active=true 表示本回合已被 Stop 续过，脚本应据此放行；内核再兜 MAX_STOP_HOOK_CONTINUES 次上限
-        if (deps.hooks && !abort.signal.aborted && stopHookContinues < MAX_STOP_HOOK_CONTINUES) {
-          const agg = await runHooks(deps, "Stop", {
+        // 回放时不真跑钩子：按记录的续轮理由依次消费，走向与当时一致
+        const replayStop = !deps.hooks && stopHookContinues < MAX_STOP_HOOK_CONTINUES
+          ? deps.replayHookContext?.stopBlocks?.[stopHookContinues] : undefined;
+        if ((deps.hooks || replayStop !== undefined) && !abort.signal.aborted && stopHookContinues < MAX_STOP_HOOK_CONTINUES) {
+          const agg = deps.hooks ? await runHooks(deps, "Stop", {
             ...hookCommon(deps, turnId), stop_hook_active: stopHookContinues > 0, last_assistant_message: result.text || null,
-          }, { signal: abort.signal });
-          if (agg?.block && !agg.stop && !abort.signal.aborted) {
+          }, { signal: abort.signal }) : undefined;
+          const block = deps.hooks ? (agg?.block && !agg.stop ? agg.block : undefined) : replayStop;
+          if (block && !abort.signal.aborted) {
+            if (deps.hooks) deps.onHookContext?.({ where: "stop", reason: block });
             stopHookContinues++;
-            emit({ type: "notice", level: "info", text: `Stop 钩子要求再干一轮：${agg.block.slice(0, 120)}` });
-            const stopReminder = `<system-reminder>\n（Stop 钩子要求继续这一回合，先别收尾）\n${agg.block}\n</system-reminder>`;
+            emit({ type: "notice", level: "info", text: `Stop 钩子要求再干一轮：${block.slice(0, 120)}` });
+            const stopReminder = `<system-reminder>\n（Stop 钩子要求继续这一回合，先别收尾）\n${block}\n</system-reminder>`;
             if (pushContinuationReminder(s.messages, stopReminder)) continue;
           }
         }
@@ -763,26 +791,46 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal, 
   // PreToolUse 钩子：可拒绝（不执行）、可改写参数（allow+updatedInput）、可要求弹审批（ask）、可补上下文。
   // 钩子放行（allow）不等于免审批：危险命令/前缀规则 ask 照样弹卡（钩子只能更严不能更松）
   let hookAsk = false, preHookContext: string | undefined;
+  // 改写参数后的复检（真钩子与回放共用）：Plan/沙箱/前缀规则按新参数重算，标题也换新
+  const applyHookInput = (next: Record<string, unknown>): ToolCallResult | undefined => {
+    args = next;
+    call.args = args;
+    const reblock = planBlockReason(s, call.name, tool, args);
+    if (reblock) return blockedResult(reblock, "拦截，未执行");
+    sandbox = sandboxDecision(s, call.name, tool, args);
+    if (sandbox.block) return blockedResult(sandbox.block, "拦截，未执行");
+    command = tool && COMMAND_TOOLS.has(tool.name) && typeof args.command === "string" ? args.command as string : undefined;
+    if (command !== undefined) { const d = denyOf(command); if (d) return d; }
+    try { emit({ type: "step.title", stepId, title: tool!.title(args) }); } catch { /* 标题失败不影响 */ }
+    return undefined;
+  };
   if (tool && deps.hooks) {
     const agg = await runHooks(deps, "PreToolUse", {
       ...hookCommon(deps, turnId), tool_name: hookToolName(call.name), kite_tool_name: call.name, tool_use_id: call.id, tool_input: hookToolInput(args),
     }, { matchValue: call.name, aliases: TOOL_ALIASES[call.name] ?? [], signal });
-    if (agg?.block) return blockedResult(`被 PreToolUse 钩子拦下，没有执行：${agg.block}`, "钩子拦截，未执行");
+    if (agg?.block) {
+      deps.onHookContext?.({ where: "tool-block", callId: call.id, reason: agg.block });
+      return blockedResult(`被 PreToolUse 钩子拦下，没有执行：${agg.block}`, "钩子拦截，未执行");
+    }
     if (agg?.updatedInput) {
       // 改写后的参数写回调用本身：历史里记的就是实际执行的参数（如实）；改写后再过一遍 Plan/沙箱/前缀规则拦截，
       // 危险判定、工作区外放行路径与审批也按改写后的参数重算
-      args = fromHookToolInput(agg.updatedInput, args);
-      call.args = args;
-      const reblock = planBlockReason(s, call.name, tool, args);
-      if (reblock) return blockedResult(reblock, "拦截，未执行");
-      sandbox = sandboxDecision(s, call.name, tool, args);
-      if (sandbox.block) return blockedResult(sandbox.block, "拦截，未执行");
-      command = COMMAND_TOOLS.has(tool.name) && typeof args.command === "string" ? args.command as string : undefined;
-      if (command !== undefined) { const d = denyOf(command); if (d) return d; }
-      try { emit({ type: "step.title", stepId, title: tool.title(args) }); } catch { /* 标题失败不影响 */ }
+      const next = fromHookToolInput(agg.updatedInput, args);
+      deps.onHookContext?.({ where: "tool-input", callId: call.id, args: next });
+      const reblocked = applyHookInput(next);
+      if (reblocked) return reblocked;
     }
     hookAsk = agg?.permission === "ask";
+    if (hookAsk) deps.onHookContext?.({ where: "tool-ask", callId: call.id });
     preHookContext = agg?.context;
+  } else if (tool && deps.replayHookContext) {
+    // 回放：钩子的拦截/改写/要求审批按记录复现——被拦的调用绝不真执行，改写的按改写后参数执行
+    const rc = deps.replayHookContext;
+    const block = rc.toolBlocks?.[call.id];
+    if (block !== undefined) return blockedResult(`被 PreToolUse 钩子拦下，没有执行：${block}`, "钩子拦截，未执行");
+    const input = rc.toolInputs?.[call.id];
+    if (input) { const reblocked = applyHookInput(input); if (reblocked) return reblocked; }
+    hookAsk = !!rc.toolAsks?.[call.id];
   }
 
   if (tool && (sandbox.forceAsk || hookAsk || needsApproval(s.permission, tool, s.alwaysAllow, command, s.commandRules))) {

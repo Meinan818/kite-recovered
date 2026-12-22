@@ -200,3 +200,52 @@ test("compactRatio：合法值透传，写坏忽略并说明，环境变量优�
   assert.equal(resolveConfig({ ...base, compactRatio: 0.7 }, { KITE_COMPACT_RATIO: "0.6" }).compactRatio, 0.6);
   assert.equal(resolveConfig(base, {}).compactRatio, undefined);
 });
+
+test("明文 apiKey 自动迁移：存进 keystore、config 改 apiKeyEnv、其余字段保留；迁完照常解析出可用模型", async () => {
+  const { migratePlaintextKeys, resolveFromDisk } = await import("../src/config.ts");
+  const { readFileSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "kite-migrate-key-"));
+  const home = join(dir, "home");
+  const f = join(dir, "config.json");
+  writeFileSync(f, JSON.stringify({
+    default: "relay/gpt-4.1",
+    commandRules: { "npm test": "allow" },
+    providers: {
+      relay: { kind: "openai-chat", baseUrl: "https://relay.example.com/v1", apiKey: "sk-plain-1", models: ["gpt-4.1"] },
+      deepseek: { preset: "deepseek", apiKeyEnv: "DEEPSEEK_API_KEY", models: ["deepseek-flash"] },
+      "Bad_Name": { kind: "openai-chat", baseUrl: "https://x.example.com/v1", apiKey: "sk-plain-2", models: ["m"] },
+    },
+  }));
+  // linux + 假 runner：secret-tool 不可用 → 退回单独文件存法
+  const ks = { home, platform: "linux" as const, run: () => ({ status: 1, stdout: "" }) };
+  const r = migratePlaintextKeys(f, loadConfigFile(f), ks);
+  assert.deepEqual(r.migrated, ["relay"], "只迁服务名合规的明文条目");
+  const raw = readFileSync(f, "utf8");
+  assert.ok(!raw.includes("sk-plain-1"), "config.json 里不再有迁走的明文 key");
+  const cfg = loadConfigFile(f)!;
+  assert.equal(cfg.providers!.relay!.apiKey, undefined);
+  assert.equal(cfg.providers!.relay!.apiKeyEnv, "KITE_SECRET_RELAY");
+  assert.deepEqual(cfg.providers!.relay!.models, ["gpt-4.1"]);
+  assert.equal(cfg.default, "relay/gpt-4.1");
+  assert.deepEqual(cfg.commandRules, { "npm test": "allow" }, "其它字段原样保留");
+  assert.equal(cfg.providers!["Bad_Name"]!.apiKey, "sk-plain-2", "不合规条目不迁、不丢");
+  // 再迁一次：没有可迁的，不重复写
+  assert.deepEqual(migratePlaintextKeys(f, loadConfigFile(f), ks).migrated, []);
+  // 入口解析：key 从 keystore 补回，模型可用
+  const resolved = resolveFromDisk({ KITE_CONFIG: f, KITE_HOME: home }, ks);
+  assert.ok(resolved.usable.some((m) => m.provider === "relay" && m.model === "gpt-4.1"), "迁移后 key 仍能用");
+});
+
+test("明文 apiKey 迁移失败不挡启动：keystore 写不进去时原样返回旧配置", async () => {
+  const { migratePlaintextKeys } = await import("../src/config.ts");
+  const dir = mkdtempSync(join(tmpdir(), "kite-migrate-key-fail-"));
+  const f = join(dir, "config.json");
+  const cfg = { providers: { relay: { kind: "openai-chat" as const, baseUrl: "https://relay.example.com/v1", apiKey: "sk-plain", models: ["gpt-4.1"] } } };
+  writeFileSync(f, JSON.stringify(cfg));
+  // home 指向一个文件而不是目录：keystore 落盘必然失败
+  const notDir = join(dir, "not-a-dir");
+  writeFileSync(notDir, "x");
+  const r = migratePlaintextKeys(f, loadConfigFile(f), { home: join(notDir, "home"), platform: "linux", run: () => ({ status: 1, stdout: "" }) });
+  assert.deepEqual(r.migrated, []);
+  assert.equal(r.config!.providers!.relay!.apiKey, "sk-plain", "失败时旧配置原样，明文还在、下次再试");
+});

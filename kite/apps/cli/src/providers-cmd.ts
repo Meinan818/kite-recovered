@@ -3,7 +3,7 @@
  * key 从现有 config/env 读，只进请求头，输出里永远不打印 key。
  */
 import { listModels } from "@kite/providers";
-import { configPath, listConfiguredProviders, loadConfigFile, withStoredKeys, type ConfiguredProvider } from "./config.ts";
+import { configPath, kiteHome, listConfiguredProviders, loadConfigFile, migratePlaintextKeys, withStoredKeys, type ConfiguredProvider } from "./config.ts";
 
 export const PROVIDERS_HELP = `用法：kite providers            列出已配置的模型服务（不打印 key）
       kite providers test       逐个拉模型列表测连接（报模型数和耗时）
@@ -46,7 +46,9 @@ export async function runProvidersCmd(argv: string[], deps: ProvidersCmdDeps = {
 
   let providers: ConfiguredProvider[];
   try {
-    const file = loadConfigFile(deps.configFile ?? configPath(env));
+    const path = deps.configFile ?? configPath(env);
+    // 旧版明文 apiKey 顺手迁进 keystore（失败不挡列出，见 migratePlaintextKeys）
+    const file = migratePlaintextKeys(path, loadConfigFile(path), { home: kiteHome(env) }).config;
     providers = listConfiguredProviders(file, withStoredKeys(file, env));
   } catch (e) {
     err("配置有问题：" + (e instanceof Error ? e.message : e));

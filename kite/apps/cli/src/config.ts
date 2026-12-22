@@ -284,9 +284,41 @@ export function resolveConfig(file: ConfigFile | undefined, env: NodeJS.ProcessE
     mcpServers: mcp.servers, mcpConfigErrors: [...mcp.errors, ...cr.errors, ...ratioError], commandRules: cr.rules };
 }
 
+/**
+ * 旧版本写进 config.json 的明文 apiKey 自动迁走：启动时存进 keystore（DPAPI/钥匙串/钥匙圈/单独文件），
+ * config.json 里删掉明文、改写 apiKeyEnv 指向它（与界面存 key 同一写法），其余字段原样保留。
+ * 先全部存进 keystore 再改写配置；任一步失败就原样返回旧配置照常启动（明文还在，下次再试），绝不因迁移起不来。
+ * 服务名不合规（含大写/下划线等，界面存 key 也不认）或 key 带空格的条目不迁，留给用户自己处理。
+ * 返回迁移后的配置和这次迁走的服务名（不含 key 本身）。
+ */
+export function migratePlaintextKeys(file: string, cfg: ConfigFile | undefined, ks?: Omit<KeystoreOpts, "home"> & { home?: string }): { config: ConfigFile | undefined; migrated: string[] } {
+  const targets = Object.entries(cfg?.providers ?? {}).filter(([id, e]) =>
+    /^[a-z0-9-]+$/.test(id) && typeof e.apiKey === "string" && e.apiKey.trim() && !/\s/.test(e.apiKey.trim()));
+  if (!cfg || !targets.length) return { config: cfg, migrated: [] };
+  try {
+    for (const [id, e] of targets) putKey({ ...ks, home: ks?.home ?? kiteHome() }, id, e.apiKey!.trim());
+    const providers = { ...cfg.providers };
+    for (const [id, e] of targets) {
+      const { apiKey: _drop, ...rest } = e;
+      void _drop;
+      providers[id] = { ...rest, apiKeyEnv: secretEnvName(id) };
+    }
+    const next: ConfigFile = { ...cfg, providers };
+    mkdirSync(dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n", { mode: 0o600 });
+    renameSync(tmp, file);
+    try { chmodSync(file, 0o600); } catch { /* Windows 上忽略 */ }
+    return { config: next, migrated: targets.map(([id]) => id) };
+  } catch {
+    return { config: cfg, migrated: [] };
+  }
+}
+
 /** 入口用：读文件 + 合并（keystore 里存的 key 先解进一份环境变量副本，不污染 process.env，免得漏给工具子进程） */
 export function resolveFromDisk(env: NodeJS.ProcessEnv = process.env, ks?: Omit<KeystoreOpts, "home"> & { home?: string }): Resolved {
-  const file = loadConfigFile(configPath(env));
+  const path = configPath(env);
+  const file = migratePlaintextKeys(path, loadConfigFile(path), { ...ks, home: ks?.home ?? kiteHome(env) }).config;
   return resolveConfig(file, withStoredKeys(file, env, ks));
 }
 
