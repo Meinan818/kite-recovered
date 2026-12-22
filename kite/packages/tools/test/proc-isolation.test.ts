@@ -68,6 +68,29 @@ test("writableRoots：git worktree 的主 .git 目录也放开；KITE_OS_SANDBOX
   } finally { rmSync(base, { recursive: true, force: true }); }
 });
 
+test("writableRoots：默认放开 ~/.cache 与 ~/.npm（构建缓存）；XDG_CACHE_HOME 优先；没 HOME 不猜；不存在的缓存不放", () => {
+  const base = realpathSync(mkdtempSync(path.join(os.tmpdir(), "kite-cache-")));
+  try {
+    const home = path.join(base, "home"), ws = path.join(base, "ws");
+    mkdirSync(path.join(home, ".cache"), { recursive: true });
+    mkdirSync(path.join(home, ".npm"), { recursive: true });
+    mkdirSync(ws);
+    const roots = writableRoots(ws, { HOME: home });
+    assert.ok(roots.includes(path.join(home, ".cache")) && roots.includes(path.join(home, ".npm")), roots.join(","));
+    // XDG_CACHE_HOME 指到别处时用它，不再放 ~/.cache
+    const xdg = path.join(base, "xdg-cache"); mkdirSync(xdg);
+    const roots2 = writableRoots(ws, { HOME: home, XDG_CACHE_HOME: xdg });
+    assert.ok(roots2.includes(xdg) && !roots2.includes(path.join(home, ".cache")), roots2.join(","));
+    // 自定义 env 没给 HOME：不把真实主目录的缓存偷偷放进来
+    const roots3 = writableRoots(ws, {});
+    assert.ok(!roots3.some((r) => r.endsWith(`${path.sep}.npm`)), roots3.join(","));
+    // 缓存目录不存在就不放（bwrap --bind 不存在的路径会整条命令失败）
+    const emptyHome = path.join(base, "empty"); mkdirSync(emptyHome);
+    const roots4 = writableRoots(ws, { HOME: emptyHome });
+    assert.ok(!roots4.includes(path.join(emptyHome, ".cache")) && !roots4.includes(path.join(emptyHome, ".npm")), roots4.join(","));
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});
+
 test("sandboxCommand：off 档/没有沙箱时原样返回；KITE_OS_SANDBOX=0 关得掉", () => {
   const r = sandboxCommand("/bin/sh", ["-c", "x"], { root: "/w", cwd: "/w", mode: "off" });
   assert.deepEqual(r, { cmd: "/bin/sh", args: ["-c", "x"], kind: "none" });

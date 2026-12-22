@@ -241,12 +241,16 @@ export function linkedGitDir(root: string): string | undefined {
 
 /**
  * 工作区可写档要放开写的目录：工作区本身、worktree 的主 .git、/tmp、$TMPDIR，
- * 外加 KITE_OS_SANDBOX_WRITABLE 里列的（按 PATH 的分隔符：Unix 冒号、Windows 分号，给要写 ~/.cache 之类的人自己加）。真实路径，去重、只留存在的。
+ * 常见构建缓存（$XDG_CACHE_HOME 或 ~/.cache、~/.npm——不放开的话 npm/pip 等构建在沙箱里必失败），
+ * 外加 KITE_OS_SANDBOX_WRITABLE 里列的（按 PATH 的分隔符：Unix 冒号、Windows 分号）。真实路径，去重、只留存在的。
+ * 缓存目录只认 env 里的 HOME/USERPROFILE：调用方传了自定义 env 又没给 HOME 时不猜真实主目录。
  */
 export function writableRoots(root: string, env: NodeJS.ProcessEnv = process.env): string[] {
   const out = new Set<string>();
   const extra = (env["KITE_OS_SANDBOX_WRITABLE"] ?? "").split(path.delimiter).filter(Boolean);
-  for (const p of [root, linkedGitDir(root), "/tmp", env["TMPDIR"], os.tmpdir(), ...extra]) if (p && isDir(p)) out.add(real(p));
+  const home = env["HOME"] || env["USERPROFILE"];
+  const caches = home ? [env["XDG_CACHE_HOME"] || path.join(home, ".cache"), path.join(home, ".npm")] : [];
+  for (const p of [root, linkedGitDir(root), "/tmp", env["TMPDIR"], os.tmpdir(), ...caches, ...extra]) if (p && isDir(p)) out.add(real(p));
   return [...out];
 }
 
@@ -307,8 +311,8 @@ export function kiteIsolation(mode: "read-only" | "workspace-write" | "full-acce
   if (mode === "full-access") return { active: false, kind: "none", label: "无沙箱（完全访问档）" };
   if (mode === "read-only") return { active: false, kind: "none", label: "无 OS 沙箱（只读档：写/执行由 Kite 直接拦下）" };
   const s = osSandboxSupport();
-  if (s.kind === "bwrap") return { active: true, kind: "bwrap", label: s.proc === false ? "bubblewrap 沙箱（工作区外只读；这台机器不让挂 /proc，沙箱里没有 /proc）" : "bubblewrap 沙箱（工作区外只读）" };
-  if (s.kind === "seatbelt") return { active: true, kind: "seatbelt", label: "macOS Seatbelt 沙箱（工作区外只读）" };
+  if (s.kind === "bwrap") return { active: true, kind: "bwrap", label: s.proc === false ? "bubblewrap 沙箱（工作区与缓存目录外只读；这台机器不让挂 /proc，沙箱里没有 /proc）" : "bubblewrap 沙箱（工作区与缓存目录外只读）" };
+  if (s.kind === "seatbelt") return { active: true, kind: "seatbelt", label: "macOS Seatbelt 沙箱（工作区与缓存目录外只读）" };
   if (process.platform === "win32" && jobObjectSupport().ok) {
     return { active: false, kind: "job-object", label: "无沙箱（Windows：只有 Job Object 管住进程树，文件靠命令审批）", hint: "要真隔离可以切到 Codex 引擎（带 Windows 受限令牌沙箱）。" };
   }

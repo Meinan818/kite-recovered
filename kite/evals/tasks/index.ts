@@ -3,5 +3,6 @@ import type { Task } from "../src/types.ts";
 import { basicTasks } from "./basic.ts";
 import { advancedTasks } from "./advanced.ts";
 import { robustTasks } from "./robust.ts";
+import { gitTasks } from "./git.ts";
 
-export const allTasks: Task[] = [...basicTasks, ...advancedTasks, ...robustTasks];
+export const allTasks: Task[] = [...basicTasks, ...advancedTasks, ...robustTasks, ...gitTasks];

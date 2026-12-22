@@ -7,7 +7,7 @@ import path from "node:path";
 import type { Provider, StreamEvent } from "@kite/providers";
 import { ProviderError } from "@kite/providers";
 import type { KiteEvent } from "@kite/protocol";
-import { Kernel, readEventLog, replayTurn, normalizeEvents, describeReplay } from "../src/index.ts";
+import { Kernel, HookEngine, readEventLog, replayTurn, normalizeEvents, describeReplay } from "../src/index.ts";
 
 function scripted(rounds: (StreamEvent[] | (() => never))[]): Provider {
   let i = 0;
@@ -242,4 +242,43 @@ test("恢复的会话接着写同一个日志：回合序号接着编（不从 0
   const log2 = readEventLog(rec.file);
   assert.deepEqual(log2.turns.map((t) => [t.index, t.text]), [[0, "第一句"], [1, "第二句"], [2, "第三句"]]);
   assert.equal(log2.turns[2]!.historyBefore.filter((m) => m.role === "user").length, 2);
+});
+
+test("钩子 + 事件日志 + 回放同时开：钩子补的上下文记进日志，回放原样塞回、请求指纹对上", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "kite-replay-hook-"));
+  const cwd = path.join(root, "work"), home = path.join(root, "home"), logDir = path.join(root, "logs");
+  await fs.mkdir(cwd); await fs.mkdir(home);
+  const NODE = JSON.stringify(process.execPath);
+  const ctxScript = async (name: string, text: string) => {
+    const f = path.join(root, name);
+    await fs.writeFile(f, `process.stdin.resume();process.stdin.on("end",()=>process.stdout.write(JSON.stringify({hookSpecificOutput:{additionalContext:${JSON.stringify(text)}}})))`);
+    return [{ hooks: [{ type: "command", command: `${NODE} ${JSON.stringify(f)}` }] }];
+  };
+  await fs.writeFile(path.join(home, "hooks.json"), JSON.stringify({ hooks: {
+    SessionStart: await ctxScript("ss.mjs", "会话约定：提交前跑测试"),
+    UserPromptSubmit: await ctxScript("ups.mjs", "本句补充：只改 a.txt"),
+    PostToolUse: await ctxScript("post.mjs", "写完记得看 diff"),
+  } }));
+  const rounds: StreamEvent[][] = [
+    [call("c1", "write_file", { path: "a.txt", content: "hello\n" }), usage, done("tool_use")],
+    [{ type: "text", text: "写好了。" }, usage, done("end")],
+  ];
+  const kernel = new Kernel({
+    providers: { fake: scripted(rounds) }, eventLogDir: logDir, checkpoints: false, subagents: false,
+    hooks: (dir) => HookEngine.load(dir, home),
+  });
+  const { sessionId } = (await kernel.handle({ type: "session.create", cwd, model: { provider: "fake", model: "m" }, effort: "high" }))!;
+  await kernel.handle({ type: "session.setPermission", sessionId, mode: "full-auto" });
+  await kernel.handle({ type: "message.send", sessionId, text: "写个文件" });
+  await kernel.idle(sessionId);
+  kernel.flushEventLogs();
+  const log = readEventLog(path.join(logDir, `${sessionId}.jsonl`));
+  // 三处钩子上下文都记下来了（session/prompt 消息 + 附工具结果的行）
+  assert.deepEqual(log.turns[0]!.hookContexts.map((h) => h.where), ["session", "prompt", "tool"]);
+  assert.match((log.turns[0]!.hookContexts[2] as { lines: string[] }).lines[0]!, /PostToolUse 钩子补充.*写完记得看 diff/);
+  // 回放不真跑钩子：靠记录塞回，事件与请求指纹都应一致
+  const w = await freshDir(root, "replay-hook");
+  const res = await replayTurn(log, 0, { cwd: w });
+  assert.ok(res.ok, describeReplay(res));
+  assert.equal(await fs.readFile(path.join(w, "a.txt"), "utf8"), "hello\n");
 });

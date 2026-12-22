@@ -7,7 +7,7 @@ export {
 export { EvidenceTracker, isVerificationCommand, type Verification } from "./evidence.ts";
 export { HISTORY_PAGE, HISTORY_PAGE_MAX, pageOf, historyEvent, recordTurnSummary, turnSummaryOf, type HistoryTurn, type HistoryPage } from "./history.ts";
 export { forkMessages, forkTitleOf, isTurnStartMessage, turnStartIndexes } from "./fork.ts";
-export { runTurn, needsApproval, kindOf, MAX_TOOL_RESULT_CHARS, type TurnDeps, type Draft, type TurnOutcome } from "./agent.ts";
+export { runTurn, needsApproval, kindOf, MAX_TOOL_RESULT_CHARS, type TurnDeps, type Draft, type TurnOutcome, type HookContextRecord, type ReplayHookContext } from "./agent.ts";
 export {
   newGoal, publicGoal, goalStartText, goalContinueText, goalReminderText, judgeGoalTurn,
   GOAL_MAX_REMINDERS, GOAL_MAX_NO_PROGRESS_TURNS, GOAL_MAX_TURNS, STUCK_SAME_ERROR, STUCK_SAME_CALL,

@@ -8,6 +8,7 @@
  *            传输重试通知；模型报错时记错误
  *   approval 用户对审批的回复（allow/always）
  *   event    内核发给前端的每个事件（截图帧除外）
+ *   hook     钩子补进上下文的内容（回放原样塞回，不真跑钩子脚本；钩子的阻断/改写/Stop 续轮不复现，会如实报分歧）
  * 一行一条 JSON，追加写；缓冲到回合结束/审批/256 行时同步落盘，断电最多丢半个回合。
  *
  * 回放（replayTurn）：拿日志里第 N 回合，在给定工作区（应是该回合开始前的状态，例如检查点倒带出来的副本）里
@@ -41,7 +42,7 @@ import { agentTools, SPAWN_AGENT, WAIT_AGENT } from "./subagents.ts";
 import type { PendingDelta } from "./cache.ts";
 import { createDefaultRegistry } from "@kite/tools";
 import type { Effort, KiteEvent, ModelRef, PermissionMode, PlanItem, SandboxMode, SessionMode } from "@kite/protocol";
-import { runTurn, type Draft } from "./agent.ts";
+import { runTurn, type Draft, type HookContextRecord, type ReplayHookContext } from "./agent.ts";
 import { newSession, type Session } from "./session.ts";
 import { isTurnStartMessage } from "./fork.ts";
 
@@ -60,6 +61,8 @@ export type LogRecord =
   /** 结果不能靠重跑复现的工具（spawn_agent / wait_agent）：记下结果，回放按序代答 */
   | { kind: "tool"; name: string; result: ToolResult }
   | { kind: "event"; event: KiteEvent }
+  /** 钩子补进上下文的内容（SessionStart/UserPromptSubmit 上下文、Pre/PostToolUse 附工具结果的行）：回放原样塞回 */
+  | { kind: "hook"; rec: HookContextRecord }
   /** Codex 引擎：app-server 发来的通知 / 服务端请求原文（item/… 完成、审批请求、turn/completed、error；*Delta 不记） */
   | { kind: "codex"; at: number; method: string; params: unknown };
 
@@ -134,6 +137,11 @@ export class EventRecorder {
       settings: settingsOf(this.s), history, contextLimit, ...(this.s.promptCache ? { promptCache: this.s.promptCache } : {}),
       state: stateOf(this.s),
     });
+  }
+
+  /** 钩子补进上下文的内容：记下来，回放时原样塞回（不真跑钩子脚本） */
+  hookContext(rec: HookContextRecord): void {
+    this.write({ kind: "hook", rec: clone(rec) });
   }
 
   /** 包一层模型：原样转发，同时把请求指纹与吐出的流事件记下来 */
@@ -278,6 +286,8 @@ export interface LoggedTurn {
   system?: string;
   /** Codex 引擎：本回合 app-server 的原始通知/请求 */
   codex: { method: string; params: unknown }[];
+  /** 本回合钩子补进上下文的内容（旧日志没有这一项时为空数组） */
+  hookContexts: HookContextRecord[];
 }
 export interface EventLog { sessionId: string; cwd: string; settings: TurnSettings; engine: "kite" | "codex"; turns: LoggedTurn[] }
 
@@ -301,7 +311,7 @@ export function readEventLog(fileOrText: string): EventLog {
       history = r.history.mode === "full" ? clone(r.history.messages) : [...history.slice(0, r.history.from), ...clone(r.history.messages)];
       cur = {
         index: r.index, text: r.text, ...(r.label ? { label: r.label } : {}), settings: r.settings, contextLimit: r.contextLimit,
-        ...(r.promptCache ? { promptCache: r.promptCache } : {}), ...(r.state ? { state: r.state } : {}), historyBefore: clone(history), model: [], approvals: [], tools: [], events: [], codex: [],
+        ...(r.promptCache ? { promptCache: r.promptCache } : {}), ...(r.state ? { state: r.state } : {}), historyBefore: clone(history), model: [], approvals: [], tools: [], events: [], codex: [], hookContexts: [],
       };
       turns.push(cur);
     } else if (!cur) continue;
@@ -313,6 +323,7 @@ export function readEventLog(fileOrText: string): EventLog {
     else if (r.kind === "event") cur.events.push(r.event);
     else if (r.kind === "tool") cur.tools.push(r);
     else if (r.kind === "codex") cur.codex.push({ method: r.method, params: r.params });
+    else if (r.kind === "hook") cur.hookContexts.push(r.rec);
   }
   return { sessionId: head.sessionId, cwd: head.cwd, settings: head.settings, engine: head.engine ?? "kite", turns };
 }
@@ -469,8 +480,14 @@ export async function replayTurn(log: EventLog, turnIndex: number, opts: ReplayO
       queueMicrotask(() => { const p = s.pending.get(e.approvalId); p?.resolve(r?.allow ?? false); });
     }
   };
+  const replayHookContext: ReplayHookContext = {};
+  for (const h of t.hookContexts) {
+    if (h.where === "tool") (replayHookContext.toolLines ??= {})[h.callId] = h.lines.map((l) => l.split(log.cwd).join(opts.cwd));
+    else replayHookContext[h.where] = h.content.split(log.cwd).join(opts.cwd);
+  }
   await runTurn({
     session: s, provider, registry, emit, contextLimit: t.contextLimit,
+    ...(t.hookContexts.length ? { replayHookContext } : {}),
     newId: (p) => `${p}_r${++idN}`,
   }, t.text);
 

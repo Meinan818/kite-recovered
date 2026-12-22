@@ -901,6 +901,7 @@ export class Kernel implements KernelLike {
     const hooks = this.hooksFor(s.cwd);
     return runTurn({
       ...(hooks ? { hooks } : {}),
+      ...(rec ? { onHookContext: (r) => rec.hookContext(r) } : {}),
       ...(this.opts.syntaxCheck === false ? { syntaxCheck: false } : {}),
       session: s, provider, registry, contextLimit,
       ...(this.opts.maxRounds ? { maxRounds: this.opts.maxRounds } : {}),

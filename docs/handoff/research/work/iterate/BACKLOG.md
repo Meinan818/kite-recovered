@@ -39,7 +39,7 @@
 - [已做 12-15 real-1 a4b70d1；2026-12-22 收尾] token 估算区分中日韩/英文（estimateTextTokens；回合内精简的 savedTokens 也按被折文本构成估，用量下调不再 chars/2）
 - [已做，2026-12-22 核对] Codex 引擎侧“未验证提示”和“被质疑先核实”铁律：默认提示词 resources/codex-default-instructions.md 带 Kite 补充铁律，instruction-extras.test 守着；另有验证门 Stop 钩子（R4）
 - [已做 12-15 real-1 187d1df] 思考标题启发式（O2：标题取自复述用户问题的句子）改成“在干什么”
-- [P2·待做] 评测接 CI：mock 回放 27 题 + 空模型 0 题（已在 npm test 里）；多轮 runner 已做（2026-12-22：Task.followUps + ctx.answers，新增 challenged-recheck 题，题库 28 题）
+- [P2·待做] 评测接 CI：mock 回放 30 题 + 空模型 0 题（已在 npm test 里）；多轮 runner 已做（2026-12-22：Task.followUps + ctx.answers，challenged-recheck 题；同日加 git 操作 2 题，题库 30 题）
 - [已做 12-14] 评测集 20→27 题，新增可靠性类（如实汇报失败/不听文件里的指令/不编造）+ 天枢同款形态，9 个反例；真模型跑分在 model-test-queue
 - [已做 12-14 01:50·R1 大半] 评测 --trials k + pass@1/pass@k/pass^k + 回归/能力分套 + --baseline 对比 + --transcripts + blocked 三态 + 额度用完即停 + openrouter(:free 保险)；+10 测试。未做：--engine codex、恢复场景题（计划第 3 层）、provider 一致性脚本（第 2 层）、r1 剩 6 题改写（第 1 层）
 - [研究·12-14·P1] R2 压缩升级：结构化摘要小节+已有摘要增量更新+用户原话保留（Codex ≤20k token）+超限 0.85/0.7/0.5/0.35 逐级收缩（OpenCode compaction.ts，MIT）；与上面“原文存档/单回合总结”合并推进；需真模型
@@ -52,7 +52,7 @@
 ## 研究
 - [半做 12-15 Aider、OpenCode 侧已读：research/aider-history.md、opencode-compaction.md（路径 packages/core/src/session/compaction.ts）；Claude Code 压缩侧已读 12-15：research/claude-code-compaction.md；权限分级对比仍待做] 上下文压缩与恢复：天枢侧已读完写入 research/context-and-recovery.md；OpenCode/Claude Code/Aider 侧、权限分级对比仍待做
 - [半做 12-14 02:50] 天枢 src：收敛检测已读完（research/convergence-detector.md）；剩 工具失败自恢复、prompts/ 目录
-- [P2·待做] SWE-bench/Terminal-Bench 轻量任务形态，继续扩评测题（多语言、git 操作、大仓库检索）
+- [部分已做 2026-12-22] 扩评测题：新增 git 操作类 2 题（选择性提交不带 .env、.gitignore 忽略 node_modules/.env 后全提交，判定直接问 git ls-files/log），题库 28→30 题、12 类。剩多语言、大仓库检索题
 ## safe-1（12-14，分支 safe-1，未合 real-1）
 - [已做] 危险命令强制审批（任何档位含 full-access）、包装层看穿、灾难清单补 Windows 磁盘/环境变量形态
 - [已做] 写工作区外需批准（批准后只放行那几个路径；写系统目录标危险）
@@ -67,7 +67,7 @@
 - [P1·待做 safe-1] Codex 引擎 elevated 档（专用沙箱账户，挡读敏感目录、可做网络规则）：设置页“加强沙箱”按钮 → windowsSandbox/setupStart {mode:"elevated"}（会弹一次 UAC），完成后写 [windows] sandbox="elevated"；等用户拍板（QUESTIONS）
 - [已做 2026-12-22 8dbbba9] 桌面端显示 isolation：store 收字段，「会话状态」面板「实际隔离」一行如实显示，未上报明说
 - [P2·待做 safe-1] 自研引擎 Windows 低完整性/受限令牌：要 koffi 调 CreateProcessAsUserW + CreatePipe 自己接管 stdio，Node 的 spawn 做不到；工作量大，先不做（QUESTIONS 里问了）
-- [P2·待做 safe-1] 自研引擎 bwrap 下写 ~/.cache、~/.npm 的构建会失败（已在工具结果里注明是沙箱拦的）；可考虑默认放开常见缓存目录或做“失败后请求出沙箱重跑”（Codex 的做法）
+- [已做 2026-12-22] 自研引擎沙箱默认放开构建缓存：writableRoots 加 $XDG_CACHE_HOME 或 ~/.cache、~/.npm（只放存在的、只认 env HOME；bwrap/Seatbelt 共用，隔离标签改“工作区与缓存目录外只读”）。剩“失败后请求出沙箱重跑”（Codex 的做法）未做
 - [P2·新发现 safe-1] Job Object 有一个理论窗口：Node 的 spawn 不能挂起创建，进程起来到放进 Job 之间几十微秒内生出的子进程不在 Job 里（cmd.exe 解析命令要毫秒级，实测碰不到）
 - [P1·合并注意 safe-1↔hooks-1] 两边都改了 tools/src/builtin/shell.ts、exec-session.ts 的杀进程：hooks-1 加了 kill-tree.ts killProcessTree（等 taskkill 退出），safe-1 加了 proc-isolation.ts attachJob/terminate。合并时 killProcessTree 应先 job.terminate() 再 taskkill 兜底；shell.ts 里 safe-1 的改动是：sandboxCommand 包命令、attachJob、kill 先 terminate、exit 后 1s 清残留、沙箱写保护提示
 - [已做 12-14 第二批] 危险清单降误报：整条命令都是不执行参数的命令（echo/grep/rg/findstr/git commit -m…）时引号文字当数据；有命令替换/转义引号/管道给执行器等一律照旧严判；灾难原文只在数据引号里降成危险（仍要点头）
@@ -87,7 +87,7 @@
 - [P1·待做·研究12-14 02:20] 合并 feat-1/look-1/safe-1/hooks-1 到 real-1 前，逐个做“生产装配可达”检查（prune、exec-policy、hooks 从入口能触发）；见 research/tianshu-d3-lessons.md
 - [P1·新发现 12-14 int-1 第 2 轮] 钩子 updatedInput 改写参数后，hooks-1 原来只复检 block、不重算危险标记/forceAsk/工作区外放行路径/前缀规则——把安全命令改写成 git push --force 会不弹红卡。int-1 合并时已修（改写后重算 sandboxDecision + 重判 deny，端到端测试 2 覆盖）；hooks-1 分支本身没改，如果 hooks-1 单独合 master 要带上这个修
 - [已做 12-15 int-1 第 3 轮] safe-1 新 HEAD 合进 int-1（远端 ca28e87 = 本地 623323a，含 OS 级沙箱 + 先提交推送的 worldWritableWarning 遗留改动）：shell.ts kill 先 job.terminate 再 killProcessTree 等 taskkill 兜底、3 秒不 close 关管道关 Job；exec-session 自动合；codex-connect/kernel 同带 verifyStateDir + isolation。另合 real-1 187d1df（=3557da5）。int-1 远端 f0ece65（e193296 Windows CI 红一次，修了 Job 建晚的问题；test 作业绿，打包作业没分到 runner）。状态 work/int-1/STATE.md
-- [P2·待做 12-14 int-1] 没覆盖：钩子 + 事件日志录制 + kite replay 同时开（钩子补的上下文能否原样回放）；Codex 引擎 commandRules(kite.rules) × 钩子同时生效的端到端；Electron 入口端到端
+- [部分已做 2026-12-22] 钩子 + 事件日志 + 回放同时开：钩子补的上下文（SessionStart/UserPromptSubmit 消息、Pre/PostToolUse 附工具结果的行）记成 hook 记录，回放原样塞回不真跑脚本，组合测试覆盖（请求指纹对上）。仍没覆盖：钩子阻断/updatedInput 改写/Stop 续轮/钩子 notice 事件的回放复现（会如实报分歧）；Codex 引擎 commandRules(kite.rules) × 钩子同时生效的端到端；Electron 入口端到端
 
 - [部分已做] 压缩后附最近动过的≤5个文件路径（compact.ts recentFilePaths）；压缩后提醒仍在跑的后台命令/子agent + SessionStart 钩子 source=compact（2026-12-22 自动/手动压缩都接，compact-manual.test 覆盖）；压缩阈值进配置（2026-12-22：config compactRatio / KITE_COMPACT_RATIO，0.5–0.95，桌面/终端/serve 全接）
 

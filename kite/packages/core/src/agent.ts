@@ -72,6 +72,13 @@ export interface TurnDeps {
    * 用户改了 hooks.json 下一回合就生效。
    */
   hooks?: HookEngine;
+  /**
+   * 钩子补进上下文的内容（事件日志记录用，内核注入）：SessionStart/UserPromptSubmit 的上下文消息、
+   * Pre/PostToolUse 附在工具结果后的行。回放时靠它原样复现（见 replayHookContext），不记则回放请求对不上。
+   */
+  onHookContext?: (rec: HookContextRecord) => void;
+  /** 回放专用：把当时钩子补的上下文原样塞回去（回放不真跑钩子脚本）；与 hooks 互斥，给了 hooks 就不看它 */
+  replayHookContext?: ReplayHookContext;
   /** 编辑类工具写入后做快速语法检查（TS/JS/JSON/Python），错误附在工具结果后；默认开，false 关 */
   syntaxCheck?: boolean;
   /**
@@ -82,6 +89,18 @@ export interface TurnDeps {
   /** 仍在跑的后台任务清单（后台命令/子 agent，内核注入）：压缩成功后附进历史提醒模型，别忘了它们 */
   backgroundTasks?: () => string[];
   newId(prefix: string): string;
+}
+
+/** 钩子补进上下文的一份记录（content/lines 都是当时实际进历史/工具结果的原文） */
+export type HookContextRecord =
+  | { where: "session" | "prompt"; content: string }
+  | { where: "tool"; callId: string; lines: string[] };
+
+/** 回放时要塞回去的钩子上下文（session 在用户原话前、prompt 在其后、toolLines 按 callId 附工具结果后） */
+export interface ReplayHookContext {
+  session?: string;
+  prompt?: string;
+  toolLines?: Record<string, string[]>;
 }
 
 /** Stop 钩子单回合最多续几轮：脚本该看 stop_hook_active 自己放行，这里再兜一道防死循环 */
@@ -204,7 +223,11 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
       for (const e of deps.hooks.set.errors) emit({ type: "notice", level: "error", text: `钩子配置有误（已跳过）：${e}` });
       const source = s.forkedFrom ? "fork" : s.messages.some(isTurnStartMessage) ? "resume" : "startup";
       const agg = await runHooks(deps, "SessionStart", { ...hookCommon(deps, turnId), source }, { matchValue: source, signal: abort.signal });
-      if (agg?.context) s.messages.push({ role: "user", content: hookContextMessage("SessionStart", agg.context) });
+      if (agg?.context) {
+        const content = hookContextMessage("SessionStart", agg.context);
+        s.messages.push({ role: "user", content });
+        deps.onHookContext?.({ where: "session", content });
+      }
     }
     // UserPromptSubmit：可拦下这句话（不进历史、不发模型），也可补上下文
     const agg = await runHooks(deps, "UserPromptSubmit", { ...hookCommon(deps, turnId), prompt: text }, { signal: abort.signal });
@@ -215,8 +238,18 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
       return { kind: "error", error: why, ...stats };
     }
     s.messages.push({ role: "user", content: text, ...(images?.length ? { images } : {}) });
-    if (agg?.context) s.messages.push({ role: "user", content: hookContextMessage("UserPromptSubmit", agg.context) });
-  } else s.messages.push({ role: "user", content: text, ...(images?.length ? { images } : {}) });
+    if (agg?.context) {
+      const content = hookContextMessage("UserPromptSubmit", agg.context);
+      s.messages.push({ role: "user", content });
+      deps.onHookContext?.({ where: "prompt", content });
+    }
+  } else {
+    // 回放：钩子上下文按记录原样塞回（位置与当时一致：session 在原话前、prompt 在其后）
+    const rc = deps.replayHookContext;
+    if (rc?.session) s.messages.push({ role: "user", content: rc.session });
+    s.messages.push({ role: "user", content: text, ...(images?.length ? { images } : {}) });
+    if (rc?.prompt) s.messages.push({ role: "user", content: rc.prompt });
+  }
 
   try {
     // 压缩（历史重写）只在用户回合边界做，回合内绝不重写历史（天枢纪律）：
@@ -814,16 +847,23 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal, 
         if (report) extra.push(report);
       } catch { /* 检查器自己出事不影响工具结果 */ }
     }
-    if (preHookContext) extra.push(`[PreToolUse 钩子补充] ${preHookContext}`);
+    const hookLines: string[] = [];
+    if (preHookContext) hookLines.push(`[PreToolUse 钩子补充] ${preHookContext}`);
     if (tool && deps.hooks) {
       const agg = await runHooks(deps, "PostToolUse", {
         ...hookCommon(deps, turnId), tool_name: hookToolName(call.name), kite_tool_name: call.name, tool_use_id: call.id,
         tool_input: hookToolInput(args), tool_response: clipMiddle(res.content, 20_000, "工具输出"),
         is_error: !!res.isError, ...(res.exitCode !== undefined ? { exit_code: res.exitCode } : {}),
       }, { matchValue: call.name, aliases: TOOL_ALIASES[call.name] ?? [], signal });
-      if (agg?.block) extra.push(`[PostToolUse 钩子反馈，请先处理] ${agg.block}`);
-      if (agg?.stop) extra.push(`[PostToolUse 钩子要求停下] ${agg.stop}`);
-      if (agg?.context) extra.push(`[PostToolUse 钩子补充] ${agg.context}`);
+      if (agg?.block) hookLines.push(`[PostToolUse 钩子反馈，请先处理] ${agg.block}`);
+      if (agg?.stop) hookLines.push(`[PostToolUse 钩子要求停下] ${agg.stop}`);
+      if (agg?.context) hookLines.push(`[PostToolUse 钩子补充] ${agg.context}`);
+    }
+    // 回放：当时钩子附的行按 callId 原样塞回（排在语法检查等 extra 之后，与当时顺序一致）
+    if (!deps.hooks) hookLines.push(...(deps.replayHookContext?.toolLines?.[call.id] ?? []));
+    if (hookLines.length) {
+      extra.push(...hookLines);
+      if (deps.hooks) deps.onHookContext?.({ where: "tool", callId: call.id, lines: hookLines });
     }
     if (extra.length) res.content = `${res.content}\n\n${extra.join("\n\n")}`;
   }
