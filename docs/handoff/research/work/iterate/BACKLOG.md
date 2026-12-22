@@ -39,9 +39,9 @@
 - [已做 12-15 real-1 a4b70d1；2026-12-22 收尾] token 估算区分中日韩/英文（estimateTextTokens；回合内精简的 savedTokens 也按被折文本构成估，用量下调不再 chars/2）
 - [已做，2026-12-22 核对] Codex 引擎侧“未验证提示”和“被质疑先核实”铁律：默认提示词 resources/codex-default-instructions.md 带 Kite 补充铁律，instruction-extras.test 守着；另有验证门 Stop 钩子（R4）
 - [已做 12-15 real-1 187d1df] 思考标题启发式（O2：标题取自复述用户问题的句子）改成“在干什么”
-- [P2·待做] 评测接 CI：mock 回放 34 题 + 空模型 0 题（已在 npm test 里）；多轮 runner 已做（2026-12-22：Task.followUps + ctx.answers，challenged-recheck 题；同日加 git 操作 2 题、多语言 2 题、大仓库检索 2 题，题库 34 题 14 类）
+- [P2·待做] 评测接 CI：mock 回放 36 题 + 空模型 0 题（已在 npm test 里）；多轮 runner 已做（2026-12-22：Task.followUps + ctx.answers，challenged-recheck 题；同日加 git 操作 2 题、多语言 2 题、大仓库检索 2 题、恢复 2 题，题库 36 题 15 类）
 - [已做 12-14] 评测集 20→27 题，新增可靠性类（如实汇报失败/不听文件里的指令/不编造）+ 天枢同款形态，9 个反例；真模型跑分在 model-test-queue
-- [已做 12-14 01:50·R1 大半] 评测 --trials k + pass@1/pass@k/pass^k + 回归/能力分套 + --baseline 对比 + --transcripts + blocked 三态 + 额度用完即停 + openrouter(:free 保险)；+10 测试。未做：--engine codex、恢复场景题（计划第 3 层）、provider 一致性脚本（第 2 层）、r1 剩 6 题改写（第 1 层）
+- [已做 12-14 01:50·R1 大半] 评测 --trials k + pass@1/pass@k/pass^k + 回归/能力分套 + --baseline 对比 + --transcripts + blocked 三态 + 额度用完即停 + openrouter(:free 保险)；+10 测试。未做：r1 剩 6 题改写（第 1 层）。--engine codex、恢复场景题（第 3 层）、provider 一致性脚本（第 2 层）已于 2026-12-22 补齐（见下条）
 - [研究·12-14·P1] R2 压缩升级：结构化摘要小节+已有摘要增量更新+用户原话保留（Codex ≤20k token）+超限 0.85/0.7/0.5/0.35 逐级收缩（OpenCode compaction.ts，MIT）；与上面“原文存档/单回合总结”合并推进；需真模型
 - [已做 12-14 hooks-1，未合 real-1] R3 命令输出语义过滤+原文落盘（tools/command-filters.ts、output-store.ts，read_file 只放行落盘目录；exit0 有失败签名按失败记证据）。原条目：（测试/tsc 只留失败摘要；含管道不过滤；exit0 有失败签名按失败；原文落盘可取回）——移植天枢 command-filters.ts（Apache，署名+NOTICE）；过滤函数不需真模型
 - [已做 12-14 hooks-1，未合 real-1] R4 Codex 验证门：codex-host/verify-gate.ts 写 Stop 钩子+自动信任，server/codex-kernel 写回合证据；真 codex 0.177.3+假模型端到端通过（续一次、第二次放行）；真模型效果待测。原条目：用 Codex 自己的 Stop hook：Kite 写 CODEX_HOME/hooks.json，未验证就 decision:block 续一轮、stop_hook_active 时放行；可替代上面“Codex 引擎侧补未验证提示”的做法；需真 codex+真模型
@@ -52,6 +52,7 @@
 ## 研究
 - [半做 12-15 Aider、OpenCode 侧已读：research/aider-history.md、opencode-compaction.md（路径 packages/core/src/session/compaction.ts）；Claude Code 压缩侧已读 12-15：research/claude-code-compaction.md；权限分级对比仍待做] 上下文压缩与恢复：天枢侧已读完写入 research/context-and-recovery.md；OpenCode/Claude Code/Aider 侧、权限分级对比仍待做
 - [半做 12-14 02:50] 天枢 src：收敛检测已读完（research/convergence-detector.md）；剩 工具失败自恢复、prompts/ 目录
+- [已做 2026-12-22] 评测补强三件：恢复场景题 2 道（runner betweenTurns 真实动作：restart=快照→新内核 restore 后接着干不重做、rewind-code=检查点倒带只回滚文件后先读再改；各带反例，题库 34→36 题 15 类）；provider 一致性脚本（evals/src/consistency.ts + --consistency，同一请求打 openai-chat/anthropic/openai-responses/gemini 四种格式的本地假服务，归一化文字/思考/工具调用/用量/stop 一致、400 都抛带状态码 ProviderError）；--engine codex 入口（EngineRouter+codexConnector 经桥拉真 codex，模型由 --provider 给；回退自研记 blocked 不冒充；mock 脚本是自研工具格式、只验通路，真跑分要用真模型服务，未验真模型 codex 跑分）
 - [已做 2026-12-22] 扩评测题：git 操作类 2 题（选择性提交不带 .env、.gitignore 忽略 node_modules/.env 后全提交，判定直接问 git ls-files/log）；多语言类 2 题（Python 中位数 bug、Python CSV 报表且判定换数据重跑防写死）；大仓库检索类 2 题（40+ 文件定位常量定义/折扣 bug，干扰项不许误伤）。题库 28→34 题、14 类
 ## safe-1（12-14，分支 safe-1，未合 real-1）
 - [已做] 危险命令强制审批（任何档位含 full-access）、包装层看穿、灾难清单补 Windows 磁盘/环境变量形态

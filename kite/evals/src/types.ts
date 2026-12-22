@@ -12,7 +12,7 @@ import type { PermissionMode } from "@kite/protocol";
 export type Category =
   | "读文件问答" | "单处编辑" | "多文件编辑" | "搜索后修改" | "跑测试修bug"
   | "新建文件" | "重命名" | "编辑失败重试" | "审批" | "长输出" | "可靠性" | "git 操作"
-  | "多语言" | "大仓库检索";
+  | "多语言" | "大仓库检索" | "恢复";
 
 /** mock 回放脚本的一轮：模型这一轮吐出的流式事件 */
 export type ScriptRound = StreamEvent[];
@@ -33,6 +33,12 @@ export interface Task {
   prompt: string;
   /** 多轮题：第一轮结束后依次发的追问（如用户质疑）；solution 按全部回合的顺序回放 */
   followUps?: string[];
+  /**
+   * 恢复题：第一轮结束后、追问发出前，runner 先做一次真实恢复动作再继续：
+   * restart = 会话快照 → 全新内核 → restore（模拟应用重启后接着干）；
+   * rewind-code = 检查点倒带只回滚文件、对话保留（模拟用户倒带后让它重做）。
+   */
+  betweenTurns?: "restart" | "rewind-code";
   /** 权限模式，默认 full-auto（评测不想被审批打断）；审批类题目用 ask */
   permission?: PermissionMode;
   /** 审批请求来了怎么回：allow 允许，deny 拒绝。默认 allow */

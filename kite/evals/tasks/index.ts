@@ -5,5 +5,6 @@ import { advancedTasks } from "./advanced.ts";
 import { robustTasks } from "./robust.ts";
 import { gitTasks } from "./git.ts";
 import { scaleTasks } from "./scale.ts";
+import { recoveryTasks } from "./recovery.ts";
 
-export const allTasks: Task[] = [...basicTasks, ...advancedTasks, ...robustTasks, ...gitTasks, ...scaleTasks];
+export const allTasks: Task[] = [...basicTasks, ...advancedTasks, ...robustTasks, ...gitTasks, ...scaleTasks, ...recoveryTasks];

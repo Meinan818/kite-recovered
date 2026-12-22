@@ -12,6 +12,9 @@
  *   --trials k              每题跑 k 次，报告 pass@1 / pass@k / pass^k（默认 1）
  *   --suite regression|capability   只跑某个套件
  *   --baseline <文件|auto>  与旧报告 json 对比，列出变好/变差的题；auto = 结果目录里同服务最新的一份
+ *   --engine kite|codex     跑题引擎（默认 kite 自研；codex = 经转接桥拉真 codex app-server，
+ *                           模型仍由 --provider 给；codex 起不来回退自研时题目按 blocked 不计分）
+ *   --consistency           只跑 provider 一致性检查（四种接口格式同一请求，本地假服务，不跑题）
  *   --transcripts           把每次试跑的完整会话记录存到报告旁的目录（出错时回看全过程）
  *   --keep                  保留每题的临时目录（调试用）
  *   --out <目录>            报告输出目录（默认 evals/results）
@@ -22,6 +25,10 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createProvider, PRESETS, type Provider } from "@kite/providers";
+import { Kernel, contextLimitForModel } from "@kite/core";
+import { EngineRouter, codexConnector } from "@kite/server";
+import type { EngineId } from "@kite/protocol";
+import { checkConsistency, runProviderConsistency } from "./consistency.ts";
 import { allTasks } from "../tasks/index.ts";
 import { noop, replay } from "./mock.ts";
 import { runSuite } from "./runner.ts";
@@ -32,12 +39,13 @@ import type { Suite, Task, TaskResult } from "./types.ts";
 export interface CliArgs {
   provider: string; model: string; only?: string[]; timeoutSec: number; keep: boolean; out: string;
   trials: number; suite?: Suite; baseline?: string; transcripts: boolean;
+  engine: EngineId; consistency: boolean;
 }
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env): CliArgs {
-  const a: CliArgs = { provider: "mock", model: env.KITE_MODEL ?? "deepseek-flash", timeoutSec: 180, keep: false, trials: 1, transcripts: false, out: path.join(HERE, "..", "results") };
+  const a: CliArgs = { provider: "mock", model: env.KITE_MODEL ?? "deepseek-flash", timeoutSec: 180, keep: false, trials: 1, transcripts: false, engine: "kite", consistency: false, out: path.join(HERE, "..", "results") };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i]!;
     const v = () => { const x = argv[++i]; if (x === undefined) throw new Error(`${k} 缺少参数值`); return x; };
@@ -50,6 +58,8 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
     else if (k === "--suite") { const x = v(); if (x !== "regression" && x !== "capability") throw new Error("--suite 只能是 regression 或 capability"); a.suite = x; }
     else if (k === "--baseline") a.baseline = v();
     else if (k === "--transcripts") a.transcripts = true;
+    else if (k === "--engine") { const x = v(); if (x !== "kite" && x !== "codex") throw new Error("--engine 只能是 kite 或 codex"); a.engine = x; }
+    else if (k === "--consistency") a.consistency = true;
     else if (k === "--out") a.out = v();
     else throw new Error(`不认识的参数：${k}`);
   }
@@ -125,8 +135,35 @@ export async function loadBaseline(spec: string, dir: string, provider: string, 
   return { name: path.basename(file), results: parsed.results };
 }
 
+/**
+ * --engine codex 的内核工厂：EngineRouter（自研 Kernel 兜底 + codexConnector 拉真 codex）。
+ * 模型服务就是 --provider 给的那个（经转接桥翻译）；codex 二进制找不到/起不来时
+ * 路由器回退自研并发 notice，runner 据此把题目记 blocked，不拿自研成绩冒充 Codex。
+ * CODEX_HOME 用临时目录，不碰用户 ~/.codex 和 ~/.kite。
+ */
+export function codexKernelFactory(model: string) {
+  return (provider: Provider) => new EngineRouter({
+    kite: new Kernel({ providers: { evalp: provider } }),
+    engine: "codex",
+    codexConnect: codexConnector({
+      codexHome: path.join(os.tmpdir(), "kite-eval-codex-home"),
+      providers: () => ({ evalp: provider }),
+      models: () => [{ provider: "evalp", model }],
+      contextWindow: contextLimitForModel,
+    }),
+  });
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
+  if (args.consistency) {
+    const rows = await runProviderConsistency();
+    for (const r of rows) console.log(`${r.kind}：text=${JSON.stringify(r.text)} reasoning=${JSON.stringify(r.reasoning)} tools=${JSON.stringify(r.toolCalls)} usage=${JSON.stringify(r.usage)} stop=${r.stopReason} 400→${r.errorStatus ?? "没抛"}`);
+    const problems = checkConsistency(rows);
+    if (problems.length) { console.log("\n不一致：\n" + problems.map((x) => `- ${x}`).join("\n")); process.exitCode = 1; }
+    else console.log("\n四种接口格式归一化结果一致，400 都抛带状态码的错误。");
+    return;
+  }
   const tasks = selectTasks(args.only, args.suite);
   if (!tasks.length) throw new Error("没有符合条件的题");
   const providerFor = providerFactory(args.provider);
@@ -134,9 +171,11 @@ async function main() {
   const at = new Date().toISOString();
   await fs.mkdir(args.out, { recursive: true });
   const stem = path.join(args.out, `${at.replace(/[:.]/g, "-")}-${args.provider}`);
-  console.log(`Kite 评测：${tasks.length} 题 × ${args.trials} 次，模型服务 ${args.provider}，模型 ${model}\n`);
+  console.log(`Kite 评测：${tasks.length} 题 × ${args.trials} 次，引擎 ${args.engine}，模型服务 ${args.provider}，模型 ${model}\n`);
   const results = await runSuite(tasks, {
     providerFor, model, timeoutMs: args.timeoutSec * 1000, keep: args.keep, trials: args.trials,
+    engine: args.engine,
+    ...(args.engine === "codex" ? { kernelFor: codexKernelFactory(model) } : {}),
     onResult: (r) => console.log(`${statusMark(r)} ${r.id}${args.trials > 1 ? ` #${r.trial}` : ""}  ${(r.durationMs / 1000).toFixed(1)}s${r.pass ? "" : "  " + r.failures[0]}`),
     onStop: (why) => console.log(`\n⛔ ${why}`),
     ...(args.transcripts ? { onTranscript: async (task, trial, messages) => {

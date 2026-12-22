@@ -6,14 +6,29 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { Kernel } from "@kite/core";
+import { Kernel, type SessionSnapshot } from "@kite/core";
 import type { Provider, ChatRequest, StreamEvent, ChatMessage } from "@kite/providers";
-import type { KiteEvent } from "@kite/protocol";
+import type { CheckpointInfo, Command, EngineId, KiteEvent } from "@kite/protocol";
 import { createAssert } from "./assert.ts";
 import { isBlockedError, isQuotaError } from "./trials.ts";
 import type { ApprovalRecord, CallRecord, CheckContext, Task, TaskResult } from "./types.ts";
 
+/** runner 需要的内核接口：自研 Kernel 天然满足，--engine codex 时是 EngineRouter（同形状） */
+export interface EvalKernel {
+  handle(cmd: Command): Promise<{ sessionId: string } | undefined>;
+  subscribe(fn: (e: KiteEvent) => void): () => void;
+  idle(sessionId: string): Promise<void>;
+  snapshot(sessionId: string): SessionSnapshot;
+  restore(snap: SessionSnapshot): { sessionId: string; existed?: boolean };
+  /** 关掉引擎子进程（EngineRouter 有；自研 Kernel 没有，不用关） */
+  close?(): Promise<void>;
+}
+
 export interface RunOptions {
+  /** 跑题的引擎：kite 自研（默认）/ codex（须同时给 kernelFor 造 EngineRouter） */
+  engine?: EngineId;
+  /** 自定义内核工厂（--engine codex 用）；不给 = 自研 Kernel。provider 是已套计数的那个 */
+  kernelFor?(provider: Provider): EvalKernel;
   /** 给每道题造一个模型服务（mock 按题回放，真实服务可以每题共用一个） */
   providerFor(task: Task): Provider;
   /** 模型名（传给 provider） */
@@ -81,7 +96,11 @@ export async function materialize(task: Task): Promise<string> {
 export async function runTask(task: Task, opts: RunOptions): Promise<TaskResult> {
   const cwd = await materialize(task);
   const { provider, stats } = counting(opts.providerFor(task));
-  const kernel = new Kernel({ providers: { evalp: provider } });
+  const makeKernel = (): EvalKernel => opts.kernelFor ? opts.kernelFor(provider) : new Kernel({ providers: { evalp: provider } });
+  let kernel = makeKernel();
+  const kernels: EvalKernel[] = [kernel];
+  const notices: string[] = [];
+  let checkpoints: CheckpointInfo[] = [];
   const approvals: ApprovalRecord[] = [];
   let answer = "";
   const answers: string[] = [];
@@ -92,7 +111,9 @@ export async function runTask(task: Task, opts: RunOptions): Promise<TaskResult>
 
   // sessionId 要等 session.create 返回才知道；先占位，审批回复时用
   let sessionId = "";
-  kernel.subscribe((e: KiteEvent) => {
+  const onEvent = (e: KiteEvent) => {
+    if (e.type === "notice") notices.push(e.text);
+    else if (e.type === "checkpoints.updated") checkpoints = e.checkpoints;
     if (e.type === "answer.delta") { answer += e.text; turnAnswer += e.text; }
     else if (e.type === "approval.request") {
       approvals.push({ description: e.description, ...(e.command ? { command: e.command } : {}), allowed: policy === "allow" });
@@ -103,18 +124,34 @@ export async function runTask(task: Task, opts: RunOptions): Promise<TaskResult>
       finish = e.reason;
       if (e.error) error = e.error;
     }
-  });
+  };
+  kernel.subscribe(onEvent);
 
   const t0 = Date.now();
-  const created = await kernel.handle({ type: "session.create", cwd, model: { provider: "evalp", model: opts.model }, effort: "high" });
+  const created = await kernel.handle({ type: "session.create", cwd, model: { provider: "evalp", model: opts.model }, effort: "high", ...(opts.engine ? { engine: opts.engine } : {}) });
   sessionId = created!.sessionId;
   await kernel.handle({ type: "session.setPermission", sessionId, mode: task.permission ?? "full-auto" });
   // 多轮题：prompt + followUps 依次发，每轮等它结束再发下一句；总超时不变
   const timeoutMs = opts.timeoutMs ?? 180_000;
   let timedOut = false;
   const deadline = Date.now() + timeoutMs;
-  for (const text of [task.prompt, ...(task.followUps ?? [])]) {
-    await kernel.handle({ type: "message.send", sessionId, text });
+  const texts = [task.prompt, ...(task.followUps ?? [])];
+  for (let turn = 0; turn < texts.length; turn++) {
+    if (turn === 1 && task.betweenTurns === "restart") {
+      // 模拟应用重启：快照 → 全新内核 → restore，追问在恢复后的会话里继续
+      const snap = kernel.snapshot(sessionId);
+      kernel = makeKernel();
+      kernels.push(kernel);
+      kernel.subscribe(onEvent);
+      sessionId = kernel.restore(snap).sessionId;
+    } else if (turn === 1 && task.betweenTurns === "rewind-code") {
+      // 模拟用户倒带：只回滚文件到第一轮开始前，对话保留
+      await kernel.handle({ type: "checkpoint.list", sessionId });
+      const target = [...checkpoints].reverse().find((c) => c.kind === "turn" && c.status !== "skipped");
+      if (!target) throw new Error("恢复题：没有可倒带的回合检查点");
+      await kernel.handle({ type: "checkpoint.rewind", sessionId, checkpointId: target.id, mode: "code" });
+    }
+    await kernel.handle({ type: "message.send", sessionId, text: texts[turn]! });
     let timer: NodeJS.Timeout | undefined;
     await Promise.race([
       kernel.idle(sessionId),
@@ -130,7 +167,9 @@ export async function runTask(task: Task, opts: RunOptions): Promise<TaskResult>
   }
   const durationMs = Date.now() - t0;
 
-  const history = kernel.history(sessionId);
+  const history = kernel.snapshot(sessionId).messages;
+  // codex 引擎有子进程，不关 CLI 退不出去；关失败不影响判分
+  for (const k of kernels) await k.close?.().catch(() => {});
   const calls = pairCalls(history);
   const ctx: CheckContext = { cwd, answer, answers, calls, approvals, finish, initial: task.files };
   const { t, failures } = createAssert(ctx);
@@ -144,7 +183,10 @@ export async function runTask(task: Task, opts: RunOptions): Promise<TaskResult>
 
   if (!opts.keep) await fs.rm(cwd, { recursive: true, force: true });
 
-  const blocked = finish === "error" && isBlockedError(error);
+  // --engine codex 时 Codex 没起来会回退自研引擎：那测的不是 Codex，按 blocked 不计分，不冒充
+  const fellBack = opts.engine === "codex" && notices.some((n) => n.includes("改用 Kite 自研引擎"));
+  if (fellBack) failures.unshift(`Codex 引擎没能启动、已回退自研引擎，本题不计分：${notices.find((n) => n.includes("改用 Kite 自研引擎"))}`);
+  const blocked = fellBack || (finish === "error" && isBlockedError(error));
   const trial = opts.trial ?? 1;
   await opts.onTranscript?.(task, trial, history);
   const result: TaskResult = {

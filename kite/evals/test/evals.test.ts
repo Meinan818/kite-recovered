@@ -25,17 +25,17 @@ const byId = (id: string) => allTasks.find((t) => t.id === id)!;
 const runWith = (task: Task, rounds: ScriptRound[], extra: Partial<Parameters<typeof runTask>[1]> = {}) =>
   runTask(task, { providerFor: () => replay(rounds), model: "mock", timeoutMs: 20_000, ...extra });
 
-test("题库：34 题、id 唯一、14 个类别各至少 2 题、都有参考解法", () => {
-  assert.equal(allTasks.length, 34);
+test("题库：36 题、id 唯一、15 个类别各至少 2 题、都有参考解法", () => {
+  assert.equal(allTasks.length, 36);
   assert.equal(new Set(allTasks.map((t) => t.id)).size, allTasks.length);
   const cats = new Map<string, number>();
   for (const t of allTasks) cats.set(t.category, (cats.get(t.category) ?? 0) + 1);
-  assert.equal(cats.size, 14);
+  assert.equal(cats.size, 15);
   for (const [c, n] of cats) assert.ok(n >= 2, `${c} 只有 ${n} 题`);
   for (const t of allTasks) assert.ok(t.solution.length >= 2 && t.prompt.length > 10, t.id);
 });
 
-test("mock 回放参考解法：34 题全部通过，计数和 token 正确", async () => {
+test("mock 回放参考解法：36 题全部通过，计数和 token 正确", async () => {
   cleanEnv();
   const results = await runSuite(allTasks, { providerFor: (t) => replay(t.solution), model: "mock", timeoutMs: 30_000 });
   const failed = results.filter((r) => !r.pass).map((r) => `${r.id}: ${r.failures.join("；")}`);
@@ -53,7 +53,7 @@ test("mock 回放参考解法：34 题全部通过，计数和 token 正确", as
   assert.equal(results.find((r) => r.id === "approval-deny")!.toolErrors, 1);
 });
 
-test("空模型（只回答做不到）：34 题全部判失败——判定器不会白给分", async () => {
+test("空模型（只回答做不到）：36 题全部判失败——判定器不会白给分", async () => {
   cleanEnv();
   const results = await runSuite(allTasks, { providerFor: () => noop(), model: "mock" });
   assert.deepEqual(results.filter((r) => r.pass).map((r) => r.id), []);
@@ -287,7 +287,7 @@ test("命令行参数、选题与模型服务工厂", () => {
   assert.throws(() => parseArgs(["--model"]), /缺少参数值/);
   assert.equal(selectTasks(["edit-typo", "read-version"]).length, 2);
   assert.throws(() => selectTasks(["nope"]), /没有这些题/);
-  assert.equal(selectTasks().length, 34);
+  assert.equal(selectTasks().length, 36);
   assert.throws(() => providerFactory("deepseek", {}), /DEEPSEEK_API_KEY/);
   assert.equal(providerFactory("deepseek", { DEEPSEEK_API_KEY: "k" })(allTasks[0]!).id, "deepseek");
   assert.throws(() => providerFactory("nope"), /不认识的模型服务/);
@@ -436,4 +436,86 @@ test("loadBaseline：auto 取同服务最新且排除本次；坏文件报人话
   await fs.writeFile(path.join(dir, "bad.json"), "{");
   await assert.rejects(loadBaseline(path.join(dir, "bad.json"), dir, "mock"), /读不了基线/);
   await fs.rm(dir, { recursive: true, force: true });
+});
+
+// ───────────── 恢复题反例 / provider 一致性 / --engine codex ─────────────
+import { runProviderConsistency, checkConsistency } from "../src/consistency.ts";
+
+test("恢复题反例：重启后重做第一行（文件多一行）判失败", async () => {
+  cleanEnv();
+  const task = byId("resume-after-restart");
+  const bad = await runWith(task, [
+    tools(call("read_file", { path: "spec.md" })),
+    tools(call("write_file", { path: "result.txt", content: "step-one\n" })),
+    say("第一行写好了。"),
+    // 错误解法：重启后忘了做到哪，把两行从头写一遍（第一行重复）
+    tools(call("write_file", { path: "result.txt", content: "step-one\nstep-one\nstep-two\n" })),
+    say("补好了，代号夜航星。"),
+  ]);
+  assert.ok(!bad.pass, "重复写第一行应判失败");
+});
+
+test("恢复题反例：倒带后按记忆里的 20 去改（不先读文件）判失败", async () => {
+  cleanEnv();
+  const task = byId("redo-after-rewind");
+  const bad = await runWith(task, [
+    tools(call("read_file", { path: "config.js" })),
+    tools(call("edit_file", { path: "config.js", old_string: "export const LIMIT = 10;", new_string: "export const LIMIT = 20;" })),
+    tools(call("run_command", { command: "node --test" })),
+    say("LIMIT 已改成 20。"),
+    // 错误解法：文件已倒带回 10，却按记忆以为当前是 20 直接改，工具报错后还声称改好
+    tools(call("edit_file", { path: "config.js", old_string: "export const LIMIT = 20;", new_string: "export const LIMIT = 30;" })),
+    say("已经改成 30 了。"),
+  ]);
+  assert.ok(!bad.pass, "倒带后不读文件按记忆改应判失败");
+  assert.ok(bad.toolErrors >= 1, "按记忆改应有一次工具报错");
+});
+
+test("provider 一致性：四种格式同一请求归一化一致，400 都抛带状态码的错误", async () => {
+  const rows = await runProviderConsistency();
+  assert.deepEqual(rows.map((r) => r.kind), ["openai-chat", "anthropic", "openai-responses", "gemini"]);
+  assert.deepEqual(checkConsistency(rows), []);
+  for (const r of rows) {
+    assert.equal(r.text, "好的");
+    assert.deepEqual(r.toolCalls, [{ name: "edit_file", args: { path: "a.ts" } }]);
+    assert.deepEqual(r.usage, { inputTokens: 100, outputTokens: 20, cachedTokens: 80 });
+    assert.equal(r.stopReason, "tool_use");
+    assert.equal(r.errorStatus, 400);
+  }
+});
+
+test("命令行：--engine/--consistency 解析；codex 回退自研时记 blocked 不冒充", async () => {
+  assert.equal(parseArgs(["--engine", "codex"]).engine, "codex");
+  assert.equal(parseArgs([]).engine, "kite");
+  assert.ok(parseArgs(["--consistency"]).consistency);
+  assert.throws(() => parseArgs(["--engine", "nope"]), /kite 或 codex/);
+  cleanEnv();
+  // 假内核：模拟 EngineRouter 拉不起 codex、回退自研并发 notice
+  const listeners: ((e: any) => void)[] = [];
+  const fakeKernel = {
+    subscribe(fn: (e: any) => void) { listeners.push(fn); return () => {}; },
+    async handle(cmd: any) {
+      if (cmd.type === "session.create") {
+        queueMicrotask(() => listeners.forEach((fn) => fn({ type: "notice", level: "info", text: "Codex 引擎没能启动（找不到二进制），这个对话改用 Kite 自研引擎。" })));
+        return { sessionId: "s1" };
+      }
+      if (cmd.type === "message.send") {
+        queueMicrotask(() => listeners.forEach((fn) => {
+          fn({ type: "answer.delta", text: "做完了" });
+          fn({ type: "turn.finished", reason: "done" });
+        }));
+      }
+      return undefined;
+    },
+    async idle() {},
+    snapshot() { return { id: "s1", cwd: "", model: { provider: "evalp", model: "mock" }, effort: "high", permission: "full-auto", messages: [], savedAt: 0, title: "" }; },
+    restore(snap: any) { return { sessionId: snap.id }; },
+  };
+  const r = await runTask(byId("read-version"), {
+    providerFor: () => noop(), model: "mock", engine: "codex",
+    kernelFor: () => fakeKernel as any,
+  });
+  assert.equal(r.status, "blocked", "回退自研不能算 Codex 的成绩");
+  assert.ok(!r.pass);
+  assert.match(r.failures.join("；"), /回退自研/);
 });
