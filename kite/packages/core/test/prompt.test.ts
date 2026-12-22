@@ -98,3 +98,10 @@ test("冻结+切档：两轮 system 字节一致；中途切档只追加提示�
   // 历史只追加：第二轮以第一轮消息为前缀（系统提示在最前、未被改写）
   assert.deepEqual(r2!.messages.slice(0, r1!.messages.length), r1!.messages);
 });
+
+test("基线失败引导：只读任务不用 run_command、重构后查残留（2026-12-22 真模型基线 read-version/refactor 失败后补）", () => {
+  assert.match(FIXED_PROMPT, /只回答\/只看\/不要改文件时，只用只读工具/);
+  assert.match(FIXED_PROMPT, /连 run_command 都不要用/);
+  assert.match(FIXED_PROMPT, /抽取\/迁移\/重命名\/删除重复实现后/);
+  assert.match(FIXED_PROMPT, /search 查旧名字和旧实现残留/);
+});

@@ -491,6 +491,7 @@ export async function replayTurn(log: EventLog, turnIndex: number, opts: ReplayO
       JSON.parse(JSON.stringify(h.args).split(JSON.stringify(log.cwd).slice(1, -1)).join(JSON.stringify(opts.cwd).slice(1, -1))) as Record<string, unknown>;
     else if (h.where === "tool-ask") (replayHookContext.toolAsks ??= {})[h.callId] = true;
     else if (h.where === "stop") (replayHookContext.stopBlocks ??= []).push(rebase(h.reason));
+    else if (h.where === "notice") (replayHookContext.notices ??= []).push({ phase: h.phase, level: h.level, text: rebase(h.text) });
   }
   await runTurn({
     session: s, provider, registry, emit, contextLimit: t.contextLimit,

@@ -351,3 +351,41 @@ test("钩子决定进日志：提示拦截/工具拦截/改写参数/要求审�
   await assert.rejects(fs.access(path.join(w, "a.txt")));
   await assert.rejects(fs.access(path.join(w, "marker.txt")), "回放里被钩子拦下的命令绝不真执行");
 });
+
+test("钩子 notice 进日志：systemMessage 与钩子出错按阶段记下，回放同位置重发", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "kite-replay-notice-"));
+  const cwd = path.join(root, "work"), home = path.join(root, "home"), logDir = path.join(root, "logs");
+  await fs.mkdir(cwd); await fs.mkdir(home);
+  const NODE = JSON.stringify(process.execPath);
+  const script = async (name: string, body: string) => {
+    const f = path.join(root, name);
+    await fs.writeFile(f, `process.stdin.resume();process.stdin.on("end",()=>{${body}})`);
+    return [{ hooks: [{ type: "command", command: `${NODE} ${JSON.stringify(f)}` }] }];
+  };
+  await fs.writeFile(path.join(home, "hooks.json"), JSON.stringify({ hooks: {
+    UserPromptSubmit: await script("ups.mjs", `process.stdout.write(JSON.stringify({systemMessage:"钩子提醒：先看 README"}))`),
+    PreToolUse: await script("pre.mjs", `process.stdout.write(JSON.stringify({systemMessage:"写文件前提醒"}))`),
+    PostToolUse: await script("post.mjs", `process.exit(1)`),
+  } }));
+  const rounds: StreamEvent[][] = [
+    [call("c1", "write_file", { path: "a.txt", content: "hello\n" }), usage, done("tool_use")],
+    [{ type: "text", text: "写好了。" }, usage, done("end")],
+  ];
+  const kernel = new Kernel({
+    providers: { fake: scripted(rounds) }, eventLogDir: logDir, checkpoints: false, subagents: false,
+    hooks: (dir) => HookEngine.load(dir, home),
+  });
+  const { sessionId } = (await kernel.handle({ type: "session.create", cwd, model: { provider: "fake", model: "m" }, effort: "high" }))!;
+  await kernel.handle({ type: "session.setPermission", sessionId, mode: "full-auto" });
+  await kernel.handle({ type: "message.send", sessionId, text: "写个文件" });
+  await kernel.idle(sessionId);
+  kernel.flushEventLogs();
+  const log = readEventLog(path.join(logDir, `${sessionId}.jsonl`));
+  const notices = log.turns[0]!.hookContexts.filter((h) => h.where === "notice") as { phase: string; level: string; text: string }[];
+  assert.deepEqual(notices.map((n) => n.phase), ["UserPromptSubmit", "PreToolUse:c1", "PostToolUse:c1"]);
+  assert.match(notices[0]!.text, /先看 README/);
+  assert.equal(notices[2]!.level, "error");
+  const w = await freshDir(root, "replay-notice");
+  const res = await replayTurn(log, 0, { cwd: w });
+  assert.ok(res.ok, describeReplay(res));
+});

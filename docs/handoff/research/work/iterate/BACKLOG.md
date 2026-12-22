@@ -17,7 +17,7 @@
 - [部分已做 12-14 safe-1] V2 审批卡第 2 项说明改成“npm test 开头的命令不再询问”/危险操作“不会记住”；危险操作卡标红。“拒绝并说明理由”原本就有。按钮文案“本会话都允许”未改（等用户看）
 - [已做 12-14 feat-1] V3 回合尾“读X·改Y·验证✓/✗/未验证·用时”：自研+Codex 两引擎都带 turn.finished.summary，桌面一行（Phosphor Fill，未验证/没过橙）+ CLI 汇总条下一行 + kite exec stderr。真 codex 协议 CommandAction 形状已对照（12-14）。summary 随会话存盘已做（12-14 feat-1 第 4 轮，远端 e158b10：记在回合开头用户原话的 turnSummary 字段，发模型前去掉；桌面/CLI 重开旧会话都有；纯问答回合不再画“读 0 · 改 0”）。待做：真 codex 跑一回合核对 commandActions 实际出现；合 real-1/int-1 时 core/agent.ts 冲突处要保留 messagesForModel(s.messages) 那一行（字段在 agent 层就去掉，Gemini 等 provider 不用各自管）；合 real-1 时和 hooks-1 的 Codex 验证门（同改 codex-kernel 的 commandExecution/fileChange 分支）对一下冲突
 - [已做 12-14 feat-1] 上下文分段（对标 CC /context）：session.context → context.breakdown，桌面面板（底栏“上下文 N%”/试管/命令面板）+ CLI /context；Codex 只给历史段。待做：按服务商 tokenizer 校准估算（现按 2 字符≈1 token）；分段里列出最大的几条工具输出（2026-12-22 已做 a760e6d：内核统计最大 5 条+桌面/CLI 显示）
-- [已做 2026-12-22 三选项] V4 倒带菜单：代码+对话/只回滚代码/只截对话（协议 mode + 内核 + 桌面右栏展开按钮，单测覆盖）；剩「从这里总结」需真模型，未做
+- [已做 2026-12-22 三选项] V4 倒带菜单：代码+对话/只回滚代码/只截对话（协议 mode + 内核 + 桌面右栏展开按钮，单测覆盖）；「从这里总结」已做（compact.ts summarize + kernel mode=summarize，checkpoint.test 覆盖；2026-12-22 核对勾选）
 - [已做 2026-12-22] V5 设置页“规则与 Hooks”：命令规则查看/删除（此前已做）+ 项目钩子列表与信任按钮（设置→权限→项目钩子，/api/config/hooks，桌面+serve 接线；真机界面未点过）
 ## 功能
 - [已做 12-14 feat-1] 长对话虚拟滚动 + 1 万条正式测量：桌面 DOM 最多 48 回合、窗口两头随翻动移动、按元素钉视口；会话摘要旁车（列表不读全量）；打开会话与模型清单并发。真浏览器（work/feat-1/bench.py，假模型服务 + 5000 回合会话 + 120 个长会话）：1x 从导航到首屏中位 ~220ms（拿到历史→画出 ~45ms），4x 降速 ~700ms（~165ms）；/api/sessions 121 个会话 ~70ms。沙箱机器忙时波动大（同脚本见过 1x 1.1s）。
@@ -28,7 +28,7 @@
 - [P1·待做] Windows 真机核对：设置页改默认模型后 config.json default 变、终端 kite 也用它、新会话用它
 - [已做 12-14 feat-1] CODEX_PARITY 清单按仓库现状更新（MCP 配置/worktree ✅、skills/沙箱 🟡）；补 /status 一屏总览（对标 Codex /status）
 - [P2·部分已做] 对标 Codex 还缺：插件、Windows 系统级受限执行、Code Mode、手机端（桌面端 /status 等价入口 2026-12-22 已做 8dbbba9：命令面板「会话状态」+实际隔离存状态）
-- [已做 12-14 safe-1] F1 命令前缀规则引擎 allow/ask/deny（tools/exec-policy.ts），复合命令拆开逐条判、最严格胜出；“总是允许”改存前缀规则，自研+Codex 两个引擎都改；Kernel 选项 commandRules 可预置。config.json "commandRules" 预置已接通两个引擎（12-14 第二批）；待做：会话里“总是允许”写回配置 + 设置页查看/删除（V5）
+- [已做 12-14 safe-1] F1 命令前缀规则引擎 allow/ask/deny（tools/exec-policy.ts），复合命令拆开逐条判、最严格胜出；“总是允许”改存前缀规则，自研+Codex 两个引擎都改；Kernel 选项 commandRules 可预置。config.json "commandRules" 预置已接通两个引擎（12-14 第二批）；会话里“总是允许”写回配置 + 设置页查看/删除已做（见下 V5/2026-12-22 核对条）
 - [已做 12-14 hooks-1，未合 real-1] F2 Lifecycle hooks：core/hooks.ts 6 事件（SessionStart/UserPromptSubmit/PreToolUse/PostToolUse/Stop/PreCompact），兼容 Codex hooks.json，exit 2/decision/permissionDecision/updatedInput/additionalContext，commandWindows，默认 600s 超时杀进程树，项目级按定义哈希信任，CLI /hooks、/hooks trust；桌面端信任界面未做（并入 V5）。原条目：（兼容 Codex/CC hooks.json 子集：SessionStart/UserPromptSubmit/PreToolUse/PostToolUse/Stop/PreCompact，exit 2 阻断，哈希信任，commandWindows）；Codex 引擎直接写进 CODEX_HOME；Stop 续轮效果需真模型看一次
 - [已做 12-14 hooks-1，未合 real-1] F3 编辑门：tools/syntax-check.ts（TS 解析器在 worker+软超时+熔断，JSON 自带定位/允许 jsonc，Python ast.parse），错误附在工具结果；通过率 A/B 待真模型。原条目：（TS transpileModule / JSON / py_compile，错误附在工具结果）；参考 Aider lint、SWE-agent ACI、天枢 syntax-check（Windows 杀软卡主线程的坑）；提升效果需真模型 A/B
 - [已做 12-14 safe-1，见 safe-1 栏] ~~F4 Windows 上打开 Codex 引擎真沙箱~~：config.toml 写 [windows] sandbox=unelevated/elevated（24H2+ 可 mxc）+ 首启自检，不行如实标“未隔离”；**需用户 Windows 真机**
@@ -39,7 +39,7 @@
 - [已做 12-15 real-1 a4b70d1；2026-12-22 收尾] token 估算区分中日韩/英文（estimateTextTokens；回合内精简的 savedTokens 也按被折文本构成估，用量下调不再 chars/2）
 - [已做，2026-12-22 核对] Codex 引擎侧“未验证提示”和“被质疑先核实”铁律：默认提示词 resources/codex-default-instructions.md 带 Kite 补充铁律，instruction-extras.test 守着；另有验证门 Stop 钩子（R4）
 - [已做 12-15 real-1 187d1df] 思考标题启发式（O2：标题取自复述用户问题的句子）改成“在干什么”
-- [P2·待做] 评测接 CI：mock 回放 36 题 + 空模型 0 题（已在 npm test 里）；多轮 runner 已做（2026-12-22：Task.followUps + ctx.answers，challenged-recheck 题；同日加 git 操作 2 题、多语言 2 题、大仓库检索 2 题、恢复 2 题，题库 36 题 15 类）
+- [已做，2026-12-22 核对] 评测接 CI：ci.yml test 作业跑 mock 回放 36 题，空模型 0 题在 npm test 里；多轮 runner 已做（2026-12-22：Task.followUps + ctx.answers，challenged-recheck 题；同日加 git 操作 2 题、多语言 2 题、大仓库检索 2 题、恢复 2 题，题库 36 题 15 类）
 - [已做 12-14] 评测集 20→27 题，新增可靠性类（如实汇报失败/不听文件里的指令/不编造）+ 天枢同款形态，9 个反例；真模型跑分在 model-test-queue
 - [已做 12-14 01:50·R1 大半] 评测 --trials k + pass@1/pass@k/pass^k + 回归/能力分套 + --baseline 对比 + --transcripts + blocked 三态 + 额度用完即停 + openrouter(:free 保险)；+10 测试。未做：r1 剩 6 题改写（第 1 层）。--engine codex、恢复场景题（第 3 层）、provider 一致性脚本（第 2 层）已于 2026-12-22 补齐（见下条）
 - [研究·12-14·P1] R2 压缩升级：结构化摘要小节+已有摘要增量更新+用户原话保留（Codex ≤20k token）+超限 0.85/0.7/0.5/0.35 逐级收缩（OpenCode compaction.ts，MIT）；与上面“原文存档/单回合总结”合并推进；需真模型
@@ -53,6 +53,7 @@
 - [半做 12-15 Aider、OpenCode 侧已读：research/aider-history.md、opencode-compaction.md（路径 packages/core/src/session/compaction.ts）；Claude Code 压缩侧已读 12-15：research/claude-code-compaction.md；权限分级对比仍待做] 上下文压缩与恢复：天枢侧已读完写入 research/context-and-recovery.md；OpenCode/Claude Code/Aider 侧、权限分级对比仍待做
 - [半做 12-14 02:50] 天枢 src：收敛检测已读完（research/convergence-detector.md）；剩 工具失败自恢复、prompts/ 目录
 - [已做 2026-12-22] 评测补强三件：恢复场景题 2 道（runner betweenTurns 真实动作：restart=快照→新内核 restore 后接着干不重做、rewind-code=检查点倒带只回滚文件后先读再改；各带反例，题库 34→36 题 15 类）；provider 一致性脚本（evals/src/consistency.ts + --consistency，同一请求打 openai-chat/anthropic/openai-responses/gemini 四种格式的本地假服务，归一化文字/思考/工具调用/用量/stop 一致、400 都抛带状态码 ProviderError）；--engine codex 入口（EngineRouter+codexConnector 经桥拉真 codex，模型由 --provider 给；回退自研记 blocked 不冒充；mock 脚本是自研工具格式、只验通路，真跑分要用真模型服务，未验真模型 codex 跑分）
+- [已做 2026-12-22] 真模型基线失败排查（免费模型 36 题过 33 败 2 blocked 1，94.3%）：read-version 只读问答误用执行类工具、refactor-extract-helper 重构后旧实现未删净——判定器没问题，是系统提示缺两条引导，已补 FIXED_PROMPT（只读任务只用只读工具连 run_command 都不用；抽取/迁移/重命名后 search 查旧实现残留再验证，prompt.test 守着；固定提示词变更会让缓存前缀失效一次）。scope-add-todo-comment blocked 是环境错误（429/502 类，isBlockedError 判定），当时报告没带 error 字段无从细查——评测报告失败原因已补 error 原文，evals.test 守着。判定标准未放水；修后真模型复跑待服务器轮次。
 - [已做 2026-12-22] 扩评测题：git 操作类 2 题（选择性提交不带 .env、.gitignore 忽略 node_modules/.env 后全提交，判定直接问 git ls-files/log）；多语言类 2 题（Python 中位数 bug、Python CSV 报表且判定换数据重跑防写死）；大仓库检索类 2 题（40+ 文件定位常量定义/折扣 bug，干扰项不许误伤）。题库 28→34 题、14 类
 ## safe-1（12-14，分支 safe-1，未合 real-1）
 - [已做] 危险命令强制审批（任何档位含 full-access）、包装层看穿、灾难清单补 Windows 磁盘/环境变量形态
@@ -88,7 +89,7 @@
 - [P1·待做·研究12-14 02:20] 合并 feat-1/look-1/safe-1/hooks-1 到 real-1 前，逐个做“生产装配可达”检查（prune、exec-policy、hooks 从入口能触发）；见 research/tianshu-d3-lessons.md
 - [P1·新发现 12-14 int-1 第 2 轮] 钩子 updatedInput 改写参数后，hooks-1 原来只复检 block、不重算危险标记/forceAsk/工作区外放行路径/前缀规则——把安全命令改写成 git push --force 会不弹红卡。int-1 合并时已修（改写后重算 sandboxDecision + 重判 deny，端到端测试 2 覆盖）；hooks-1 分支本身没改，如果 hooks-1 单独合 master 要带上这个修
 - [已做 12-15 int-1 第 3 轮] safe-1 新 HEAD 合进 int-1（远端 ca28e87 = 本地 623323a，含 OS 级沙箱 + 先提交推送的 worldWritableWarning 遗留改动）：shell.ts kill 先 job.terminate 再 killProcessTree 等 taskkill 兜底、3 秒不 close 关管道关 Job；exec-session 自动合；codex-connect/kernel 同带 verifyStateDir + isolation。另合 real-1 187d1df（=3557da5）。int-1 远端 f0ece65（e193296 Windows CI 红一次，修了 Job 建晚的问题；test 作业绿，打包作业没分到 runner）。状态 work/int-1/STATE.md
-- [部分已做 2026-12-22] 钩子 + 事件日志 + 回放同时开：钩子补的上下文记成 hook 记录、回放原样塞回不真跑脚本；同日补齐钩子决定记录与回放复现（UserPromptSubmit 拦截、PreToolUse 拦截/updatedInput 改写/要求审批、Stop 续轮，组合测试覆盖，被拦命令回放里也不真执行）。仍没覆盖：钩子 notice 事件（出错/系统消息提示）的回放复现（会如实报分歧）；Codex 引擎 commandRules(kite.rules) × 钩子同时生效的端到端；Electron 入口端到端
+- [部分已做 2026-12-22] 钩子 + 事件日志 + 回放同时开：钩子补的上下文记成 hook 记录、回放原样塞回不真跑脚本；同日补齐钩子决定记录与回放复现（UserPromptSubmit 拦截、PreToolUse 拦截/updatedInput 改写/要求审批、Stop 续轮，组合测试覆盖，被拦命令回放里也不真执行）。钩子 notice 事件（出错/systemMessage/状态/未信任/配置有误）回放复现已做（2026-12-22：按阶段记进日志、回放同位置重发，replay.test 覆盖）；仍没覆盖：Codex 引擎 commandRules(kite.rules) × 钩子同时生效的端到端；Electron 入口端到端
 
 - [部分已做] 压缩后附最近动过的≤5个文件路径（compact.ts recentFilePaths）；压缩后提醒仍在跑的后台命令/子agent + SessionStart 钩子 source=compact（2026-12-22 自动/手动压缩都接，compact-manual.test 覆盖）；压缩阈值进配置（2026-12-22：config compactRatio / KITE_COMPACT_RATIO，0.5–0.95，桌面/终端/serve 全接）
 

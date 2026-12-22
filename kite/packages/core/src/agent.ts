@@ -104,7 +104,9 @@ export type HookContextRecord =
   /** PreToolUse 要求这次调用弹审批 */
   | { where: "tool-ask"; callId: string }
   /** Stop 钩子要求再干一轮（按发生顺序记，回放依次消费） */
-  | { where: "stop"; reason: string };
+  | { where: "stop"; reason: string }
+  /** 钩子发给用户的提示（出错/systemMessage/状态/未信任/配置有误）：按阶段记，回放在同一位置重发 */
+  | { where: "notice"; phase: string; level: "info" | "error"; text: string };
 
 /** 回放时要塞回去的钩子上下文与决定（session 在用户原话前、prompt 在其后、toolLines 按 callId 附工具结果后） */
 export interface ReplayHookContext {
@@ -116,6 +118,7 @@ export interface ReplayHookContext {
   toolInputs?: Record<string, Record<string, unknown>>;
   toolAsks?: Record<string, true>;
   stopBlocks?: string[];
+  notices?: { phase: string; level: "info" | "error"; text: string }[];
 }
 
 /** Stop 钩子单回合最多续几轮：脚本该看 stop_hook_active 自己放行，这里再兜一道防死循环 */
@@ -133,25 +136,38 @@ function hookCommon(deps: TurnDeps, turnId: string): Record<string, unknown> {
   };
 }
 
+/** 钩子提示：发给用户并记进事件日志（回放按阶段重发，事件序列才对得上） */
+function hookNotice(deps: TurnDeps, phase: string, level: "info" | "error", text: string): void {
+  deps.emit({ type: "notice", level, text });
+  deps.onHookContext?.({ where: "notice", phase, level, text });
+}
+
+/** 回放：把某阶段当时发的钩子提示原样重发（不真跑钩子） */
+function replayNotices(deps: TurnDeps, ...phases: string[]): void {
+  for (const n of deps.replayHookContext?.notices ?? [])
+    if (phases.includes(n.phase)) deps.emit({ type: "notice", level: n.level, text: n.text });
+}
+
 /** 钩子坏了/有话对用户说：发提示，不挡回合 */
-function reportHook(deps: TurnDeps, agg: HookAggregate): void {
-  for (const e of agg.errors) deps.emit({ type: "notice", level: "error", text: `钩子出错（不影响继续）：${e}` });
-  for (const m of agg.systemMessages) deps.emit({ type: "notice", level: "info", text: m });
+function reportHook(deps: TurnDeps, phase: string, agg: HookAggregate): void {
+  for (const e of agg.errors) hookNotice(deps, phase, "error", `钩子出错（不影响继续）：${e}`);
+  for (const m of agg.systemMessages) hookNotice(deps, phase, "info", m);
 }
 
 /** 跑一个事件的钩子；钩子层任何意外都吞掉变成提示（钩子不许把回合拖死） */
-async function runHooks(deps: TurnDeps, event: HookEvent, input: Record<string, unknown>, o: { matchValue?: string; aliases?: string[]; signal?: AbortSignal } = {}): Promise<HookAggregate | undefined> {
+async function runHooks(deps: TurnDeps, event: HookEvent, input: Record<string, unknown>, o: { matchValue?: string; aliases?: string[]; signal?: AbortSignal; phase?: string } = {}): Promise<HookAggregate | undefined> {
   const hooks = deps.hooks;
   if (!hooks || !hooks.has(event)) return undefined;
+  const phase = o.phase ?? event;
   try {
     const agg = await hooks.run(event, input, {
-      cwd: deps.session.cwd, ...o,
-      onStatus: (text) => deps.emit({ type: "notice", level: "info", text: `钩子：${text}` }),
+      cwd: deps.session.cwd, matchValue: o.matchValue, aliases: o.aliases, signal: o.signal,
+      onStatus: (text) => hookNotice(deps, phase, "info", `钩子：${text}`),
     });
-    reportHook(deps, agg);
+    reportHook(deps, phase, agg);
     return agg;
   } catch (e) {
-    deps.emit({ type: "notice", level: "error", text: `钩子出错（不影响继续）：${event} ${e instanceof Error ? e.message : String(e)}` });
+    hookNotice(deps, phase, "error", `钩子出错（不影响继续）：${event} ${e instanceof Error ? e.message : String(e)}`);
     return undefined;
   }
 }
@@ -230,12 +246,12 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
     // 项目里有没信任的钩子：每个会话提示一次（不跑它们）
     if (deps.hooks.set.untrusted.length && !hookUntrustedWarned.has(s)) {
       hookUntrustedWarned.add(s);
-      emit({ type: "notice", level: "info", text: `项目里有 ${deps.hooks.set.untrusted.length} 个钩子还没被信任，没有运行（在 CLI 输入 /hooks 查看，/hooks trust 信任后才会跑）` });
+      hookNotice(deps, "turn-start", "info", `项目里有 ${deps.hooks.set.untrusted.length} 个钩子还没被信任，没有运行（在 CLI 输入 /hooks 查看，/hooks trust 信任后才会跑）`);
     }
     // SessionStart：本进程里这个会话第一次开回合时跑（startup / resume / fork）
     if (!hookSessionStarted.has(s)) {
       hookSessionStarted.add(s);
-      for (const e of deps.hooks.set.errors) emit({ type: "notice", level: "error", text: `钩子配置有误（已跳过）：${e}` });
+      for (const e of deps.hooks.set.errors) hookNotice(deps, "turn-start", "error", `钩子配置有误（已跳过）：${e}`);
       const source = s.forkedFrom ? "fork" : s.messages.some(isTurnStartMessage) ? "resume" : "startup";
       const agg = await runHooks(deps, "SessionStart", { ...hookCommon(deps, turnId), source }, { matchValue: source, signal: abort.signal });
       if (agg?.context) {
@@ -262,6 +278,7 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
   } else {
     // 回放：钩子上下文按记录原样塞回（位置与当时一致：session 在原话前、prompt 在其后）
     const rc = deps.replayHookContext;
+    replayNotices(deps, "turn-start", "SessionStart", "UserPromptSubmit");
     if (rc?.session) s.messages.push({ role: "user", content: rc.session });
     if (rc?.promptBlock !== undefined) {
       // 当时这句话被钩子拦下：不进历史、不发模型，回放照原样收尾
@@ -373,10 +390,11 @@ export async function runTurn(deps: TurnDeps, text: string, images?: ImagePart[]
         // 回放时不真跑钩子：按记录的续轮理由依次消费，走向与当时一致
         const replayStop = !deps.hooks && stopHookContinues < MAX_STOP_HOOK_CONTINUES
           ? deps.replayHookContext?.stopBlocks?.[stopHookContinues] : undefined;
-        if ((deps.hooks || replayStop !== undefined) && !abort.signal.aborted && stopHookContinues < MAX_STOP_HOOK_CONTINUES) {
+        if ((deps.hooks || replayStop !== undefined || deps.replayHookContext?.notices?.some((n) => n.phase === "Stop")) && !abort.signal.aborted && stopHookContinues < MAX_STOP_HOOK_CONTINUES) {
           const agg = deps.hooks ? await runHooks(deps, "Stop", {
             ...hookCommon(deps, turnId), stop_hook_active: stopHookContinues > 0, last_assistant_message: result.text || null,
           }, { signal: abort.signal }) : undefined;
+          if (!deps.hooks) replayNotices(deps, "Stop");
           const block = deps.hooks ? (agg?.block && !agg.stop ? agg.block : undefined) : replayStop;
           if (block && !abort.signal.aborted) {
             if (deps.hooks) deps.onHookContext?.({ where: "stop", reason: block });
@@ -807,7 +825,7 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal, 
   if (tool && deps.hooks) {
     const agg = await runHooks(deps, "PreToolUse", {
       ...hookCommon(deps, turnId), tool_name: hookToolName(call.name), kite_tool_name: call.name, tool_use_id: call.id, tool_input: hookToolInput(args),
-    }, { matchValue: call.name, aliases: TOOL_ALIASES[call.name] ?? [], signal });
+    }, { matchValue: call.name, aliases: TOOL_ALIASES[call.name] ?? [], signal, phase: `PreToolUse:${call.id}` });
     if (agg?.block) {
       deps.onHookContext?.({ where: "tool-block", callId: call.id, reason: agg.block });
       return blockedResult(`被 PreToolUse 钩子拦下，没有执行：${agg.block}`, "钩子拦截，未执行");
@@ -824,6 +842,7 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal, 
     if (hookAsk) deps.onHookContext?.({ where: "tool-ask", callId: call.id });
     preHookContext = agg?.context;
   } else if (tool && deps.replayHookContext) {
+    replayNotices(deps, `PreToolUse:${call.id}`);
     // 回放：钩子的拦截/改写/要求审批按记录复现——被拦的调用绝不真执行，改写的按改写后参数执行
     const rc = deps.replayHookContext;
     const block = rc.toolBlocks?.[call.id];
@@ -934,12 +953,13 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal, 
         ...hookCommon(deps, turnId), tool_name: hookToolName(call.name), kite_tool_name: call.name, tool_use_id: call.id,
         tool_input: hookToolInput(args), tool_response: clipMiddle(res.content, 20_000, "工具输出"),
         is_error: !!res.isError, ...(res.exitCode !== undefined ? { exit_code: res.exitCode } : {}),
-      }, { matchValue: call.name, aliases: TOOL_ALIASES[call.name] ?? [], signal });
+      }, { matchValue: call.name, aliases: TOOL_ALIASES[call.name] ?? [], signal, phase: `PostToolUse:${call.id}` });
       if (agg?.block) hookLines.push(`[PostToolUse 钩子反馈，请先处理] ${agg.block}`);
       if (agg?.stop) hookLines.push(`[PostToolUse 钩子要求停下] ${agg.stop}`);
       if (agg?.context) hookLines.push(`[PostToolUse 钩子补充] ${agg.context}`);
     }
     // 回放：当时钩子附的行按 callId 原样塞回（排在语法检查等 extra 之后，与当时顺序一致）
+    if (!deps.hooks) replayNotices(deps, `PostToolUse:${call.id}`);
     if (!deps.hooks) hookLines.push(...(deps.replayHookContext?.toolLines?.[call.id] ?? []));
     if (hookLines.length) {
       extra.push(...hookLines);
@@ -1058,11 +1078,12 @@ async function maybeCompact(deps: TurnDeps, signal: AbortSignal): Promise<void> 
   if (!canCompact(s.messages, compactPolicy(limit).keepUserTurns)) return;
   if ((s.compactCooldownTurns ?? 0) > 0) { s.compactCooldownTurns!--; return; }
   // PreCompact 钩子：continue:false（或阻断）= 这次不压缩
+  if (!deps.hooks) replayNotices(deps, "PreCompact");
   const pre = await runHooks(deps, "PreCompact", {
     session_id: s.id, transcript_path: null, cwd: s.cwd, model: s.model.model, trigger: "auto",
   }, { matchValue: "auto", signal });
   if (pre?.stop || pre?.block) {
-    emit({ type: "notice", level: "info", text: `PreCompact 钩子要求这次不压缩：${pre.stop ?? pre.block}` });
+    hookNotice(deps, "PreCompact", "info", `PreCompact 钩子要求这次不压缩：${pre.stop ?? pre.block}`);
     s.compactCooldownTurns = 5;
     return;
   }
@@ -1091,9 +1112,10 @@ async function maybeCompact(deps: TurnDeps, signal: AbortSignal): Promise<void> 
     const bg = deps.backgroundTasks?.() ?? [];
     if (bg.length) s.messages.push({ role: "user", content: `<system-reminder>上下文刚被压缩。以下后台任务仍在运行，别忘了用对应工具查看/收取结果：\n${bg.map((x) => `- ${x}`).join("\n")}</system-reminder>` });
     // SessionStart source=compact：让钩子有机会在压缩后重新注入上下文（对标 CC）
+    if (!deps.hooks) replayNotices(deps, "SessionStart:compact");
     const agg = await runHooks(deps, "SessionStart", {
       session_id: s.id, transcript_path: null, cwd: s.cwd, model: s.model.model, source: "compact",
-    }, { matchValue: "compact", signal });
+    }, { matchValue: "compact", signal, phase: "SessionStart:compact" });
     if (agg?.context) s.messages.push({ role: "user", content: hookContextMessage("SessionStart", agg.context) });
     // 旧工具结果已被摘要替代：读去重缓存必须清空，否则短提示会指向模型看不到的内容
     s.readCache.clear();

@@ -409,6 +409,9 @@ test("额度用完：标 blocked、立即停手，不再跑后面的题", async 
   const s = summarize(results);
   assert.equal(s.blocked, 1); assert.equal(s.rate, 0);
   assert.match(formatTable(results), /被挡/);
+  // blocked 原因要进报告，事后能查清被什么挡（2026-12-22 基线 scope 题 blocked 无从排查后补）
+  assert.match(formatTable(results), /错误：.*429/);
+  assert.match(formatMarkdown(results, { provider: "x", model: "x", at: "now" }), /错误：.*429/);
 });
 
 test("命令行：--trials/--suite/--baseline/--transcripts 解析；openrouter 只准 :free", () => {

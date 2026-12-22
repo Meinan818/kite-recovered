@@ -74,7 +74,7 @@ export function formatTable(results: TaskResult[]): string {
   const fails = results.filter((r) => !r.pass);
   if (fails.length) {
     lines.push("", "失败原因：");
-    for (const r of fails) lines.push(`  ${r.id}：${r.failures.join("；")}`);
+    for (const r of fails) lines.push(`  ${r.id}：${r.failures.join("；")}${r.error ? `（错误：${r.error}）` : ""}`);
   }
   return lines.join("\n");
 }
@@ -99,7 +99,7 @@ export function formatMarkdown(results: TaskResult[], meta: { provider: string; 
   ];
   if (results.some((r) => (r.trial ?? 1) > 1)) out.push("", "## 多次试跑（pass@1 / pass@k / pass^k）", "", "```", formatAggregate(results), "```");
   const fails = results.filter((r) => !r.pass);
-  if (fails.length) out.push("", "## 失败原因", "", ...fails.map((r) => `- **${r.id}**：${r.failures.join("；")}`));
+  if (fails.length) out.push("", "## 失败原因", "", ...fails.map((r) => `- **${r.id}**：${r.failures.join("；")}${r.error ? `（错误：${r.error}）` : ""}`));
   return out.join("\n") + "\n";
 }
 
