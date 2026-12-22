@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   saveApiKey, setupStatus, updateProvider, removeProvider, setDefaultModel, setCompactModel,
+  migratePlaintextKeysOnBoot,
   resolveFetchTarget, secretsPath, PROVIDER_PRESETS, type Cipher,
 } from "../src/settings.ts";
 import { PROVIDER_PRESETS as CORE_PRESETS } from "@kite/providers";
@@ -164,4 +165,45 @@ test("setCompactModel：与主模型解耦——设/清只动 compactModel，改
   assert.deepEqual(setCompactModel(o, null), {});
   assert.equal(readCfg(o.configFile).compactModel, undefined);
   assert.equal((await setupStatus(o)).compactModel, undefined);
+});
+
+test("桌面启动迁移明文 apiKey：迁进 keystore、config 改 apiKeyEnv；不合规服务名跳过不丢", () => {
+  const o = setup();
+  fs.writeFileSync(o.configFile, JSON.stringify({
+    default: "relay/gpt-4.1",
+    providers: {
+      relay: { kind: "openai-chat", baseUrl: "https://relay.example.com/v1", apiKey: "sk-plain-1", models: ["gpt-4.1"] },
+      "Bad_Name": { kind: "openai-chat", baseUrl: "https://x.example.com/v1", apiKey: "sk-plain-2", models: ["m"] },
+      deepseek: { preset: "deepseek", apiKeyEnv: "DEEPSEEK_API_KEY", models: ["deepseek-flash"] },
+    },
+  }));
+  // linux + 假 runner：secret-tool 不可用 → 退回单独文件存法（与终端版迁移同口径）
+  const ks = { platform: "linux" as const, run: () => ({ status: 1, stdout: "" }) };
+  assert.deepEqual(migratePlaintextKeysOnBoot(o, ks), ["relay"]);
+  const raw = fs.readFileSync(o.configFile, "utf8");
+  assert.ok(!raw.includes("sk-plain-1"), "config.json 里不再有迁走的明文 key");
+  const cfg = readCfg(o.configFile);
+  assert.equal(cfg.providers.relay.apiKey, undefined);
+  assert.equal(cfg.providers.relay.apiKeyEnv, "KITE_SECRET_RELAY");
+  assert.equal(cfg.providers["Bad_Name"].apiKey, "sk-plain-2", "不合规条目不迁、不丢");
+  assert.equal(cfg.default, "relay/gpt-4.1", "其它字段原样保留");
+  // 再启动一次：没有可迁的，不重复写
+  assert.deepEqual(migratePlaintextKeysOnBoot(o, ks), []);
+});
+
+test("桌面启动迁移失败不挡启动：keystore 写不进去 / 配置写坏都返回空、原样保留", () => {
+  const o = setup();
+  fs.writeFileSync(o.configFile, JSON.stringify({
+    providers: { relay: { kind: "openai-chat", baseUrl: "https://relay.example.com/v1", apiKey: "sk-plain", models: ["gpt-4.1"] } },
+  }));
+  const notDir = path.join(o.home, "not-a-dir");
+  fs.writeFileSync(notDir, "x");
+  const ks = { platform: "linux" as const, run: () => ({ status: 1, stdout: "" }) };
+  assert.deepEqual(migratePlaintextKeysOnBoot({ configFile: o.configFile, home: path.join(notDir, "home") }, ks), []);
+  assert.equal(readCfg(o.configFile).providers.relay.apiKey, "sk-plain", "失败时明文还在、下次再试");
+  // 配置不是合法 JSON：迁移这步不抛，启动后面如实报配置错误
+  fs.writeFileSync(o.configFile, "{坏了");
+  assert.deepEqual(migratePlaintextKeysOnBoot(o, ks), []);
+  // 没有配置文件：什么都不做
+  assert.deepEqual(migratePlaintextKeysOnBoot({ configFile: path.join(o.home, "没有.json"), home: o.home }, ks), []);
 });

@@ -134,14 +134,17 @@ export const runCommand: Tool<{ command: string; cwd?: string; timeout_sec?: num
         const needRaw = (filtered !== null && filtered.length < full.length) || total > MAX_COMMAND_OUTPUT;
         const rawPath = needRaw ? await persistRawOutput(full, a.command) : undefined;
         const m = modelOutputFor(a.command, full, exit, out, rawPath);
-        // 撞上 OS 沙箱的写保护：告诉模型是沙箱拦的，别反复换写法重试（看全文，精简过滤可能把这行滤掉）
-        const sbxNote = sandboxKind !== "none" && code !== 0 && /Read-only file system|Operation not permitted/i.test(full)
-          ? "\n[OS 沙箱：工作区外是只读的。确实要写工作区外，请在命令里写明目标路径（会先请用户批准，批准后这一次不进沙箱）]" : "";
+        // 撞上 OS 沙箱的写保护：告诉模型是沙箱拦的，别反复换写法重试（看全文，精简过滤可能把这行滤掉）；
+        // 同时打 sandboxSuspected 标记，内核会请用户批准出沙箱重跑一次（对标 Codex），拒绝则保留这次失败
+        const sandboxSuspected = sandboxKind !== "none" && code !== 0 && /Read-only file system|Operation not permitted/i.test(full);
+        const sbxNote = sandboxSuspected
+          ? "\n[OS 沙箱：工作区外是只读的，这次失败疑似被沙箱限制。内核会请用户批准出沙箱重跑一次；用户拒绝就不要换写法绕过沙箱]" : "";
         resolve({
           content: `[退出码 ${code}]\n${m.text}${sbxNote}`,
           isError: code !== 0,
           exitCode: code ?? undefined,
           ...(m.failureSignature ? { failureSignature: true } : {}),
+          ...(sandboxSuspected ? { sandboxSuspected: true } : {}),
           summary: `运行 ${cmd} · 退出码 ${code}${m.failureSignature ? "（输出里有失败）" : ""}`,
         });
       };

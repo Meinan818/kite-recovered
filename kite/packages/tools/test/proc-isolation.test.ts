@@ -213,10 +213,12 @@ test("Linux：run_command 在 bwrap 里——写工作区成功、写工作区�
     assert.notEqual(r2.exitCode, 0);
     assert.equal(existsSync(path.join(outside, "x.txt")), false);
     assert.match(r2.content, /OS 沙箱：工作区外是只读的/);
+    assert.equal(r2.sandboxSuspected, true, "打标记给内核请用户批准出沙箱重跑");
 
-    // 对照：不包沙箱时同一条能写（证明是沙箱拦的）
+    // 对照：不包沙箱时同一条能写（证明是沙箱拦的），且不打标记
     const r3 = await runCommand.run({ command: `echo out > '${path.join(outside, "x.txt")}'` }, { cwd: ws, osSandbox: "off" });
     assert.equal(r3.exitCode, 0, r3.content);
+    assert.equal(r3.sandboxSuspected, undefined);
 
     // setsid 脱离进程组：没有沙箱时整组 SIGKILL 杀不到它；bwrap 的 PID 命名空间一倒，它也没了
     const f = path.join(ws, "tick.txt");

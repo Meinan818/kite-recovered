@@ -12,7 +12,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ensureService, startLocalService, discoverIn, type ServiceHandle } from "./service.ts";
-import { loadSecretsIntoEnv, saveApiKey, removeApiKey, setupStatus, updateProvider, removeProvider, setDefaultModel, resolveFetchTarget,
+import { loadSecretsIntoEnv, migratePlaintextKeysOnBoot, saveApiKey, removeApiKey, setupStatus, updateProvider, removeProvider, setDefaultModel, resolveFetchTarget,
   type Cipher, type SaveKeyInput, type UpdateProviderInput } from "./settings.ts";
 import { createProvider, listModels, ModelListError, runSelfCheck } from "@kite/providers";
 import { discoverSkillsSafe } from "@kite/cli/src/mcp.ts";
@@ -126,6 +126,12 @@ async function firstModel(h: ServiceHandle): Promise<{ provider: string; model: 
 async function boot(): Promise<void> {
   if (process.platform !== "darwin") Menu.setApplicationMenu(null);
   takeFolderArg(process.argv);
+  // 旧版本明文 apiKey 自动迁进 keystore（与终端版同一迁移；演示模式不动用户配置）。
+  // 必须排在 loadKeysIntoEnv 之前，迁走的 key 这次启动就能读回来；失败不挡启动。
+  if (!DEMO) {
+    const migrated = migratePlaintextKeysOnBoot({ configFile: CONFIG, home: HOME });
+    if (migrated.length) log("已把 config.json 里的明文 apiKey 迁进 keystore：", migrated.join(", "));
+  }
   const r = await loadSecretsIntoEnv({ home: HOME, env: secretEnv, cipher });
   // 网页版 / kite serve 存的 key 在 keystore.json（DPAPI 等）：safeStorage 那份没有的再从这里补（已有的不覆盖）
   try { const k = loadKeysIntoEnv({ home: HOME, env: secretEnv }); if (k.loaded.length) log("从 keystore 读到 key：", k.loaded.join(", ")); }

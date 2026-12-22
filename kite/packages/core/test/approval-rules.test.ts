@@ -6,6 +6,7 @@ import path from "node:path";
 import type { Provider, StreamEvent } from "@kite/providers";
 import type { KiteEvent, PermissionMode, SandboxMode } from "@kite/protocol";
 import { Kernel, sandboxDecision, newSession, type KernelOptions } from "../src/index.ts";
+import { ToolRegistry } from "@kite/tools";
 
 function scripted(rounds: StreamEvent[][]): Provider {
   let i = 0;
@@ -167,4 +168,65 @@ test("审批附备注回传模型：允许/拒绝的附言都进下一步请求�
   await kernel.idle(sessionId);
   assert.ok(seen[1]?.includes("我批准了刚才的操作，补充一句）跑完把输出贴给我"), "允许附言进第二轮请求");
   assert.ok(seen[2]?.includes("我拒绝了刚才的操作）别跑这个，改读文件"), "拒绝附言进第三轮请求");
+});
+
+/** 假 run_command：沙箱里按脚本失败，沙箱外成功；记录每次拿到的 osSandbox 档 */
+function fakeShell(failInSandbox: "suspected" | "plain" | "none") {
+  const modes: (string | undefined)[] = [];
+  const registry = new ToolRegistry().register({
+    name: "run_command", description: "假命令", risk: "exec",
+    parameters: { type: "object", properties: { command: { type: "string" } }, required: ["command"] },
+    title: (a: { command: string }) => `正在运行 ${a.command}`,
+    async run(_a: { command: string }, ctx: { osSandbox?: string }) {
+      modes.push(ctx.osSandbox);
+      if (ctx.osSandbox === "workspace-write" && failInSandbox !== "none")
+        return { content: "[退出码 1]\nRead-only file system", isError: true, exitCode: 1,
+          ...(failInSandbox === "suspected" ? { sandboxSuspected: true } : {}), summary: "运行假命令 · 退出码 1" };
+      return { content: "[退出码 0]\nok", exitCode: 0, summary: "运行假命令 · 退出码 0" };
+    },
+  });
+  return { registry, modes };
+}
+const toolText = (t: Awaited<ReturnType<typeof setup>>) =>
+  t.kernel.history(t.sessionId).filter((m) => m.role === "tool").map((m) => (m as { content: string }).content).join("\n");
+
+test("沙箱失败疑似被限制：批准后出沙箱重跑一次，结果换成重跑的", async () => {
+  const fake = fakeShell("suspected");
+  const t = await setup([
+    [call("c1", "run_command", { command: "npm run build" }), done("tool_use")],
+    say("完"),
+  ], { permission: "full-auto", sandbox: "workspace-write", reply: () => ({ allow: true }), opts: { registry: fake.registry } });
+  await t.run();
+  assert.deepEqual(fake.modes, ["workspace-write", "off"], "先沙箱内、批准后沙箱外各跑一次");
+  assert.equal(t.approvals().length, 1, "只为出沙箱重跑弹一次审批");
+  assert.match(t.approvals()[0]!.description, /沙箱外重跑一次/);
+  assert.equal(t.approvals()[0]!.remember, undefined, "出沙箱不给“总是允许”选项");
+  assert.match(toolText(t), /用户批准后已在沙箱外重跑一次/);
+  assert.match(toolText(t), /\[退出码 0\]/);
+});
+
+test("沙箱失败疑似被限制：拒绝则不重跑，如实保留沙箱内失败", async () => {
+  const fake = fakeShell("suspected");
+  const t = await setup([
+    [call("c1", "run_command", { command: "npm run build" }), done("tool_use")],
+    say("完"),
+  ], { permission: "full-auto", sandbox: "workspace-write", reply: () => ({ allow: false }), opts: { registry: fake.registry } });
+  await t.run();
+  assert.deepEqual(fake.modes, ["workspace-write"], "拒绝后没有第二次执行");
+  assert.equal(t.approvals().length, 1);
+  assert.match(toolText(t), /用户拒绝出沙箱重跑，保留沙箱内失败结果/);
+  assert.match(toolText(t), /Read-only file system/);
+});
+
+test("非沙箱失败不触发出沙箱审批：普通失败和成功都只跑一次", async () => {
+  for (const kind of ["plain", "none"] as const) {
+    const fake = fakeShell(kind);
+    const t = await setup([
+      [call("c1", "run_command", { command: "echo hi" }), done("tool_use")],
+      say("完"),
+    ], { permission: "full-auto", sandbox: "workspace-write", reply: () => ({ allow: true }), opts: { registry: fake.registry } });
+    await t.run();
+    assert.deepEqual(fake.modes, ["workspace-write"], `${kind}：只跑一次`);
+    assert.equal(t.approvals().length, 0, `${kind}：不弹审批`);
+  }
 });

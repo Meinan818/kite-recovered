@@ -10,6 +10,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { PRESETS, PROVIDER_KINDS, normalizeBaseUrl, type ProviderKind } from "@kite/providers";
+import { loadConfigFile, migratePlaintextKeys } from "@kite/cli/src/config.ts";
+import type { KeystoreOpts } from "@kite/cli/src/keystore.ts";
 
 export { PROVIDER_PRESETS } from "@kite/providers";
 
@@ -492,6 +494,21 @@ export function resolveFetchTarget(o: { configFile: string; env: NodeJS.ProcessE
       ? `服务 ${provider} 还没有保存 key，请先填 key 再测试连接`
       : "请先填 API key 再测试连接");
   return { ...(provider ? { provider } : {}), kind: resolvedKind, baseUrl: normalizeBaseUrl(baseUrl), apiKey };
+}
+
+/**
+ * 桌面端启动时把旧版本写进 config.json 的明文 apiKey 自动迁走（与终端版同一实现，
+ * 见 @kite/cli 的 migratePlaintextKeys）：存进 keystore、config 改写 apiKeyEnv，
+ * 随后主进程 loadKeysIntoEnv 把迁走的 key 读进 secretEnv，照常可用。
+ * 迁移失败、配置写坏、服务名不合规都不挡启动：原样保留，下次再试。
+ * 返回这次迁走的服务名（不含 key 本身），给主进程记日志。
+ */
+export function migratePlaintextKeysOnBoot(o: { configFile: string; home: string }, ks?: Omit<KeystoreOpts, "home">): string[] {
+  try {
+    return migratePlaintextKeys(o.configFile, loadConfigFile(o.configFile), { ...ks, home: o.home }).migrated;
+  } catch {
+    return []; // 配置不是合法 JSON 等：启动流程后面会如实报配置错误，迁移这步不抢先崩
+  }
 }
 
 /** 启动时：把所有已存 key 解密进环境变量。解不开的（换了电脑/换了 Windows 账户）跳过并返回名字 */

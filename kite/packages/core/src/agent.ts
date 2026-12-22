@@ -875,7 +875,7 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal, 
     }
   }
 
-  const res = await registry.execute(call.name, call.args, {
+  let res = await registry.execute(call.name, call.args, {
     cwd: s.cwd, signal, sessionId: s.id, readCache: s.readCache,
     // 用户刚批准的工作区外写入：只对这一次调用、这几个路径放行
     ...(sandbox.outside?.length ? { approvedOutside: new Set(sandbox.outside) } : {}),
@@ -884,6 +884,38 @@ async function runToolCall(deps: TurnDeps, call: ToolCall, signal: AbortSignal, 
     onOutput: (chunk) => emit({ type: "terminal.output", stepId, chunk }),
       onBrowserFrame: (url, imageBase64) => emit({ type: "browser.frame", url, imageBase64 }),
   });
+  // 沙箱里失败且疑似被沙箱限制（工具打了 sandboxSuspected）：走现有审批通道请用户批准
+  // 出沙箱重跑一次（对标 Codex）。只对 run_command、只重跑一次；拒绝/中断就保留沙箱内失败。
+  // danger 标记让“总是允许”永不记规则——出沙箱每次都要用户当场点头。
+  if (res.isError && res.sandboxSuspected && call.name === "run_command" && command !== undefined && !signal.aborted) {
+    const approvalId = newId("appr");
+    const allowed = await new Promise<boolean>((resolve) => {
+      s.pending.set(approvalId, { tool: call.name, command, danger: true, resolve });
+      emit({
+        type: "approval.request", approvalId, command, danger: true,
+        description: `命令在沙箱里失败，疑似被沙箱限制（工作区外只读）。批准后在沙箱外重跑一次：${command}`,
+      });
+    });
+    s.pending.delete(approvalId);
+    if (allowed && !signal.aborted) {
+      // 审批等待期间用户可能切了档位：重跑前复检，点了“允许”也不能绕过拦截
+      const reblock = planBlockReason(s, call.name, tool, args) ?? sandboxDecision(s, call.name, tool, args).block;
+      if (reblock) {
+        res = { ...res, content: `${res.content}\n[用户已批准出沙箱重跑，但当前档位拦截，未重跑：${reblock}]` };
+      } else {
+        const rerun = await registry.execute(call.name, call.args, {
+          cwd: s.cwd, signal, sessionId: s.id, readCache: s.readCache,
+          ...(sandbox.outside?.length ? { approvedOutside: new Set(sandbox.outside) } : {}),
+          osSandbox: "off",
+          onOutput: (chunk) => emit({ type: "terminal.output", stepId, chunk }),
+          onBrowserFrame: (url, imageBase64) => emit({ type: "browser.frame", url, imageBase64 }),
+        });
+        res = { ...rerun, content: `[沙箱内失败，用户批准后已在沙箱外重跑一次]\n${rerun.content}` };
+      }
+    } else {
+      res = { ...res, content: `${res.content}\n[${signal.aborted ? "已中断，未出沙箱重跑" : "用户拒绝出沙箱重跑，保留沙箱内失败结果"}]` };
+    }
+  }
   // PostToolUse 钩子：工具已经跑完（撤不回），反馈/补充上下文追加在工具结果后面给模型
   {
     const extra: string[] = [];

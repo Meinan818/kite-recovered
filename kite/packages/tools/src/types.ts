@@ -57,6 +57,11 @@ export interface ToolResult {
   exitCode?: number;
   /** 退出码是 0 但输出里有失败签名（error TS / not ok / N failed）：验证证据按失败记 */
   failureSignature?: boolean;
+  /**
+   * 命令在 OS 沙箱里失败且输出像被沙箱写保护拦的（Read-only file system 等）：
+   * 内核据此请用户批准出沙箱重跑一次（对标 Codex）；用户拒绝就保留这次失败。
+   */
+  sandboxSuspected?: boolean;
 }
 
 export interface Tool<A = any> {
