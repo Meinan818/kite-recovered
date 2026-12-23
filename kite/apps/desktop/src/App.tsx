@@ -29,9 +29,9 @@ import { ContextPanel } from "./ContextPanel.tsx";
 import { StatusPanel, type StatusRow } from "./StatusPanel.tsx";
 import { Counts } from "./DiffCard.tsx";
 import { APPROVAL_OPTIONS, approvalRememberHint } from "./process.ts";
-import { Panel, type TabIx } from "./Panel.tsx";
+import type { TabIx } from "./Panel.tsx";
 import { AUTOVERIFY_KEY, parseAutoVerify, shouldAutoVerify, verifySignature, looksLikeTestRun, type VerifyState } from "./sidebar.ts";
-import { Palette, type PalItem, type PalState } from "./Palette.tsx";
+import type { PalItem, PalState } from "./Palette.tsx";
 import { untilBeat } from "./beat.ts";
 import { liveAppend, setLiveGrow } from "./live.ts";
 import { parseUiPrefs, serializeUiPrefs, UI_PREFS_KEY, DEFAULT_UI, defaultModelTarget, shownDefaultModel, dropUiDefault, enterAction, busyQueue, approvalKeyOwner, approvalDock, type UiPrefs, type SectionId } from "./settingsModel.ts";
@@ -108,6 +108,9 @@ const ANIM_EVENTS = new Set(["approval.request", "turn.started", "turn.finished"
 const PetStage = lazy(() => import("./PetStage.tsx").then((m) => ({ default: m.PetStage })));
 /** 整页设置（含服务商向导、桌宠预览）也单独一个包：第一次打开设置时才拉，之后一直挂着（收起动画照旧） */
 const Settings = lazy(() => import("./Settings.tsx").then((m) => ({ default: m.Settings })));
+/** 右栏面板（文件树/改动/终端/Review，默认收起）与命令面板（Ctrl+K 才开）也单独分包：首屏不解析，第一次打开才拉 */
+const Panel = lazy(() => import("./Panel.tsx").then((m) => ({ default: m.Panel })));
+const Palette = lazy(() => import("./Palette.tsx").then((m) => ({ default: m.Palette })));
 /** 往上翻到顶时一次向内核拉多少个更早的回合 */
 const OLDER_FETCH = 60;
 const DEMO = params.has("demo"), REC = params.has("rec"), PERF = params.has("perf"), FPS = params.has("fps");
@@ -268,6 +271,9 @@ export function App() {
     };
   }
   const u = ui.current;
+  /** 右栏/命令面板开过一次就一直挂着（懒加载包只拉一次，收起动画要它还在；没开过不拉，首屏更轻） */
+  const panelUsedRef = useRef(false); if (u.layout.rightOpen) panelUsedRef.current = true;
+  const palUsedRef = useRef(false); if (u.pal.open) palUsedRef.current = true;
   /** 真实模型清单：demo 用内置展示表；真实模式从 /api/models 取，再补上展示信息 */
   const models: ModelInfo[] = useMemo(() => {
     if (DEMO) return MODELS;
@@ -1798,7 +1804,7 @@ export function App() {
         {/* ---------- 右栏：悬浮内嵌玻璃面板 ---------- */}
         <div className={"panelwrap" + (u.layout.rightOpen ? " ron" : "")}>
           <div className="pslide" style={{ width: RW0 }}>
-            <Panel hidden={R < 0.5 && !u.layout.rightOpen} t={t} tab={u.tab} tabAt={u.tabAt} onTab={(i) => { act(); setTab(i, now(), true); }}
+            {panelUsedRef.current && <Suspense fallback={null}><Panel hidden={R < 0.5 && !u.layout.rightOpen} t={t} tab={u.tab} tabAt={u.tabAt} onTab={(i) => { act(); setTab(i, now(), true); }}
               cwd={s.cwd} demo={DEMO}
               tree={tree} changes={s.changes} changesAt={s.changesAt} browser={s.browser} browsing={browsing}
               term={s.termLines} running={runStep && !s.approval ? { title: runStep.title, at: runStep.startedAt } : undefined}
@@ -1807,7 +1813,7 @@ export function App() {
               checkpoints={checkpoints} onRewind={rewind}
               fileView={fileView} onOpenFile={openFile} onCloseFile={() => setFileView(undefined)}
               userTerm={userTerm} onRunCommand={(c) => runUserCommand(c)} onStopCommand={stopUserCommand} onTermInput={sendUserTermInput}
-              verify={verify} autoVerify={autoVerify} onToggleAutoVerify={toggleAutoVerify} review={reviewProps} />
+              verify={verify} autoVerify={autoVerify} onToggleAutoVerify={toggleAutoVerify} review={reviewProps} /></Suspense>}
           </div>
         </div>
 
@@ -1819,10 +1825,10 @@ export function App() {
         <div id="splitR" style={{ left: splitX, opacity: glow }} />
       </div>
 
-      <Palette st={u.pal} t={t} items={palItems}
+      {palUsedRef.current && <Suspense fallback={null}><Palette st={u.pal} t={t} items={palItems}
         onQuery={(q) => { u.pal.q = q; u.pal.sel = 0; u.pal.selAt = now(); palSearch(q); kick(600); }}
         onMove={(i) => { u.pal.sel = i; u.pal.selAt = now(); kick(600); }}
-        onRun={(it) => { closePal(); it.run(); }} onClose={closePal} />
+        onRun={(it) => { closePal(); it.run(); }} onClose={closePal} /></Suspense>}
 
       {/* 主题切换的棱镜光带：中心一道白色亮线，两侧一圈很淡的光谱色，只在扫过的 1.3 秒里出现 */}
       {swP >= 0 && (() => {

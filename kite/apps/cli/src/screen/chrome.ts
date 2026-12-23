@@ -7,31 +7,38 @@ import { S, spin, grad, effortBars, EFFORT_IDX, EFFORT_NAME, PERM_LABEL, liveSpe
 import type { ScreenModel } from "./model.ts";
 import { petFrame, PET_COLOR_MAP, type PetMode } from "../pets.ts";
 import { commandRisk } from "../danger.ts";
+import { composerLines, COMPOSER_MAX_LINES } from "../extras.ts";
 
 export type Phase = "welcome" | "busy" | "wait" | "idle";
 
 /** 输入框：玻璃底板，左边橙色提示符，右边发送提示；忙时占位文字提示可以随时补充 */
 export function drawComposer(g: Grid, m: ScreenModel, x0: number, w: number, y: number, placeholder: string, busy: boolean): void {
-  g.slab(x0, y, w, 3, C.slab3, C.slab2);
+  const lines = composerLines(m.input);
+  g.slab(x0, y, w, lines + 2, C.slab3, C.slab2);
   // 第一行内容提亮一点当高光
   for (let i = 0; i < w; i++) { const c = g.cell(x0 + i, y); if (c) c.fg = mix(c.fg ?? C.slab3, C.white, 0.035); }
   g.put(x0 + 2, y + 1, "›", { fg: C.ac, b: true });
-  const hint = busy ? (w >= 100 ? "enter 改向 · alt+enter 排队 · esc 打断" : "enter 改向 · esc 打断") : "enter 发送 · tab 思考";
+  const hint = busy ? (w >= 100 ? "enter 改向 · alt+enter 排队 · esc 打断" : "enter 改向 · esc 打断") : lines > 1 ? "enter 发送 · \\+enter 换行" : "enter 发送 · tab 思考";
   const hintW = textWidth(hint);
   const room = w - 8 - (w > 70 ? hintW + 2 : 0);
   const blink = Math.floor(m.t * 2.2) % 2 === 0;
   if (m.input) {
-    // 输入太长时只露末尾（光标总在可见处）
-    let shown = m.input;
-    while (textWidth(shown) > room - 1) shown = [...shown].slice(1).join("");
-    const ex = g.put(x0 + 4, y + 1, shown, { fg: C.t1 });
-    if (blink) g.put(ex, y + 1, " ", { bg: C.t1 });
+    // 多行：露最后 COMPOSER_MAX_LINES 行；每行太长只露末尾（光标总在可见处）
+    const all = m.input.split("\n");
+    const shownLines = all.slice(-COMPOSER_MAX_LINES);
+    shownLines.forEach((line, i) => {
+      let shown = line;
+      while (textWidth(shown) > room - 1) shown = [...shown].slice(1).join("");
+      const ex = g.put(x0 + 4, y + 1 + i, shown, { fg: C.t1 });
+      if (i === shownLines.length - 1 && blink) g.put(ex, y + 1 + i, " ", { bg: C.t1 });
+    });
+    if (all.length > COMPOSER_MAX_LINES) g.put(x0 + 4, y, `↑ 上面还有 ${all.length - COMPOSER_MAX_LINES} 行`, { fg: C.t4 });
   } else {
     const ph = truncate(placeholder, room);
     g.put(x0 + 4, y + 1, ph, { fg: C.t3 });
     if (!busy && blink) g.put(x0 + 4 + textWidth(ph) + 1, y + 1, " ", { bg: C.t2 });
   }
-  if (w > 70) g.put(x0 + w - 3 - hintW, y + 1, hint, { fg: C.t4 });
+  if (w > 70) g.put(x0 + w - 3 - hintW, y + lines, hint, { fg: C.t4 });
 }
 
 /**

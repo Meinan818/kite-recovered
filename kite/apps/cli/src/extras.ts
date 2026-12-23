@@ -112,3 +112,28 @@ export function decideSend(o: { busy: boolean; queue?: boolean }): SendDecision 
   if (!o.busy) return "send";
   return o.queue ? "queue" : "steer";
 }
+
+/* ---------------- 多行输入 ---------------- */
+
+/** 输入框最多露几行（再多只露末尾几行，内容不丢） */
+export const COMPOSER_MAX_LINES = 5;
+
+/**
+ * 回车时先看是不是续行：行尾单个反斜杠 + 回车 = 换行不发送（对标 Claude Code 的 \+Enter，
+ * 很多终端分不清 Shift+Enter）；双反斜杠结尾是字面反斜杠，照常发送。
+ * 返回换行后的输入；不是续行返回 undefined（走正常发送）。
+ */
+export function enterNewline(input: string): string | undefined {
+  if (!input.endsWith("\\") || input.endsWith("\\\\")) return undefined;
+  return input.slice(0, -1) + "\n";
+}
+
+/** 粘贴/打字进来的文本清洗：保留换行（多行粘贴不压成一行），去掉 \r 和其它控制字符，tab 换成两个空格 */
+export function cleanTypedText(ch: string): string {
+  return ch.replace(/\r\n?/g, "\n").replace(/\t/g, "  ").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
+}
+
+/** 输入框要占几行高（1..COMPOSER_MAX_LINES） */
+export function composerLines(input: string): number {
+  return Math.min(COMPOSER_MAX_LINES, Math.max(1, input.split("\n").length));
+}

@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseSlash, COMMANDS } from "../src/slash.ts";
 import { parseMcpServers, resolveConfig } from "../src/config.ts";
-import { decideSend, formatGoal, normalizeGoal, normalizeQueued, normalizeSkills, withSkillsAppendix } from "../src/extras.ts";
+import { decideSend, enterNewline, cleanTypedText, composerLines, formatGoal, normalizeGoal, normalizeQueued, normalizeSkills, withSkillsAppendix } from "../src/extras.ts";
 import { wireMcp, runMcpCmd, scanSkillsFallback, discoverSkillsSafe, runWorktree } from "../src/mcp.ts";
 import { reduce, initialState } from "../src/state.ts";
 import type { KiteEvent } from "@kite/protocol";
@@ -180,4 +180,17 @@ test("worktree：merge/discard 不带参数报错；真仓库建+丢弃", async 
   const dropped = await runWorktree("discard", dir, "fix-x");
   assert.equal(dropped.ok, true, dropped.text);
   assert.equal(existsSync(made.path!), false);
+});
+
+test("多行输入：\\+回车续行、双反斜杠照常发送、粘贴保留换行、输入框行数封顶", () => {
+  assert.equal(enterNewline("第一行\\"), "第一行\n");
+  assert.equal(enterNewline("第一行\n第二行\\"), "第一行\n第二行\n");
+  assert.equal(enterNewline("路径 C:\\\\"), undefined); // 双反斜杠=字面，不续行
+  assert.equal(enterNewline("普通一句话"), undefined);
+  assert.equal(enterNewline(""), undefined);
+  assert.equal(cleanTypedText("a\r\nb\rc"), "a\nb\nc");
+  assert.equal(cleanTypedText("x\ty\x07z"), "x  yz");
+  assert.equal(composerLines(""), 1);
+  assert.equal(composerLines("a\nb\nc"), 3);
+  assert.equal(composerLines(Array(9).fill("x").join("\n")), 5);
 });

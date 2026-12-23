@@ -13,6 +13,7 @@ import { drawWelcome } from "./welcome.ts";
 import { drawSidebar } from "./sidebar.ts";
 import { drawComposer, drawFooter, drawStatus, drawApproval, drawPlanPanel, drawPopups, drawPets, type Phase } from "./chrome.ts";
 import type { PetMode } from "../pets.ts";
+import { composerLines } from "../extras.ts";
 
 export type { ScreenModel, RecentSession } from "./model.ts";
 export { sidebarWidth } from "./model.ts";
@@ -27,7 +28,9 @@ export function phaseOf(m: ScreenModel): Phase {
 export function drawScreen(m: ScreenModel): Grid {
   const { cols, rows, state: s } = m;
   const g = new Grid(cols, rows);
-  const ROW_FOOT = rows - 1, ROW_COMP = rows - 5;
+  const ROW_FOOT = rows - 1;
+  // 输入框随多行输入长高（最多 5 行），整体往上顶，对话区相应变矮
+  const ROW_COMP = rows - 4 - composerLines(m.input);
   const phase = phaseOf(m);
   // 刚发出第一句：欢迎页 0.3 秒淡出
   const fading = m.sentAt !== undefined && m.now - m.sentAt < 300 && s.entries.filter((e) => e.kind === "user").length <= 1;

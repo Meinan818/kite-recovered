@@ -14,7 +14,7 @@ import { expandMentions, suggestFiles, completeMention } from "./mentions.ts";
 import { drawScreen, toAnsiLines, makeChalk, phaseOf, type RecentSession, type ScreenModel } from "./screen/index.ts";
 import { gatherProject, type ProjectInfo } from "./project.ts";
 import { FrameWriter, type FrameOut } from "./screen/writer.ts";
-import { decideSend, formatGoal, formatSkills, withSkillsAppendix, SANDBOX_LABEL, type SkillInfo } from "./extras.ts";
+import { decideSend, enterNewline, cleanTypedText, formatGoal, formatSkills, withSkillsAppendix, SANDBOX_LABEL, type SkillInfo } from "./extras.ts";
 import { discoverSkillsSafe, formatMcpStatus, runWorktree, type McpStatus } from "./mcp.ts";
 import { formatResumeList, pickResume, resumeEntries } from "./sessions.ts";
 import { hooksCommand } from "./hooks-cmd.ts";
@@ -256,7 +256,7 @@ export function App(props: AppProps) {
     const r = parseSlash(text, models);
     switch (r.type) {
       case "not-slash": return false;
-      case "help": say(COMMANDS.map((c) => `${c.name}\t${c.desc}`).join("\n") + "\n按键\t忙时回车=改向 · Alt+回车或 /queue=排队 · esc 打断 · ctrl+b 侧栏 · ctrl+t 计划 · ctrl+o 详情 · PgUp/PgDn 翻看历史"); break;
+      case "help": say(COMMANDS.map((c) => `${c.name}\t${c.desc}`).join("\n") + "\n按键\t忙时回车=改向 · Alt+回车或 /queue=排队 · 行尾加 \\ 再回车=换行（可多行，粘贴也保留换行） · esc 打断 · ctrl+b 侧栏 · ctrl+t 计划 · ctrl+o 详情 · PgUp/PgDn 翻看历史"); break;
       case "list-models": say(models.map((m) => `${m.provider === state.model?.provider && m.model === state.model.model ? "● " : "  "}${m.provider}/${m.model}`).join("\n")); break;
       case "set-model": cmd({ type: "session.setModel", sessionId: sid, model: r.model }); say(`已切换到 ${r.model.provider}/${r.model.model}`); break;
       case "set-effort": effortRef.current = r.effort; cmd({ type: "session.setEffort", sessionId: sid, effort: r.effort }); break;
@@ -415,6 +415,8 @@ export function App(props: AppProps) {
       return;
     }
     if (key.return) {
+      // 行尾单个反斜杠+回车=换行不发送（多行输入）；Alt+回车仍是排队，不走续行
+      if (!key.meta) { const nl = enterNewline(input); if (nl !== undefined) { setInput(nl); return; } }
       const text = input.trim();
       if (!text) return;
       setInput("");
@@ -434,7 +436,7 @@ export function App(props: AppProps) {
       if (ch === "d") setShowDiff((v) => !v);
       return;
     }
-    if (ch && !key.ctrl && !key.meta) setInput((v) => v + ch.replace(/[\r\n]+/g, " "));
+    if (ch && !key.ctrl && !key.meta) setInput((v) => v + cleanTypedText(ch));
   });
 
   const model: ScreenModel = {

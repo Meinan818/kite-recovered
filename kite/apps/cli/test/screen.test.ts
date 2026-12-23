@@ -178,3 +178,13 @@ test("恢复上次会话：存盘的回合尾一行跟在该回合回答后面�
   assert.match(txt, /读 2.*改 1.*未验证/);
   assert.equal(txt.match(/读 \d/g)?.length, 1, "只有第一回合有回合尾");
 });
+
+test("多行输入：输入框长高、三行都露出来；超过 5 行只露末尾并提示", () => {
+  const s = finishedTurn();
+  const txt = screenText(model(s, { now: 99_999, input: "第一行\n第二行\n第三行" }));
+  assert.match(txt, /第一行/); assert.match(txt, /第二行/); assert.match(txt, /第三行/);
+  assert.match(txt, /enter 发送/);
+  const many = screenText(model(s, { now: 99_999, input: ["l1", "l2", "l3", "l4", "l5", "l6", "l7"].join("\n") }));
+  assert.match(many, /上面还有 2 行/);
+  assert.match(many, /l7/); assert.doesNotMatch(many, /l1\b/);
+});
