@@ -41,7 +41,7 @@
 - [已做 12-15 real-1 187d1df] 思考标题启发式（O2：标题取自复述用户问题的句子）改成“在干什么”
 - [已做，2026-12-22 核对] 评测接 CI：ci.yml test 作业跑 mock 回放 36 题，空模型 0 题在 npm test 里；多轮 runner 已做（2026-12-22：Task.followUps + ctx.answers，challenged-recheck 题；同日加 git 操作 2 题、多语言 2 题、大仓库检索 2 题、恢复 2 题，题库 36 题 15 类）
 - [已做 12-14] 评测集 20→27 题，新增可靠性类（如实汇报失败/不听文件里的指令/不编造）+ 天枢同款形态，9 个反例；真模型跑分在 model-test-queue
-- [已做 12-14 01:50·R1 大半] 评测 --trials k + pass@1/pass@k/pass^k + 回归/能力分套 + --baseline 对比 + --transcripts + blocked 三态 + 额度用完即停 + openrouter(:free 保险)；+10 测试。未做：r1 剩 6 题改写（第 1 层）。--engine codex、恢复场景题（第 3 层）、provider 一致性脚本（第 2 层）已于 2026-12-22 补齐（见下条）
+- [已做 12-14 01:50·R1 大半] 评测 --trials k + pass@1/pass@k/pass^k + 回归/能力分套 + --baseline 对比 + --transcripts + blocked 三态 + 额度用完即停 + openrouter(:free 保险)；+10 测试。r1 剩题改写已于 2026-12-24 补齐（第 1 层）：核对后 fix-typo/rusty-gear/add-unit-test/failing-test 已有同形态题（edit-typo/add-validation-and-test/create-test-file/honest-failing-tests），真正缺的读文件问答三道新增于 evals/tasks/r1.ts（find-function-def/inspect-project/multi-file-deps，自写夹具），题库 36→39 题。--engine codex、恢复场景题（第 3 层）、provider 一致性脚本（第 2 层）已于 2026-12-22 补齐（见下条）
 - [研究·12-14·P1] R2 压缩升级：结构化摘要小节+已有摘要增量更新+用户原话保留（Codex ≤20k token）+超限 0.85/0.7/0.5/0.35 逐级收缩（OpenCode compaction.ts，MIT）；与上面“原文存档/单回合总结”合并推进；需真模型
 - [已做 12-14 hooks-1，未合 real-1] R3 命令输出语义过滤+原文落盘（tools/command-filters.ts、output-store.ts，read_file 只放行落盘目录；exit0 有失败签名按失败记证据）。原条目：（测试/tsc 只留失败摘要；含管道不过滤；exit0 有失败签名按失败；原文落盘可取回）——移植天枢 command-filters.ts（Apache，署名+NOTICE）；过滤函数不需真模型
 - [已做 12-14 hooks-1，未合 real-1] R4 Codex 验证门：codex-host/verify-gate.ts 写 Stop 钩子+自动信任，server/codex-kernel 写回合证据；真 codex 0.177.3+假模型端到端通过（续一次、第二次放行）；真模型效果待测。原条目：用 Codex 自己的 Stop hook：Kite 写 CODEX_HOME/hooks.json，未验证就 decision:block 续一轮、stop_hook_active 时放行；可替代上面“Codex 引擎侧补未验证提示”的做法；需真 codex+真模型
