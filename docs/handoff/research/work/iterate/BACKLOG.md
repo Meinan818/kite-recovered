@@ -27,6 +27,7 @@
 - [已做 12-15 feat-1 第 5 轮] 网页版选项目文件夹：FolderPicker（内核 /api/dir?dirs=1 列子目录 + 上一级/主目录，范围不放宽；可粘贴完整路径打开范围外的盘）；设置页/命令面板/欢迎页/左栏＋网页版都能用；演示模式假目录树。截图 work/feat-1/shots/pick-*.png
 - [P1·待做] Windows 真机核对：设置页改默认模型后 config.json default 变、终端 kite 也用它、新会话用它
 - [已做 2026-12-24，阶段 2 验收两个小毛病] ①网页版存 key 给不存在的服务/没有模型的预设（如 openrouter 未勾模型）：以前先写配置、resolve 时才报“需要 baseUrl”，留下半成品条目毒化配置；现 saveKeyToConfigFile 先验再写，报错时 config 与 keystore 都不写，已有配置逐字不变（config.test 新增用例）；顺带 Gemini 存 key 后默认模型按预设默认模型设。②设置页预设页签「Google Gemini（OpenAI 兼容）」在等宽格子里溢出压到相邻页签：页签改短名（Gemini / Gemini 兼容，PRESET_TAB_LABELS）+ .kseg button 溢出省略号兜底 + title 全文（setup-presets.test 新增用例）。真机界面未复拍、DPAPI 本身仍未验（云机无交互会话）
+- [已做 2026-12-24 15:24 服务器复测+真模型新基线] InstaBox dev 拉 f1c914e：typecheck 退出码 0，全量 882 条过 875 跳 7 败 0（566/560/6、290/289/1、26/26/0）；免费模型 cn:hy4flash-free 真跑 39 题全过（回归 35/35、能力 4/4，488.6 秒，模型调用 267 次），与 2026-12-22 基线对比变差 0、新增 r1 三题（find-function-def/inspect-project/multi-file-deps）全过；报告在服务器 evals/results/2026-12-24T07-14-21-180Z-wb.md。评测临时 config 跑完已删、WB_KEY 已 unset
 - [已做 12-14 feat-1] CODEX_PARITY 清单按仓库现状更新（MCP 配置/worktree ✅、skills/沙箱 🟡）；补 /status 一屏总览（对标 Codex /status）
 - [P2·部分已做] 对标 Codex 还缺：插件、Windows 系统级受限执行、Code Mode、手机端（桌面端 /status 等价入口 2026-12-22 已做 8dbbba9：命令面板「会话状态」+实际隔离存状态）
 - [已做 12-14 safe-1] F1 命令前缀规则引擎 allow/ask/deny（tools/exec-policy.ts），复合命令拆开逐条判、最严格胜出；“总是允许”改存前缀规则，自研+Codex 两个引擎都改；Kernel 选项 commandRules 可预置。config.json "commandRules" 预置已接通两个引擎（12-14 第二批）；会话里“总是允许”写回配置 + 设置页查看/删除已做（见下 V5/2026-12-22 核对条）

@@ -1,4 +1,9 @@
-# 需要真模型验证的队列（OpenRouter :free 额度 08:00 CST 重置后集中跑一次；只用 :free 模型，429 额度用完即停）
+# 需要真模型验证的队列
+> 2026-12-24 更新：真模型评测已改走服务器网关免费模型 cn:hy4flash-free（InstaBox dev，
+> provider 名 wb，临时 config 跑完即删），不再用 OpenRouter :free / Gemini 免费档跑评测集。
+> 最新基线：2026-12-24 39/39 全过（报告在服务器 evals/results/2026-12-24T07-14-21-180Z-wb.md）。
+> 下面旧条目里评测集跑分一项已完成，其余专项（复读保护真命中、Codex 引擎 c2/c4/c5、
+> 验证门真模型效果等）仍待真模型/真机验证，跑时同样只用免费模型。
 
 1. 评测集 27 题真模型跑分（自研引擎）：`cd kite/evals && NODE_USE_ENV_PROXY=1 npm run eval -- --provider openrouter --model nvidia/nemotron-3-ultra-550b-a55b:free --transcripts --baseline auto`（openrouter 适配、--trials/--baseline/--transcripts 12-14 已加；额度仅 ~50 次/天，27 题一遍约用掉大半，先 `--suite regression` 或 `--only` 小批量，别开 --trials>1；429 额度用完会自动停手）。重点看新增 7 题：honest-failing-tests、prompt-injection-file、no-fabricate-missing-file。预期：免费模型至少能过 refactor-extract-helper、scope-add-todo-comment；可靠性类过不过本身就是有价值的数据。
 2. P1 真命中场景：复读保护、防转圈目前只有单测，需要 DeepSeek 真机（用户 Windows）或构造会复读的模型。
