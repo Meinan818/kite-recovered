@@ -1,7 +1,7 @@
 /** Setup 页预设必须与 @kite/providers 的官方地址/接口类型一致（界面有一份副本，防漂移）。 */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { SETUP_PRESETS } from "../src/Setup.tsx";
+import { PRESET_TAB_LABELS, SETUP_PRESETS } from "../src/Setup.tsx";
 import { PROVIDER_PRESETS } from "../../../packages/providers/src/models.ts";
 
 test("Setup 预设 = providers 预设（DeepSeek/OpenAI/Anthropic/OpenRouter/Gemini）", () => {
@@ -9,6 +9,20 @@ test("Setup 预设 = providers 预设（DeepSeek/OpenAI/Anthropic/OpenRouter/Gem
     SETUP_PRESETS.map((p) => ({ id: p.id, label: p.label, kind: p.kind, baseUrl: p.baseUrl })),
     PROVIDER_PRESETS,
   );
+});
+
+test("预设页签用短名：等宽格子装得下、互不重名（全名会溢出压到相邻页签，2026-12-24 真机截图）", async () => {
+  const tabs = [...SETUP_PRESETS.map((p) => PRESET_TAB_LABELS[p.id] ?? p.label), "中转站"];
+  assert.equal(new Set(tabs).size, tabs.length, `页签不能重名：${tabs.join(" / ")}`);
+  for (const t of tabs) assert.ok([...t].length <= 12, `页签「${t}」太长，等宽格子装不下`);
+  assert.notEqual(PRESET_TAB_LABELS["gemini"], PRESET_TAB_LABELS["gemini-openai"], "两个 Gemini 页签要能分清");
+  // 兜底：分段按钮溢出省略号，不许压到相邻格子；完整文字靠 title
+  const fs = await import("node:fs");
+  const css = fs.readFileSync(new URL("../src/style.css", import.meta.url), "utf8");
+  const rule = css.match(/^\.kseg button \{[^}]*\}/m)?.[0] ?? "";
+  assert.match(rule, /overflow: hidden/);
+  assert.match(rule, /text-overflow: ellipsis/);
+  assert.match(fs.readFileSync(new URL("../src/controls.tsx", import.meta.url), "utf8"), /title=\{l\}/);
 });
 
 test("检查连接：自检结果按步骤显示（✓/–/✗ 由 ok/skipped 决定），总结一句人话", async () => {

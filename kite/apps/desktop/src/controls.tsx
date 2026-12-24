@@ -23,7 +23,7 @@ export function Seg<T extends string | number>({ items, value, onPick, label, wi
     <span className={"kseg" + (wide ? " wide" : "")} role="radiogroup" aria-label={label} style={{ gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))` }}>
       <b className="kseg-pill" style={{ width: `calc((100% - 4px) / ${items.length})`, transform: `translateX(${i * 100}%)` }} />
       {items.map(([v, l]) => (
-        <button type="button" key={String(v)} role="radio" aria-checked={v === value} className={v === value ? "on" : ""} onClick={() => onPick(v)}>{l}</button>
+        <button type="button" key={String(v)} role="radio" aria-checked={v === value} className={v === value ? "on" : ""} title={l} onClick={() => onPick(v)}>{l}</button>
       ))}
     </span>
   );

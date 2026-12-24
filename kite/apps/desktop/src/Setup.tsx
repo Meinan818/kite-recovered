@@ -58,6 +58,17 @@ export const SETUP_PRESETS = [
   { id: "gemini-openai", label: "Google Gemini（OpenAI 兼容）", kind: "openai-chat", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai" },
 ] as const;
 
+/**
+ * 预设页签的短名：页签是等宽格子（7 个），全名「Google Gemini（OpenAI 兼容）」装不下会溢出
+ * 压到相邻页签上（2026-12-24 真机验收截图实测）。全名仍在 SETUP_PRESETS.label 里，
+ * 页签只用短名；.kseg button 另有溢出省略号兜底。
+ */
+export const PRESET_TAB_LABELS: Record<string, string> = {
+  anthropic: "Anthropic",
+  gemini: "Gemini",
+  "gemini-openai": "Gemini 兼容",
+};
+
 /** 这些预设不拉列表也能保存（主进程按 PRESET_MODELS 补默认模型） */
 const HAS_DEFAULT_MODELS = new Set(["deepseek", "gemini", "gemini-openai"]);
 
@@ -314,7 +325,7 @@ export function ProviderManager({ onDone }: { onDone?: () => void }) {
       return next;
     });
 
-  const presetItems = [...SETUP_PRESETS.map((p) => [p.id, p.id === "anthropic" ? "Anthropic" : p.label] as const), ["custom", "中转站"] as const];
+  const presetItems = [...SETUP_PRESETS.map((p) => [p.id, PRESET_TAB_LABELS[p.id] ?? p.label] as const), ["custom", "中转站"] as const];
   return (
     <div className="kp">
       {status && !status.canStoreSecrets && <div className="kset-msg warn">这台电脑无法用系统加密保存 key，请改用环境变量，或检查系统凭据服务。</div>}

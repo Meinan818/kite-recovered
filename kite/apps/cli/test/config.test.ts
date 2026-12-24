@@ -156,6 +156,31 @@ test("网页版存 key：明文不进 config.json（只记 apiKeyEnv，key 进 k
   assert.ok(r.usable.some((m) => m.provider === "deepseek"));
 });
 
+test("网页版存 key：服务不存在/没有模型先报错、什么都不写（不留半成品条目毒化配置）", async () => {
+  const { saveKeyToConfigFile } = await import("../src/config.ts");
+  const { existsSync, readFileSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "kite-key-bad-"));
+  const file = join(dir, "config.json");
+  const ks = { home: dir, platform: "linux" as const, run: () => ({ status: 1, stdout: "" }) };
+  // 不存在的服务（2026-12-24 真机验收实测：以前会先写配置、resolve 时才报需要 baseUrl）
+  assert.throws(() => saveKeyToConfigFile(file, "no-such-service", "sk-x", ks), /不存在.*没有写入/);
+  assert.ok(!existsSync(file), "报错时 config.json 没有被创建");
+  assert.ok(!existsSync(join(dir, "keystore.json")), "报错时 key 也没有存进 keystore");
+  // 内置预设但没有默认模型（openrouter 要自己勾模型）：同样先报错不写
+  assert.throws(() => saveKeyToConfigFile(file, "openrouter", "sk-x", ks), /还没有模型.*没有写入/);
+  assert.ok(!existsSync(file));
+  // 已有自定义服务（baseUrl+models 齐全）照常存；已有配置在报错后逐字不变
+  writeFileSync(file, JSON.stringify({ providers: { relay: { baseUrl: "http://x/v1", models: ["g"] } } }));
+  const before = readFileSync(file, "utf8");
+  assert.throws(() => saveKeyToConfigFile(file, "ghost", "sk-x", ks), /不存在/);
+  assert.equal(readFileSync(file, "utf8"), before, "已有配置不被失败的存 key 改动");
+  saveKeyToConfigFile(file, "relay", "sk-relay", ks);
+  const cfg = JSON.parse(readFileSync(file, "utf8"));
+  assert.equal(cfg.providers.relay.apiKeyEnv, "KITE_SECRET_RELAY");
+  assert.equal(cfg.default, "relay/g", "没默认时设成这个服务的第一个模型");
+  assert.ok(resolveConfig(loadConfigFile(file), { KITE_SECRET_RELAY: "sk-relay" }).usable.some((m) => m.provider === "relay"));
+});
+
 test("gemini 预设不写 models 时默认 gemini-4-hydrogen / gemini-3.5-flash", () => {
   const r = resolveConfig({ providers: { gemini: { preset: "gemini", apiKey: "k" } } }, {});
   assert.deepEqual(r.models.map((m) => m.model), ["gemini-4-hydrogen", "gemini-3.5-flash"]);

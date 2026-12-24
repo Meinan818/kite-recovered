@@ -452,6 +452,9 @@ export function addCommandRuleToConfigFile(file: string, rule: CommandRule): boo
  * config.json 只写 `"apiKeyEnv": "KITE_SECRET_<服务名>"`，明文 key 不进 config.json（原来写过的明文 apiKey 一并删掉）。
  * 桌面版（Electron）不走这里：它用 safeStorage 加密存 ~/.kite/secrets.json，config 里同样只写 apiKeyEnv。
  * 已有同名服务就只换 key（保留 models 等其它字段）；没有就按预设新建；没有默认模型时顺手设成它。
+ * 服务不存在又不是内置预设、或这个服务还没有任何模型时，先报错、什么都不写——
+ * 不然会留下一个没有 baseUrl / 没有模型的半成品条目，之后每次读配置都在 resolve 时炸掉
+ * （2026-12-24 阶段 2 真机验收实测踩到）。
  * 返回新配置和 key 实际存法（界面据此说明存在哪）。
  */
 export function saveKeyToConfigFile(file: string, provider: string, key: string, ks?: Omit<KeystoreOpts, "home"> & { home?: string }): { config: ConfigFile; scheme: KeyScheme } {
@@ -464,6 +467,14 @@ export function saveKeyToConfigFile(file: string, provider: string, key: string,
   const providers = { ...(cfg.providers ?? {}) };
   const old = providers[provider] ?? {};
   const isPreset = (PRESETS as Record<string, unknown>)[provider] !== undefined;
+  // 先验再写：写完才在 resolve 时报错的话，半成品条目已经落盘，配置就此读不了
+  if (old.preset && (PRESETS as Record<string, unknown>)[old.preset] === undefined)
+    throw new Error(`服务 ${provider}：不认识的预设 ${old.preset}（可用：${Object.keys(PRESETS).join("、")}），这次没有写入任何东西`);
+  if (!isPreset && !old.baseUrl && !old.preset)
+    throw new Error(`服务 ${provider} 不存在，也不是内置预设（可用：${Object.keys(PRESETS).join("、")}）：先在桌面版设置里新增这个服务（填接口地址和模型），或在 config.json 里给它写上 baseUrl 和 models，再存 key。这次没有写入任何东西`);
+  const models = old.models?.length ? old.models : presetDefaultModels(old.preset ?? (isPreset ? provider : undefined));
+  if (!models.length)
+    throw new Error(`服务 ${provider} 还没有模型：先在桌面版设置里给它拉取/勾选模型，或在 config.json 里给它写上 models，再存 key。这次没有写入任何东西`);
   const { apiKey: _drop, ...rest } = old;
   void _drop;
   providers[provider] = { ...(isPreset && !old.preset && !old.baseUrl ? { preset: provider } : {}), ...rest, apiKeyEnv: secretEnvName(provider) };
@@ -471,8 +482,7 @@ export function saveKeyToConfigFile(file: string, provider: string, key: string,
   const scheme = putKey({ ...ks, home: ks?.home ?? kiteHome() }, provider, k);
   const next: ConfigFile = { ...cfg, providers };
   if (!next.default) {
-    const first = providers[provider]!.models?.[0] ?? (provider.startsWith("deepseek") ? "deepseek-flash" : undefined);
-    if (first) next.default = `${provider}/${first}`;
+    next.default = `${provider}/${models[0]}`;
   }
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;

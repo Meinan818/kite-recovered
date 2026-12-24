@@ -4667,7 +4667,7 @@ button.item.on:hover { background: var(--s2); color: var(--t1); }
 .kseg { position: relative; display: inline-grid; flex: none; height: 30px; padding: 2px; gap: 0; border-radius: 8px; background: var(--bg); border: 1px solid var(--line-2); }
 .kseg.wide { display: grid; width: 100%; }
 .kseg-pill { position: absolute; left: 2px; top: 2px; bottom: 2px; border-radius: 6px; background: var(--s3); transition: transform 200ms var(--ease-out); will-change: transform; pointer-events: none; }
-.kseg button { position: relative; height: 24px; min-width: 48px; padding: 0 10px; border-radius: 6px; font-size: 12.5px; line-height: 24px; color: var(--t3); white-space: nowrap; transition: color 150ms linear; }
+.kseg button { position: relative; height: 24px; min-width: 0; padding: 0 10px; border-radius: 6px; font-size: 12.5px; line-height: 24px; color: var(--t3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: color 150ms linear; }
 .kseg button:hover { color: var(--t1); }
 .kseg button.on { color: var(--t1); }
 .kseg button:focus-visible { outline: 1px solid rgba(var(--fg), 0.3); outline-offset: -1px; }
