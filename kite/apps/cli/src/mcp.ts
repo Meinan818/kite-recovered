@@ -167,7 +167,7 @@ export async function runMcpCmd(
 
 /** 工具层 discoverSkills 还没落地时的退路：扫常见技能目录的 SKILL.md（frontmatter name/description） */
 export function scanSkillsFallback(cwd: string, home = homedir()): SkillInfo[] {
-  const roots = [join(cwd, ".kite", "skills"), join(cwd, "skills"), join(home, ".kite", "skills"), join(home, ".agents", "skills")];
+  const roots = [join(cwd, ".kite", "skills"), join(cwd, ".agents", "skills"), join(cwd, "skills"), join(home, ".kite", "skills"), join(home, ".agents", "skills")];
   const out: SkillInfo[] = [];
   const seen = new Set<string>();
   for (const root of roots) {

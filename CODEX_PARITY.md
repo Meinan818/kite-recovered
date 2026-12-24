@@ -13,9 +13,9 @@
 - ✅ 联网搜索工具（web_search 用 DuckDuckGo、web_fetch 读网页；packages/tools/web.ts）
 - ✅ AGENTS.md 项目说明自动读取（全局→仓库根→当前目录，32KB 上限，有测试）
 - ✅ 斜杠命令：/review /init /diff /undo /commit /compact（手动压缩）/status（一屏总览：模型/思考/权限/沙箱/上下文/用量/改动/AGENTS.md/MCP，12-14 feat-1）/usage /plan /goal /fork /resume /rewind /checkpoints /skills /mcp /sandbox /worktree 等
-- ✅ 后台子 agent 并行（spawn_agent / wait_agent，explore 只读 / general 通用，子会话里跑、主 agent 不阻塞，审批转主会话，中断连带取消，上限 4 个；协议 agent.started/progress/finished、指令 agent.cancel；core/subagents.ts，5 个测试；CLI 先用两行提示显示，桌面卡片待做）
+- ✅ 后台子 agent 并行（spawn_agent / wait_agent，explore 只读 / general 通用，子会话里跑、主 agent 不阻塞，审批转主会话，中断连带取消，上限 4 个；协议 agent.started/progress/finished、指令 agent.cancel；core/subagents.ts，5 个测试；CLI 两行提示，桌面子 agent 卡片已做 2026-12-24：标题/模式/进度滚动/完成摘要，进行中可点取消发 agent.cancel；真机画面未验）
 - ✅ MCP 外接工具（stdio / url，工具名 mcp__服务__工具，走审批；读 ~/.kite/config.json 的 mcpServers，CLI 与 kite serve 启动时连接，/mcp、kite mcp 查状态）；Code Mode 未做
-- 🟡 skills（技能包：/skills 列出、/skill 使用、新会话首条消息注入清单）；插件未做
+- 🟡 skills（技能包：/skills 列出、/skill 使用、新会话首条消息注入清单；2026-12-24 发现目录补 Codex 标准 .agents/skills（项目+用户）、符号链接目录、块标量 description，装给 Codex 的技能直接能认）；插件未做
 - 🟡 命令沙箱：三档 read-only / workspace-write / full-access（core/sandbox.ts，灾难命令总拒、可疑命令强制审批）；Windows 系统级受限执行（受限令牌/AppContainer）未做
 - ✅ 非交互模式 kite exec（stdout 回答、stderr 过程、--json 事件流、无人审批自动拒绝）
 

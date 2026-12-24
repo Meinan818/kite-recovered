@@ -4218,6 +4218,21 @@ button.item.on:hover { background: var(--s2); color: var(--t1); }
 .worked + .answer, .worked + .proc + .answer { margin-top: 16px; }
 .proc + .answer { margin-top: 16px; }
 
+/* 后台子 agent 卡片：实底小卡，标题 + 状态一行 + 任务/摘要；出错用点缀橙（同失败行口径） */
+.agentcards { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.agentcard { background: var(--s1); border-radius: 10px; padding: 9px 12px; font-size: 13px; color: var(--t2); }
+.agentcard.err { color: var(--accent); }
+.ac-head { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.ac-head > svg { color: var(--t3); flex: none; }
+.agentcard.live .ac-head > svg { color: var(--accent); }
+.ac-title { color: var(--t1); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ac-status { color: var(--t3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ac-cancel { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; flex: none; font-size: 12px; color: var(--t3); padding: 2px 8px; border-radius: 7px; cursor: pointer; transition: background-color 0.15s, color 0.15s; }
+.ac-cancel:hover { background: var(--s2); color: var(--t1); }
+.ac-task, .ac-sum { margin-top: 5px; color: var(--t3); font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
+.ac-sum { color: var(--t2); }
+.agentcards + .answer { margin-top: 16px; }
+
 /* ================================================================
  * 审批卡（Codex 式）：标题 + 说明 + 命令 / diff 预览 + 竖排编号选项
  * ================================================================ */

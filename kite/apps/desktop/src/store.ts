@@ -33,6 +33,15 @@ export interface Step {
 }
 /** 计划：since[i] = 第 i 项状态最近一次变化的时刻（打勾动画用） */
 export interface Plan { stepId: string; items: PlanItem[]; at: number; firstAt: number; since: number[] }
+/** 后台子 agent 卡片（对标 Codex 的子 agent 展示；agent.started/progress/finished 三事件折叠） */
+export interface SubAgent {
+  id: string; childSessionId: string; title: string; task: string; mode: "explore" | "general";
+  status: "running" | "done" | "error" | "interrupted" | "cancelled";
+  /** 最近一步在做什么（agent.progress 的步骤标题）与已走步数 */
+  progress?: string; steps: number;
+  summary?: string; durationMs?: number;
+  startedAt: number; finishedAt?: number;
+}
 export interface Turn {
   id: string; user?: string; steps: Step[]; answer: string; finished: boolean;
   /** 回答的每个流式片段和它到达的时刻：逐字淡入用 */
@@ -47,6 +56,8 @@ export interface Turn {
   summary?: TurnSummary;
   /** 用户刚发出、内核还没确认开回合的乐观回合；被内核拒绝时据此标记出错，不残留假回合 */
   pending?: boolean;
+  /** 本回合派出的后台子 agent（可能在回合结束后才跑完，卡片照常更新） */
+  agents?: SubAgent[];
 }
 /** diff：要改的补丁预览（统一 diff）。当前内核不发，前端兼容读取：将来内核在 approval.request 带上 diff 即可显示 */
 export interface Approval { id: string; description: string; command?: string; diff?: string; /** 危险操作（内核标的）：卡片标红 */ danger?: boolean; /** 命令“总是允许”会记成的规则（人话） */ remember?: string; at: number }
@@ -333,8 +344,35 @@ export function reduce(s: State, a: Action): State {
       }));
       return { ...s2, busy: isActive ? false : s.busy, activeTurnId: isActive ? undefined : s.activeTurnId, approval: isActive ? undefined : s.approval, approvalQueue: isActive ? [] : s.approvalQueue, approvalDone: isActive && ap ? { ...ap, allow: false, always: false, doneAt: t } : s.approvalDone };
     }
+    case "agent.started": {
+      // 归到派它的回合（内核正在跑的那个）；重复派发（重连补发已按 seq 去重，这里再防同 id）不重复建卡
+      if (s.turns.some((x) => x.agents?.some((a) => a.id === e.agentId))) return s;
+      const owner = activeTurn(s);
+      if (!owner) return s;
+      const card: SubAgent = { id: e.agentId, childSessionId: e.childSessionId, title: e.title, task: e.task, mode: e.mode, status: "running", steps: 0, startedAt: t };
+      return patchTurnById(s, owner.id, (x) => ({ ...x, agents: [...(x.agents ?? []), card] }));
+    }
+    case "agent.progress": {
+      const owner = s.turns.find((x) => x.agents?.some((a) => a.id === e.agentId));
+      if (!owner) return s;
+      return patchTurnById(s, owner.id, (x) => ({ ...x, agents: x.agents!.map((a) => (a.id === e.agentId && a.status === "running" ? { ...a, progress: e.text, steps: e.steps } : a)) }));
+    }
+    case "agent.finished": {
+      const owner = s.turns.find((x) => x.agents?.some((a) => a.id === e.agentId));
+      if (!owner) return s;
+      return patchTurnById(s, owner.id, (x) => ({ ...x, agents: x.agents!.map((a) => (a.id === e.agentId ? { ...a, status: e.status, summary: e.summary, durationMs: e.durationMs, finishedAt: t } : a)) }));
+    }
     default: return s;
   }
+}
+
+/** 子 agent 卡片的状态一行（界面与测试共用同一说法） */
+export function agentStatusText(a: SubAgent): string {
+  const mode = a.mode === "explore" ? "只读探索" : "通用";
+  if (a.status === "running") return `子 agent · ${mode} · 进行中${a.steps ? ` · 第 ${a.steps} 步` : ""}${a.progress ? ` · ${a.progress}` : ""}`;
+  const verb = { done: "已完成", error: "出错", interrupted: "被中断", cancelled: "已取消" }[a.status];
+  const secs = a.durationMs !== undefined ? ` · ${Math.max(1, Math.round(a.durationMs / 1000))} 秒` : "";
+  return `子 agent · ${mode} · ${verb}${secs}`;
 }
 
 /** 展示用解码：file:///D:/%E6%88%AA... 这类百分号编码路径还原成中文路径，解不了原样返回 */

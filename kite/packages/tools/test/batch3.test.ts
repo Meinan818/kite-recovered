@@ -250,3 +250,32 @@ test("Worktree：合并冲突报告文件清单且主区恢复；未提交拒绝
     await assert.rejects(createWorktree(plain, "../evil"), /名字不合法/);
   } finally { fs.rmSync(plain, { recursive: true, force: true }); }
 });
+
+test("Skills：认 Codex 的 .agents/skills（项目/用户）、符号链接目录、块标量 description", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kite-skills2-"));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "kite-home2-"));
+  try {
+    const mk = (base: string, dot: string, dir: string, text: string) => {
+      const d = path.join(base, dot, "skills", dir);
+      fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(path.join(d, "SKILL.md"), text);
+      return d;
+    };
+    mk(root, ".agents", "proj-agents", "---\nname: proj-agents\ndescription: >\n  第一行说明\n  第二行说明\n---\n正文\n");
+    mk(home, ".agents", "user-agents", "---\nname: user-agents\ndescription: |\n  保留换行\n  第二行\n---\n正文\n");
+    // 同名：项目 .kite 盖项目 .agents
+    mk(root, ".agents", "dup", "---\nname: dup\ndescription: agents 版\n---\nx\n");
+    mk(root, ".kite", "dup", "---\nname: dup\ndescription: kite 版\n---\nx\n");
+    // 符号链接安装的技能
+    const real = mk(home, ".kite", "real-one", "---\nname: linked\ndescription: 链接技能\n---\nx\n");
+    try { fs.symlinkSync(real, path.join(root, ".agents", "skills", "linked"), "junction"); } catch { /* 无权限建链接的平台跳过这一条 */ }
+    const skills = discoverSkills(root, { home });
+    const by = Object.fromEntries(skills.map((s) => [s.name, s]));
+    assert.equal(by["proj-agents"]!.description, "第一行说明 第二行说明");
+    assert.equal(by["proj-agents"]!.source, "project");
+    assert.equal(by["user-agents"]!.description, "保留换行\n第二行");
+    assert.equal(by["user-agents"]!.source, "user");
+    assert.equal(by["dup"]!.description, "kite 版");
+    if (by["linked"]) assert.equal(by["linked"]!.description, "链接技能");
+  } finally { fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(home, { recursive: true, force: true }); }
+});

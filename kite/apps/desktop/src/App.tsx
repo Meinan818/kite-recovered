@@ -923,8 +923,10 @@ export function App() {
   };
   const revert = (path?: string) => { act(); if (DEMO) toast(path ? `已撤销 ${basename(path)}（演示）` : "已撤销全部改动（演示）"); else send({ type: "changes.revert", sessionId: sid.current, path }); };
   const commit = () => { act(); if (DEMO) toast("已提交到 main（演示）"); else send({ type: "changes.commit", sessionId: sid.current }); };
-  const stableCbs = useRef<{ revert: () => void; view: () => void; commit: () => void; fork: (turnIndex: number) => void; browser: () => void } | null>(null);
-  if (!stableCbs.current) stableCbs.current = { revert: () => revertRef.current(), view: () => viewRef.current(), commit: () => commitRef.current(), fork: (turnIndex) => forkRef.current(turnIndex), browser: () => { act(); setTab(1, now(), true); openSide("right"); force(); } };
+  const cancelAgent = (agentId: string) => { act(); if (DEMO) toast("已取消子 agent（演示）"); else if (sid.current) send({ type: "agent.cancel", sessionId: sid.current, agentId }); };
+  const stableCbs = useRef<{ revert: () => void; view: () => void; commit: () => void; fork: (turnIndex: number) => void; cancelAgent: (agentId: string) => void; browser: () => void } | null>(null);
+  if (!stableCbs.current) stableCbs.current = { revert: () => revertRef.current(), view: () => viewRef.current(), commit: () => commitRef.current(), fork: (turnIndex) => forkRef.current(turnIndex), cancelAgent: (agentId) => cancelAgentRef.current(agentId), browser: () => { act(); setTab(1, now(), true); openSide("right"); force(); } };
+  const cancelAgentRef = useRef(cancelAgent); cancelAgentRef.current = cancelAgent;
   const revertRef = useRef(revert); revertRef.current = revert;
   const viewRef = useRef(() => { setTab(2, now(), true); openSide("right"); });
   const commitRef = useRef(commit); commitRef.current = commit;
@@ -1578,7 +1580,7 @@ export function App() {
               {/* 长会话虚拟滚动：DOM 里最多 MAX_DOM_TURNS 个回合，窗口随上下翻移动（perf.ts TurnWindow）；列表单独 memo */}
               <TurnList turns={s.turns} limit={turnWin.limit} end={turnWin.end} hiddenBefore={s.historyBefore} onMore={onMoreTurns} onNewer={onNewerTurns} onLatest={onLatest}
                 changes={s.changes} changesAt={s.changesAt} browser={s.browser} waiting={!!s.approval} ui={turnUiRef.current!}
-                onRevert={stableRevert} onView={stableView} onCommit={stableCommit} onFork={stableFork} onBrowser={stableCbs.current!.browser} effort={li} noRevert={s.engine === "codex"} />
+                onRevert={stableRevert} onView={stableView} onCommit={stableCommit} onFork={stableFork} onCancelAgent={stableCbs.current!.cancelAgent} onBrowser={stableCbs.current!.browser} effort={li} noRevert={s.engine === "codex"} />
             </div>
           </div>
 

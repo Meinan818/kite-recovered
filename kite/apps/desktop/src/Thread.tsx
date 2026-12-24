@@ -14,7 +14,7 @@
 import { memo, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { visibleWindow, windowOf, diffTotals, MAX_VISIBLE_STEPS } from "./perf.ts";
 import { turnSummaryParts, turnSummaryWorthShowing, type FileChange, type TurnSummary, type TurnSummaryPart } from "@kite/protocol";
-import { decodeDisplayText, type Step, type Turn, type Plan } from "./store.ts";
+import { agentStatusText, decodeDisplayText, type Step, type SubAgent, type Turn, type Plan } from "./store.ts";
 import { Icon, Rich, basename, dirname } from "./ui.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { THEME } from "./theme.ts";
@@ -346,6 +346,27 @@ export interface TurnUI {
   fold: (id: string, open: boolean) => void;
 }
 
+/** 后台子 agent 卡片：标题 + 状态一行（进行中滚动显示它在做什么）+ 完成摘要；进行中可取消（agent.cancel） */
+function AgentCard({ agent, onCancel }: { agent: SubAgent; onCancel?: (agentId: string) => void }) {
+  const running = agent.status === "running";
+  return (
+    <div className={"agentcard" + (running ? " live" : "") + (agent.status === "error" ? " err" : "")}>
+      <div className="ac-head">
+        <Icon name={running ? "cpu" : agent.status === "done" ? "checkCircle" : "warning"} size={13} color="currentColor" />
+        <span className="ac-title">{agent.title}</span>
+        <span className="ac-status">{agentStatusText(agent)}</span>
+        {running && onCancel && (
+          <button className="ac-cancel" onClick={() => onCancel(agent.id)} title="取消这个子 agent（主会话不受影响）">
+            <Icon name="stop" size={11} color="currentColor" />取消
+          </button>
+        )}
+      </div>
+      {agent.task && <div className="ac-task">{agent.task}</div>}
+      {!running && agent.summary && <div className="ac-sum">{agent.summary}</div>}
+    </div>
+  );
+}
+
 function TurnViewInner({
   turn,
   latest,
@@ -356,6 +377,7 @@ function TurnViewInner({
   onView,
   onCommit,
   onFork,
+  onCancelAgent,
   turnIndex,
   effort = 2,
   onBrowser,
@@ -375,6 +397,8 @@ function TurnViewInner({
   onCommit: () => void;
   /** 从此回合分叉新会话（原会话不动）；turnIndex 是回合序号（0 起） */
   onFork?: (turnIndex: number) => void;
+  /** 取消一个进行中的后台子 agent */
+  onCancelAgent?: (agentId: string) => void;
   turnIndex?: number;
   /** 思考强度 0–3（关/低/高/极高）：思考行能量条封顶 */
   effort?: number;
@@ -435,6 +459,9 @@ function TurnViewInner({
           )}
         </div>
       )}
+      {turn.agents && turn.agents.length > 0 && (
+        <div className="agentcards">{turn.agents.map((a) => <AgentCard key={a.id} agent={a} onCancel={onCancelAgent} />)}</div>
+      )}
       <LiveAnswer turnId={turn.id} text={turn.answer} done={done} />
       {turn.reason === "interrupted" && <div className="stopped"><Icon name="stop" size={12} />已停止</div>}
       {turn.reason === "error" && <div className="stopped err"><Icon name="warning" size={12} color={THEME.accent} />出错了{turn.error ? `：${turn.error}` : ""}</div>}
@@ -494,6 +521,7 @@ export interface TurnListProps {
   onView: () => void;
   onCommit: () => void;
   onFork: (turnIndex: number) => void;
+  onCancelAgent?: (agentId: string) => void;
   onBrowser?: () => void;
   effort: number;
   /** Codex 引擎：回合末“撤销”灰掉 + 说明 */
@@ -503,7 +531,7 @@ export interface TurnListProps {
  * 回合列表单独 memo：App 每次渲染（动画窗口里逐帧、桌宠/输入框状态变化）不再把几千个回合元素重新 map 一遍，
  * 只有回合数据、窗口大小、最新回合要用的改动/审批/思考强度变了才重算。
  */
-export const TurnList = memo(function TurnList({ turns, limit, end, hiddenBefore = 0, onMore, onNewer, onLatest, changes, changesAt, browser, waiting, ui, onRevert, onView, onCommit, onFork, onBrowser, effort, noRevert }: TurnListProps) {
+export const TurnList = memo(function TurnList({ turns, limit, end, hiddenBefore = 0, onMore, onNewer, onLatest, changes, changesAt, browser, waiting, ui, onRevert, onView, onCommit, onFork, onCancelAgent, onBrowser, effort, noRevert }: TurnListProps) {
   const win = windowOf(turns.length, { limit, ...(end !== undefined ? { end } : {}) });
   return (
     <>
@@ -515,7 +543,7 @@ export const TurnList = memo(function TurnList({ turns, limit, end, hiddenBefore
           <TurnView key={turn.id} turn={turn} latest={latest}
             changes={latest ? changes : NO_CHANGES} changesAt={changesAt} browser={latest ? browser : undefined} waiting={latest && waiting}
             ui={ui}
-            onRevert={onRevert} onView={onView} onCommit={onCommit} onFork={onFork} onBrowser={onBrowser} turnIndex={hiddenBefore + i} effort={latest ? effort : 2} noRevert={latest && noRevert} />
+            onRevert={onRevert} onView={onView} onCommit={onCommit} onFork={onFork} onCancelAgent={onCancelAgent} onBrowser={onBrowser} turnIndex={hiddenBefore + i} effort={latest ? effort : 2} noRevert={latest && noRevert} />
         );
       })}
       {win.below > 0 && (

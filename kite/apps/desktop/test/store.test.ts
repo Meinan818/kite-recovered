@@ -173,3 +173,36 @@ test("拖宽侧栏挤窄对话区：松手让另一侧让位；够宽或只开�
   assert.equal(squeezeAfterDrag(both, "right", 1900), null);
   assert.equal(squeezeAfterDrag({ ...both, leftOpen: false }, "right", 1100), null);
 });
+
+test("子 agent 卡片：派发归到当前回合，进度滚动更新，回合结束后完成照常落卡", async () => {
+  const { agentStatusText } = await import("../src/store.ts");
+  seq = 0;
+  let s = reduce(initial, { type: "user", text: "并行查一下" });
+  s = reduce(s, ev({ type: "turn.started", turnId: "t1" }));
+  s = reduce(s, ev({ type: "agent.started", agentId: "a1", childSessionId: "c1", title: "查登录", task: "找登录入口", mode: "explore" }));
+  s = reduce(s, ev({ type: "agent.started", agentId: "a1", childSessionId: "c1", title: "查登录", task: "找登录入口", mode: "explore" }));
+  assert.equal(s.turns[0]!.agents?.length, 1, "同 id 不重复建卡");
+  s = reduce(s, ev({ type: "agent.progress", agentId: "a1", text: "读 auth.ts", steps: 3 }));
+  assert.equal(s.turns[0]!.agents![0]!.progress, "读 auth.ts");
+  assert.match(agentStatusText(s.turns[0]!.agents![0]!), /只读探索 · 进行中 · 第 3 步 · 读 auth\.ts/);
+  s = reduce(s, ev({ type: "turn.finished", turnId: "t1", reason: "done" }));
+  s = reduce(s, ev({ type: "agent.finished", agentId: "a1", status: "done", summary: "入口在 auth.ts", durationMs: 42000 }));
+  const card = s.turns[0]!.agents![0]!;
+  assert.equal(card.status, "done");
+  assert.equal(card.summary, "入口在 auth.ts");
+  assert.match(agentStatusText(card), /已完成 · 42 秒/);
+  // 完成后再来的进度不把卡片改回进行中；未知 id 不炸
+  s = reduce(s, ev({ type: "agent.progress", agentId: "a1", text: "迟到的进度", steps: 9 }));
+  assert.equal(s.turns[0]!.agents![0]!.progress, "读 auth.ts");
+  s = reduce(s, ev({ type: "agent.finished", agentId: "nope", status: "error", summary: "x", durationMs: 1 }));
+  assert.equal(s.turns[0]!.agents?.length, 1);
+  // 卡片真画得出来：标题/状态/摘要都在，进行中才有取消按钮
+  const React = await import("react");
+  (globalThis as { React?: unknown }).React = React;
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { TurnView } = await import("../src/Thread.tsx");
+  const ui = { expanded: new Set<string>(), toggle: () => {}, folds: new Map(), fold: () => {} };
+  const html = renderToStaticMarkup(React.createElement(TurnView, { turn: s.turns[0]!, latest: true, changes: [], ui, onRevert: () => {}, onView: () => {}, onCommit: () => {}, onCancelAgent: () => {} }));
+  for (const l of ["查登录", "已完成 · 42 秒", "入口在 auth.ts"]) assert.ok(html.includes(l), l);
+  assert.ok(!html.includes("ac-cancel"), "已完成不该有取消按钮");
+});
